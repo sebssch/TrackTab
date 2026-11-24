@@ -52,6 +52,17 @@ def rows_to_payload(rows, cfg: dict, ignored: set[str] | None = None,
                      music_added: dict[str, float] | None = None,
                      dup_dismissed: set[str] | None = None,
                      genremood: dict[str, dict] | None = None) -> list:
+    """Kompakte Zeilen als Liste, siehe iter_payload()."""
+    return list(iter_payload(rows, cfg, ignored, corrected, rekordbox,
+                             music_added, dup_dismissed, genremood))
+
+
+def iter_payload(rows, cfg: dict, ignored: set[str] | None = None,
+                 corrected: set[str] | None = None,
+                 rekordbox: set[str] | None = None,
+                 music_added: dict[str, float] | None = None,
+                 dup_dismissed: set[str] | None = None,
+                 genremood: dict[str, dict] | None = None):
     """
     Kompakte Struktur fuer das eingebettete JSON.
 
@@ -61,6 +72,9 @@ def rows_to_payload(rows, cfg: dict, ignored: set[str] | None = None,
     Dateien; bei OK ergibt sich der Text aus dem Messwert. Merkliste-
     Mitgliedschaft steht NICHT hier -- die kommt clientseitig aus
     META.playlists/META.playlistItems (siehe app.js::merkPlaylists()).
+
+    Generator: build_html() schreibt Zeile fuer Zeile in die Datei, statt
+    alle ~11.000 dicts gleichzeitig im Speicher zu halten.
     """
     ignored = ignored or set()
     corrected = corrected or set()
@@ -76,7 +90,6 @@ def rows_to_payload(rows, cfg: dict, ignored: set[str] | None = None,
     # haengt die Gruppierung von der Zeilenreihenfolge ab.
     rows = list(rows)
     coverhash_mod.register_all(r["cover_hash"] for r in rows)
-    out = []
     for idx, r in enumerate(rows):
         flagged = r["verdict"] != classify_mod.VERDICT_OK
         reasons = []
@@ -96,7 +109,7 @@ def rows_to_payload(rows, cfg: dict, ignored: set[str] | None = None,
             except (TypeError, ValueError):
                 spectrum = []
         gm = genremood.get(r["path"]) or {}
-        out.append({
+        yield {
             "i": idx,
             "p": r["path"],
             "a": r["artist"] or "",
@@ -153,8 +166,7 @@ def rows_to_payload(rows, cfg: dict, ignored: set[str] | None = None,
             # Geloeschte Dateien bleiben in der Datenbank, bis aufgeraeumt wird.
             # Die Oberflaeche soll sie als solche zeigen statt still zu scheitern.
             "gone": 0 if os.path.isfile(r["path"]) else 1,
-        })
-    return out
+        }
 
 
 def build_csv(rows, cfg: dict, hidden: set[str] | None = None) -> Path:
@@ -230,15 +242,13 @@ def build_html(rows, cfg: dict, ignored: set[str] | None = None,
     path = cfgmod.resolve(cfg["report_path"])
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    payload = rows_to_payload(rows, cfg, ignored, corrected, rekordbox,
-                               music_added, dup_dismissed, genremood)
-
+    rows = list(rows)
     # Kennzahlen und Histogramm entstehen im Browser, damit sie sich sofort
     # mitbewegen, wenn Tracks ausgeblendet werden.
     by_kbps = {int(c["kbps"]): float(c["min_khz"]) for c in cfg["cutoff_classes"]["mp3"]}
     meta = {
         "generated": time.strftime("%d.%m.%Y %H:%M"),
-        "total": len(payload),
+        "total": len(rows),
         "thr320": by_kbps.get(320, 19.85),
         "thr192": by_kbps.get(192, 17.8),
         "loudRefLow": float(cfg["loudness_ref_low_lufs"]),
@@ -265,20 +275,41 @@ def build_html(rows, cfg: dict, ignored: set[str] | None = None,
         # Bibliotheksordner als absolute Pfade (~ aufgeloest) -- die Pfadanzeige
         # kuerzt alles davor auf ".../" (shortPath() in app.js).
         "libraryRoots": library_roots(cfg),
+        # Endungen aus den Einstellungen -- nur diese nimmt die Einzelpruefung
+        # an (Datei oeffnen, Drag & Drop, setDropExtensions() in app.js).
+        "extensions": cfgmod.allowed_extensions(cfg),
         # Stilnamen der Genre-Analyse fuer die Genre-Auswahl im Tags-Dialog
         # (hinter den Bibliotheks-Genres), leer ohne Modelle.
         "genreStyles": genremood_mod.style_names(),
     }
 
-    html = (
-        _template()
-        .replace("/*__META__*/null", _json_for_script(meta))
-        .replace("/*__DATA__*/null", _json_for_script(payload))
-    )
+    # Gestreamt statt ein Stueck: frueher entstanden die Zeilen als Liste, dann
+    # als ein JSON-String (~10 MB, fuenfmal kopiert beim Escapen) und daraus
+    # das ganze HTML (~12 MB) -- alles gleichzeitig im Speicher. Jetzt wird je
+    # Zeile kodiert und geschrieben. Der Inhalt ist zeichengleich zu
+    # _json_for_script(liste): json.dumps trennt Listenelemente mit ", ".
+    head, rest = _template().split("/*__META__*/null", 1)
+    middle, tail = rest.split("/*__DATA__*/null", 1)
     # Atomar: der Server liefert genau diese Datei aus. Ein direkt
     # geschriebener, halb fertiger Stand (Abbruch mitten im Schreiben, oder
     # ein zweiter Prozess liest gerade) waere eine kaputte Oberflaeche.
-    cfgmod.atomic_write_text(path, html, fsync=False)
+    with cfgmod.atomic_open(path, fsync=False) as fh:
+        fh.write(head)
+        fh.write(_json_for_script(meta))
+        fh.write(middle)
+        fh.write("[")
+        sep = ""
+        batch: list[str] = []
+        for item in iter_payload(rows, cfg, ignored, corrected, rekordbox,
+                                 music_added, dup_dismissed, genremood):
+            batch.append(sep + _json_for_script(item))
+            sep = ", "
+            if len(batch) >= 500:
+                fh.write("".join(batch))
+                batch.clear()
+        fh.write("".join(batch))
+        fh.write("]")
+        fh.write(tail)
     return path
 
 
@@ -291,7 +322,7 @@ def build_exports(conn, cfg: dict, rows=None) -> dict:
     der Auswahl direkt im Browser."""
     from . import db as db_mod
     if rows is None:
-        rows = db_mod.fetch(conn)
+        rows = db_mod.fetch(conn, slim=True)
     # Ausgeblendete und manuell korrigierte Faelle sind abgehakt und tauchen
     # deshalb in CSV und Playlist nicht mehr auf, siehe build_all().
     hidden = db_mod.ignored_paths(conn) | db_mod.corrected_paths(conn)
@@ -302,7 +333,9 @@ def build_all(conn, cfg: dict, exports: bool = False) -> dict:
     """HTML-Report; mit exports=True zusaetzlich CSV und M3U (nur der
     Befehl 'report', siehe build_exports())."""
     from . import db as db_mod
-    rows = db_mod.fetch(conn)
+    # slim: spectrum nur fuer auffaellige Zeilen -- mehr liest weder der
+    # Report noch CSV/M3U.
+    rows = db_mod.fetch(conn, slim=True)
     ignored = db_mod.ignored_paths(conn)
     corrected = db_mod.corrected_paths(conn)
     rekordbox = db_mod.rekordbox_paths(conn)

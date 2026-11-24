@@ -381,6 +381,7 @@ async function runTagSync(paths, quiet) {
     const m = data.music;
     if (m) {
       if (applyMovedPaths(m.relinked)) { clearUndoStacks(); updateCards(); render(); }
+      watchMusicLateMoves(m.late);
       if (m.error) note(t("toast.music_tags_failed", {error: m.error}), "soft");
       else if (m.missing && m.missing.length) note(t("toast.music_tags_missing", {count: m.missing.length}), "soft");
     }
@@ -410,16 +411,12 @@ function openReplaceDialog() {
     computeReplace();
   });
 }
-// Einzelpruefungen: alle aktiven Regeln auf die Auswahl, danach optional umbenennen.
+// Einzelpruefungen: aktive Regeln UND die beim Import geltenden Auffaelligkeiten (siehe
+// DROP_ISSUE_CODES/DROP_SUGGEST_CODES in app.js) auf die Auswahl -- dieselbe Vorschau wie der
+// Quick Fix (quickFixPlan() rechnet Datei-Fix, Vorschlaege, Tonart und Regeln), danach optional
+// umbenennen.
 function openReplaceRulesForDrops(rows) {
-  RP = {mode: "rules", rows, isDrop: true, groups: [], unchecked: new Set(), blocked: {}, skippedIgnored: 0,
-        fields: replaceFieldKeys(), options: {case: false, accents: false}};
-  showReplaceDialog();
-  fetchWriteBlockers(rows.map(r => r.p)).then(b => {
-    if (!RP || RP.rows !== rows) return;
-    RP.blocked = b || {};
-    computeReplace();
-  });
+  openQuickFixPreview(rows, {isDrop: true});
 }
 
 function renderReplaceChips() {
@@ -427,12 +424,10 @@ function renderReplaceChips() {
   document.getElementById("replaceOptionChips").innerHTML = optionChipsHtml("rpo", RP.options);
 }
 function renderReplaceScope() {
-  const rules = RP.mode === "rules";
   const n = RP.rows.length.toLocaleString("de-DE");
   let text = RP.mode === "fix"
     ? (RP.codes && RP.codes.size === 1 ? t("fixprev.scope_code", {count: n, issue: issueLabel([...RP.codes][0])})
-                                       : t("fixprev.scope", {count: n}))
-    : rules ? t("replace.scope_drops", {count: n})
+       : t(RP.isDrop ? "fixprev.scope_drops" : "fixprev.scope", {count: n}))
     : t(state.selected.size ? "replace.scope_selection" : "replace.scope_list", {count: n});
   if (RP.skippedRows) text += " · " + t("fixprev.scope_skipped", {count: RP.skippedRows.toLocaleString("de-DE")});
   if (RP.skippedIgnored) text += " · " + t("replace.scope_ignored", {count: RP.skippedIgnored.toLocaleString("de-DE")});
@@ -440,12 +435,13 @@ function renderReplaceScope() {
 }
 function showReplaceDialog() {
   const ov = document.getElementById("replaceOverlay");
-  const rules = RP.mode === "rules", fix = RP.mode === "fix";
-  document.getElementById("replaceTitleIcon").innerHTML = fix ? ICONS.sparkles : ICONS.replaceAll;
-  document.getElementById("replaceTitle").textContent = t(fix ? "fixprev.title" : rules ? "replace.title_rules" : "replace.title");
+  const fix = RP.mode === "fix", drops = fix && RP.isDrop;
+  document.getElementById("replaceTitleIcon").innerHTML = drops ? ICONS.replaceAll : fix ? ICONS.sparkles : ICONS.replaceAll;
+  document.getElementById("replaceTitle").textContent = t(drops ? "fixprev.title_drops" : fix ? "fixprev.title" : "replace.title");
   document.getElementById("replaceInputs").hidden = RP.mode !== "search";
   document.getElementById("replaceRuleTools").hidden = RP.mode !== "search";
-  document.getElementById("replaceRenameRow").hidden = !rules;
+  // Einzelpruefungen: danach umbenennen (wie frueher beim Anwenden der Regeln).
+  document.getElementById("replaceRenameRow").hidden = !drops;
   // Syntaxhilfe: "?" hinter dem Label "Suchen", der Text kommt als Tooltip (wie die ? in den Einstellungen).
   const help = document.getElementById("replaceSyntaxHelp");
   help.innerHTML = ICONS.helpQ;
@@ -543,34 +539,26 @@ function computeReplace() {
   if (RP.mode === "fix") { computeQuickFix(); return; }
   const groups = [];
   const fields = replaceFields();
-  const spec = RP.mode === "search" ? dialogSearchSpec() : null;
-  const saved = spec ? matchingSavedRule(spec) : null;
+  const spec = dialogSearchSpec();
+  const saved = matchingSavedRule(spec);
   let skipped = 0;
   RP.rows.forEach((r, idx) => {
     if (saved && issueIgnored(r, "rule:" + saved.id)) { skipped++; return; }
     const items = [];
     for (const f of fields) {
-      if (spec && !spec.fields.includes(f.key)) continue;
+      if (!spec.fields.includes(f.key) || !spec.terms.length) continue;
       const old = r[f.rk] || "";
       if (!old) continue;
-      let nv, hits = null, out = null;
-      if (spec) {
-        if (!spec.terms.length) continue;
-        const res = replaceInValue(old, spec.terms, spec.repl, spec.opts);
-        if (!res.hits.length) continue;
-        nv = res.value.trim();
-        if (nv === old) continue;
-        hits = res.hits; out = res.value === nv ? res.out : null;
-      } else {
-        const res = applyRulesToValue(old, f.key, r);
-        if (!res.rules.length) continue;
-        nv = res.value;
-      }
+      const res = replaceInValue(old, spec.terms, spec.repl, spec.opts);
+      if (!res.hits.length) continue;
+      const nv = res.value.trim();
+      if (nv === old) continue;
+      const hits = res.hits, out = res.value === nv ? res.out : null;
       items.push({key: `${idx}|${f.key}`, field: f.key, old, new: nv, hits, out,
                   status: nv ? "ok" : "empty"});
     }
-    // Eigene Tags: je geaendertem Tag ein Eintrag (nur Suche; Einzelpruefungen haben keine).
-    if (spec && spec.terms.length && spec.fields.includes(REPLACE_TAGS_KEY)) {
+    // Eigene Tags: je geaendertem Tag ein Eintrag.
+    if (spec.terms.length && spec.fields.includes(REPLACE_TAGS_KEY)) {
       (USER_TAGS.get(r.p) || []).forEach((tag, n) => {
         const res = replaceInValue(tag, spec.terms, spec.repl, spec.opts);
         if (!res.hits.length) return;
@@ -657,7 +645,6 @@ function renderReplaceList() {
     </div>`;
   }).join("")
     : `<div class="rpempty">${esc(t(RP.mode === "fix" ? (RP.plans ? "fixprev.empty" : "fixprev.loading")
-        : RP.mode === "rules" ? "replace.empty_rules"
         : !RP.fields.length ? "replace.empty_fields"
         : dialogSearchSpec().terms.length ? "replace.empty" : "replace.empty_start"))}</div>`;
   syncReplaceGroupBoxes();
@@ -711,7 +698,7 @@ function renderReplaceSummary() {
   });
   const go = document.getElementById("replaceGo");
   go.disabled = !sel.length;
-  go.textContent = t(RP.mode === "fix" ? "fixprev.go" : RP.mode === "rules" ? "replace.go_rules" : "replace.go",
+  go.textContent = t(RP.mode === "fix" ? "fixprev.go" : "replace.go",
     {count: tracks.toLocaleString("de-DE")});
 }
 
@@ -751,11 +738,9 @@ async function runReplace() {
   if (!items.length) return;
   const groups = replaceGroups(items);
   const fileGroups = groups.filter(g => Object.keys(g.fields).length);
-  const isDrop = RP.isDrop;
-  const rename = isDrop && document.getElementById("replaceRename").checked;
   // Rueckfrage (Nutzervorgabe: kein Rueckgaengig, lieber vorher fragen).
   let rbLine = "";
-  if (!isDrop && REKORDBOX_NAME && fileGroups.some(g => g.row.rb)) {
+  if (REKORDBOX_NAME && fileGroups.some(g => g.row.rb)) {
     let running = false;
     try {
       const st = await (await fetch("/api/rekordbox-status")).json();
@@ -763,23 +748,21 @@ async function runReplace() {
     } catch { /* Status unbekannt: Server entscheidet beim Schreiben */ }
     rbLine = t(running ? "replace.confirm_rb_queue" : "replace.confirm_rb_write");
   }
-  const musicLine = !isDrop && MUSIC_NAME && fileGroups.some(g => g.row.im) ? t("replace.confirm_music") : "";
+  const musicLine = MUSIC_NAME && fileGroups.some(g => g.row.im) ? t("replace.confirm_music") : "";
   const tagsLine = groups.some(g => g.tags.length) ? t("replace.confirm_tags") : "";
   const fields = [...new Set(items.map(it => replaceFieldLabel(it.field)))].join(", ");
-  const noteText = [t(isDrop ? "replace.confirm_note_drops" : "replace.confirm_note",
+  const noteText = [t("replace.confirm_note",
     {count: groups.length.toLocaleString("de-DE"), fields}), tagsLine, musicLine, rbLine,
-    rename ? t("replace.confirm_rename") : "", t("replace.confirm_final")].filter(Boolean).join(" ");
+    t("replace.confirm_final")].filter(Boolean).join(" ");
   const yes = await askConfirmSimple(t("replace.confirm_title"), noteText,
-    t(isDrop ? "replace.go_rules" : "replace.go", {count: groups.length.toLocaleString("de-DE")}));
+    t("replace.go", {count: groups.length.toLocaleString("de-DE")}));
   if (!RP) return;
   document.onkeydown = replaceKeys;
   if (!yes) return;
   const goBtn = document.getElementById("replaceGo");
   goBtn.disabled = true;
-  const rows = RP.rows;
   closeReplaceDialog();
-  if (isDrop) await runReplaceDrops(groups, rows, rename);
-  else await runReplaceLibrary(groups);
+  await runReplaceLibrary(groups);
 }
 
 async function runReplaceLibrary(groups) {
@@ -832,36 +815,6 @@ async function runReplaceLibrary(groups) {
   if (failed) parts.push(t("replace.done_failed", {count: failed, error: firstError}));
   prog.done(parts.join(" "), failed ? "soft" : false);
   if (written.length) await runTagSync(written, false);
-}
-
-async function runReplaceDrops(groups, rows, rename) {
-  let done = 0, failed = 0, firstError = "";
-  const queue = groups.filter(g => Object.keys(g.fields).length);
-  const worker = async () => {
-    while (queue.length) {
-      const g = queue.shift();
-      const fields = Object.fromEntries(Object.entries(g.fields).map(([k, v]) => [k, v.new]));
-      try {
-        stopPlayerFor(g.row.p);
-        const res = await fetch("/api/tags", {method: "POST", headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({path: g.row.p, ...fields})});
-        const data = await res.json();
-        if (!data.ok) throw new Error(data.error || t("error.unknown"));
-        Object.assign(g.row, fieldsToDropRow(fields));
-        dropScopeCache(g.row);
-        done++;
-      } catch (err) {
-        failed++;
-        if (!firstError) firstError = err.message;
-      }
-    }
-  };
-  await Promise.all([worker(), worker(), worker()]);
-  renderDrops();
-  let msg = t("replace.done", {count: done});
-  if (failed) msg += " " + t("replace.done_failed", {count: failed, error: firstError});
-  note(msg, failed ? "soft" : false);
-  if (rename) await renameDrops(rows.filter(r => !r.gone), document.getElementById("dropRules"));
 }
 
 // ── Quick-Fix-Vorschau ────────────────────────────────────────────────────
@@ -958,6 +911,9 @@ async function runQuickFixPreview() {
   }
   if (!jobs.length) return;
   const {isDrop, codes, onDone} = RP;
+  // Einzelpruefungen: danach umbenennen (Haken im Dialog, siehe showReplaceDialog()).
+  const rename = isDrop && document.getElementById("replaceRename").checked;
+  const rows = RP.rows;
   closeReplaceDialog();
   const prog = progressToast(t("fixprev.progress", {done: 0, total: jobs.length}));
   let done = 0, failed = 0, finished = 0, firstError = "";
@@ -977,6 +933,7 @@ async function runQuickFixPreview() {
   let msg = t("fixprev.done", {count: done});
   if (failed) msg += " " + t("replace.done_failed", {count: failed, error: firstError});
   prog.done(msg, failed ? "soft" : false);
+  if (rename) await renameDrops(rows.filter(r => !r.gone), document.getElementById("dropRules"));
 }
 
 // ── Einstellungen: Block "Ersetzungsregeln" ──────────────────────────────

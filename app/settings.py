@@ -798,6 +798,7 @@ def describe() -> dict:
     from .report import library_roots
     return {"groups": GROUPS, "values": current(), "defaults": defaults,
             "library_roots": library_roots(cfgmod.load()),
+            "extensions": cfgmod.allowed_extensions(cfgmod.load()),
             "local_file": str(cfgmod.local_config_path()),
             "detected_editor": detected or "",
             "detected_mik": detected_mik or "",

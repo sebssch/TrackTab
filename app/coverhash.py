@@ -22,7 +22,6 @@ bis 11 Bit, aber verschiedene, dunkle Cover schon bei 0-4 Bit.
 """
 from __future__ import annotations
 
-import bisect
 import hashlib
 import threading
 
@@ -40,13 +39,34 @@ MIN_MAD = 1.0
 
 _LOCK = threading.Lock()
 _canon: dict[str, str] = {}                # Fingerabdruck (hex) -> Kennung
-# Vertreter, sortiert nach Mittelwert: |Mittelwert a - Mittelwert b| ist eine
-# untere Schranke der mittleren Abweichung -- nur Vertreter in diesem Fenster
-# kommen in Frage (exakt, kein Treffer geht verloren).
-_rep_means: list[float] = []
-_rep_rows: list[np.ndarray] = []
-_rep_stds: list[float] = []
+# Vertreter in Anmeldereihenfolge, als zusammenhaengende Matrix (waechst durch
+# Verdoppeln). |Mittelwert a - Mittelwert b| ist eine untere Schranke der
+# mittleren Abweichung -- nur Vertreter in diesem Fenster kommen in Frage
+# (exakt, kein Treffer geht verloren). Frueher lagen die Vertreter als Liste
+# einzelner Arrays, sortiert nach Mittelwert, und jedes Nachschlagen baute das
+# Fenster per np.stack() neu: ~1 s beim ersten Report-Bau (10.940 Zeilen).
+_rep_mat = np.empty((0, THUMB_BYTES), dtype=np.int16)
+_rep_means = np.empty(0, dtype=np.float64)
+_rep_stds = np.empty(0, dtype=np.float64)
 _rep_ids: list[str] = []
+
+
+def _append_rep(row: np.ndarray, mean: float, std: float, rep_id: str) -> None:
+    global _rep_mat, _rep_means, _rep_stds
+    n = len(_rep_ids)
+    if n == _rep_mat.shape[0]:
+        cap = max(64, 2 * n)
+        mat = np.empty((cap, THUMB_BYTES), dtype=np.int16)
+        mat[:n] = _rep_mat[:n]
+        means = np.empty(cap, dtype=np.float64)
+        means[:n] = _rep_means[:n]
+        stds = np.empty(cap, dtype=np.float64)
+        stds[:n] = _rep_stds[:n]
+        _rep_mat, _rep_means, _rep_stds = mat, means, stds
+    _rep_mat[n] = row
+    _rep_means[n] = mean
+    _rep_stds[n] = std
+    _rep_ids.append(rep_id)
 
 
 def is_fingerprint(value: str | None) -> bool:
@@ -79,30 +99,45 @@ def canonical(value: str | None) -> str:
         if known is not None:
             return known
         row = np.frombuffer(bytes.fromhex(value), dtype=np.uint8).astype(np.int16)
-        mean = float(row.mean())
-        std = float(row.std())
-        lo = bisect.bisect_left(_rep_means, mean - MAX_MAD)
-        hi = bisect.bisect_right(_rep_means, mean + MAX_MAD)
-        result = ""
-        if hi > lo:
-            mads = np.abs(np.stack(_rep_rows[lo:hi]) - row).mean(axis=1)
-            limit = np.clip(REL_MAD * np.minimum(np.array(_rep_stds[lo:hi]), std), MIN_MAD, MAX_MAD)
-            ok = np.flatnonzero(mads <= limit)
-            if ok.size:
-                result = _rep_ids[lo + int(ok[mads[ok].argmin()])]
-        if not result:
-            result = hashlib.md5(value.encode("ascii")).hexdigest()[:12]
-            pos = bisect.bisect_right(_rep_means, mean)
-            _rep_means.insert(pos, mean)
-            _rep_rows.insert(pos, row)
-            _rep_stds.insert(pos, std)
-            _rep_ids.insert(pos, result)
-        _canon[value] = result
-        return result
+        return _assign(value, row, float(row.mean()), float(row.std()))
+
+
+def _assign(value: str, row: np.ndarray, mean: float, std: float) -> str:
+    """Kern von canonical(), unter _LOCK aufzurufen."""
+    n = len(_rep_ids)
+    means = _rep_means[:n]
+    cand = np.flatnonzero((means >= mean - MAX_MAD) & (means <= mean + MAX_MAD))
+    result = ""
+    if cand.size:
+        mads = np.abs(_rep_mat[cand] - row).mean(axis=1)
+        limit = np.clip(REL_MAD * np.minimum(_rep_stds[cand], std), MIN_MAD, MAX_MAD)
+        ok = np.flatnonzero(mads <= limit)
+        if ok.size:
+            # Bei gleicher Abweichung gewinnt wie frueher der Vertreter mit
+            # dem kleineren Mittelwert, bei gleichem Mittelwert der aeltere.
+            best = ok[mads[ok] == mads[ok].min()]
+            if best.size > 1:
+                best = best[np.lexsort((cand[best], means[cand[best]]))]
+            result = _rep_ids[int(cand[best[0]])]
+    if not result:
+        result = hashlib.md5(value.encode("ascii")).hexdigest()[:12]
+        _append_rep(row, mean, std, result)
+    _canon[value] = result
+    return result
 
 
 def register_all(values) -> None:
     """Alle Fingerabdruecke eines Report-Baus in fester Reihenfolge anmelden,
     damit die Gruppierung nicht von der Zeilenreihenfolge abhaengt."""
-    for v in sorted({v.lower() for v in values if is_fingerprint(v)}):
-        canonical(v)
+    with _LOCK:
+        todo = sorted({v.lower() for v in values if is_fingerprint(v)} - _canon.keys())
+        if not todo:
+            return
+        # Mini-Bilder, Mittelwerte und Streuungen in einem Zug -- je Zeile
+        # dieselbe Rechnung wie row.mean()/row.std() in canonical().
+        rows = (np.frombuffer(bytes.fromhex("".join(todo)), dtype=np.uint8)
+                .reshape(len(todo), THUMB_BYTES).astype(np.int16))
+        means = rows.mean(axis=1)
+        stds = rows.std(axis=1)
+        for i, v in enumerate(todo):
+            _assign(v, rows[i], float(means[i]), float(stds[i]))

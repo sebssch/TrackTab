@@ -1219,9 +1219,13 @@ def _grid_from_start(beats: list[list], audio_start_ms: int = 0) -> list[list]:
     return head + beats
 
 
-def _update_in(db, path: str, cues, beats, phrases, now, tags=None) -> dict:
+def _update_in(db, path: str, cues, beats, phrases, now, tags=None,
+               authored: dict | None = None, row=None, made: list | None = None) -> dict:
     """Kern von update_track() in einer offenen Sitzung, ohne commit. beats schon
-    ueber _grid_from_start() auf Rekordbox' Achse."""
+    ueber _grid_from_start() auf Rekordbox' Achse. authored (_prepare_new_track()):
+    eigene Analysedateien fuer einen Track, den Rekordbox noch nicht analysiert hat --
+    dann kommen Grid und Phrasen trotzdem an (wie bei add_track()); angelegte Ordner
+    landen in 'made', der Aufrufer raeumt sie bei einem Fehler weg."""
     content = _live_content(db, path)
     if content is None:
         raise RuntimeError("Der Track steht nicht in der Rekordbox-Sammlung.")
@@ -1234,7 +1238,11 @@ def _update_in(db, path: str, cues, beats, phrases, now, tags=None) -> dict:
         _write_tags(db, content, tags, now)
         written.append("tags")
     wants_analysis = beats is not None or phrases is not None
-    if wants_analysis and not (content.Analysed and content.AnalysisDataPath):
+    was_analysed = bool(content.Analysed and content.AnalysisDataPath)
+    if wants_analysis and not was_analysed and authored and authored.get("authored"):
+        written += _attach_authored(db, content, row, authored, made if made is not None else [])
+        skipped += [f for f, v in (("grid", beats), ("phrases", phrases)) if v and f not in written]
+    elif wants_analysis and not was_analysed:
         skipped += [f for f, v in (("grid", beats), ("phrases", phrases)) if v is not None]
     elif wants_analysis:
         _write_analysis(db, content, beats, phrases, now)
@@ -1248,33 +1256,55 @@ def _update_in(db, path: str, cues, beats, phrases, now, tags=None) -> dict:
         _touch(db, [content], now, **fields)
         written += [f for f, v in (("grid", beats), ("phrases", phrases)) if v is not None]
     # Sperren, damit Rekordbox das Geschriebene nicht neu analysiert. Noch nicht
-    # analysierte Tracks nicht: das braeuchten sie erst noch.
-    if [w for w in written if w != "tags"] and content.Analysed and not int(content.Analysed) & _ANALYSIS_LOCK_BIT:
+    # analysierte Tracks nicht: das braeuchten sie erst noch. Eigene Analysedateien
+    # bekommen wie bei add_track() keine Sperre.
+    if ([w for w in written if w != "tags"] and was_analysed
+            and not int(content.Analysed) & _ANALYSIS_LOCK_BIT):
         _touch(db, [content], now, Analysed=int(content.Analysed) | _ANALYSIS_LOCK_BIT)
     return {"written": written, "skipped": skipped}
 
 
+def _prepare_update(path: str, beats, phrases, lead: int | None, audio_start_ms: int) -> dict:
+    """Vor dem Oeffnen der master.db: Grid auf Rekordbox' Achse und, mit lead, eigene
+    Analysedateien fuer den Fall, dass Rekordbox den Track noch nicht analysiert hat
+    (der Server gibt lead nur dann mit, siehe _dj_rb_prepare())."""
+    if lead is not None and beats:
+        return _prepare_new_track(path, beats=beats, phrases=phrases, lead=lead,
+                                  audio_start_ms=audio_start_ms)
+    return {"beats": _grid_from_start(beats, audio_start_ms) if beats else beats,
+            "phrases": phrases, "authored": None, "cover": {}}
+
+
 def update_track(path: str, *, cues: list[dict] | None = None,
                  beats: list[list] | None = None, phrases: list[dict] | None = None,
-                 audio_start_ms: int = 0, tags=None) -> dict:
+                 audio_start_ms: int = 0, tags=None, lead: int | None = None, row=None) -> dict:
     """
     Schreibt Bearbeitungen aus der DJ-Ansicht nach Rekordbox. Alle Zeiten schon auf
     Rekordbox' Achse; None = Feld nicht anfassen. beats: [[ms, Nummer, BPM], ...].
 
-    Cues gehen immer (DjmdCue + contentCue). Beatgrid und Phrasen brauchen die ANLZ-
-    Dateien, also eine Analyse durch Rekordbox: fehlt sie, stehen sie in "skipped".
+    Cues gehen immer (DjmdCue + contentCue). Beatgrid und Phrasen gehen in die ANLZ-
+    Dateien. Hat Rekordbox den Track noch nicht analysiert, legt TrackTab sie selbst an
+    (wie add_track()), sofern lead (Samples, anlzwrite.lead_samples()) bekannt ist --
+    sonst stehen Grid und Phrasen in "skipped".
     audio_start_ms: wo der Ton auf Rekordbox' Achse beginnt, siehe _grid_from_start().
     Viele Tracks auf einmal: update_tracks().
     """
     _check_writable()
     pyrekordbox_mod = _import_pyrekordbox()
-    if beats:
-        beats = _grid_from_start(beats, audio_start_ms)
+    prep = _prepare_update(path, beats, phrases, lead, audio_start_ms)
+    beats = prep["beats"]
 
     def _run(db):
         import datetime
-        result = _update_in(db, path, cues, beats, phrases, datetime.datetime.now(), tags)
-        db.commit()
+        made: list[Path] = []
+        try:
+            result = _update_in(db, path, cues, beats, phrases, datetime.datetime.now(), tags,
+                                prep, row, made)
+            db.commit()
+        except Exception:
+            for folder in made:
+                shutil.rmtree(folder, ignore_errors=True)
+            raise
         return result
 
     return _with_malformed_retry(pyrekordbox_mod, _run)
@@ -1293,31 +1323,37 @@ def update_tracks(items: list[dict]) -> dict:
     pyrekordbox_mod = _import_pyrekordbox()
     prepared = []
     for item in items:
-        beats = item.get("beats")
-        if beats:
-            beats = _grid_from_start(beats, item.get("audio_start_ms") or 0)
-        prepared.append((item["path"], item.get("cues"), beats, item.get("phrases"), item.get("tags")))
+        prep = _prepare_update(item["path"], item.get("beats"), item.get("phrases"),
+                               item.get("lead"), item.get("audio_start_ms") or 0)
+        prepared.append((item["path"], item.get("cues"), prep["beats"], item.get("phrases"),
+                         item.get("tags"), prep, item.get("row")))
 
     def _run(db):
         import datetime
         results: dict = {}
         errors: dict = {}
         stopped = ""
-        for path, cues, beats, phrases, tags in prepared:
+        for path, cues, beats, phrases, tags, prep, row in prepared:
             if path in results:
                 continue
+            made: list[Path] = []
             try:
                 if is_running() or agent_running():
                     raise RekordboxRunning(
                         "Rekordbox wurde zwischendurch gestartet. Rekordbox beenden und erneut versuchen.")
-                results[path] = _update_in(db, path, cues, beats, phrases, datetime.datetime.now(), tags)
+                results[path] = _update_in(db, path, cues, beats, phrases, datetime.datetime.now(),
+                                           tags, prep, row, made)
                 db.commit()
             except RekordboxRunning as exc:
+                for folder in made:
+                    shutil.rmtree(folder, ignore_errors=True)
                 db.rollback()
                 results.pop(path, None)
                 stopped = str(exc)
                 break
             except Exception as exc:                  # noqa: BLE001
+                for folder in made:
+                    shutil.rmtree(folder, ignore_errors=True)
                 try:
                     db.rollback()
                 except Exception:                     # noqa: BLE001
@@ -1407,56 +1443,67 @@ def _prepare_new_track(path: str, *, beats: list[list] | None = None,
             "cover": _cover_files(path) if authored else {}}
 
 
+def _attach_authored(db, content, row, prep: dict, made: list[Path]) -> list[str]:
+    """Haengt eigene Analysedateien (prep["authored"], _authored_analysis()) und Cover an
+    einen Track ohne Rekordbox-Analyse: neu angelegt (_insert_track()) oder schon in der
+    Sammlung, aber nie analysiert (_update_in(), z. B. ohne Grid per Playlist
+    hinzugefuegt). Ordner = _uuid_dir(content.UUID), contentFile nachgezogen. Ein
+    vorhandenes Cover bleibt. Ohne commit; angelegte Ordner landen in 'made'.
+    Liefert die geschriebenen Felder ("grid", "phrases")."""
+    from collections import Counter
+    from pathlib import PurePosixPath
+
+    beats, phrases = prep.get("beats"), prep.get("phrases")
+    authored = prep["authored"]
+    cover = {} if content.ImagePath else (prep.get("cover") or {})
+    content.BPM = int(round(Counter(round(b[2], 2) for b in beats).most_common(1)[0][0] * 100))
+    content.BitDepth = authored["depth"]
+    content.Length = int(round((row["duration_s"] if row is not None else 0) or authored["seconds"]))
+    rel = PurePosixPath("/PIONEER/USBANLZ") / _uuid_dir(content.UUID)
+    content.AnalysisDataPath = str(rel / "ANLZ0000.DAT")
+    content.Analysed = 105     # Rekordbox' Wert fuer vollstaendig analysiert
+    if phrases:
+        content.ContentLink = int(content.ContentLink or 0) | _CONTENT_LINK_PSSI
+    db.flush()
+    anlz_dir = Path(db.get_anlz_dir(content))
+    if anlz_dir.exists() and any(anlz_dir.iterdir()):
+        raise RuntimeError(f"Analyse-Ordner von Rekordbox ist schon belegt: {anlz_dir}")
+    anlz_dir.mkdir(parents=True, exist_ok=True)
+    made.append(anlz_dir)
+    files: list[tuple[str, Path]] = []
+    for name, data in authored["files"].items():
+        (anlz_dir / name).write_bytes(data)
+        files.append((str(rel / name), anlz_dir / name))
+    if cover:
+        art_rel = PurePosixPath("/PIONEER/Artwork") / _uuid_dir(content.UUID)
+        art_dir = anlz_dir.parents[2] / "Artwork" / _uuid_dir(content.UUID)
+        art_dir.mkdir(parents=True, exist_ok=False)
+        made.append(art_dir)
+        for name, data in cover.items():
+            (art_dir / name).write_bytes(data)
+            files.append((str(art_rel / name), art_dir / name))
+        content.ImagePath = str(art_rel / "artwork.jpg")
+    template = _template_for_content_files(db)
+    if template is not None:
+        _add_content_files(db, template, content, files)
+    return ["grid", "phrases"] if phrases else ["grid"]
+
+
 def _insert_track(db, path: str, row, cues: list[dict] | None, prep: dict, made: list[Path]):
     """Legt einen der Sammlung noch unbekannten Track an: Tags aus unserer DB-Zeile,
     mit prep (_prepare_new_track()) auch Analysedateien, Cover und Cues. Ohne commit;
     angelegte Ordner landen in 'made', der Aufrufer raeumt sie bei einem Fehler weg.
     Liefert (content, written)."""
     import datetime
-    from collections import Counter
-    from pathlib import PurePosixPath
 
-    beats, phrases = prep.get("beats"), prep.get("phrases")
-    authored, cover = prep.get("authored"), prep.get("cover") or {}
+    authored = prep.get("authored")
     content = _add_content_fresh(db, path, **_content_tag_kwargs(db, row))
     if row is not None:
         if row["sample_rate"]:
             content.SampleRate = row["sample_rate"]
         if row["declared_kbps"]:
             content.BitRate = row["declared_kbps"]
-    written: list[str] = []
-    if authored:
-        content.BPM = int(round(Counter(round(b[2], 2) for b in beats).most_common(1)[0][0] * 100))
-        content.BitDepth = authored["depth"]
-        content.Length = int(round((row["duration_s"] if row is not None else 0) or authored["seconds"]))
-        rel = PurePosixPath("/PIONEER/USBANLZ") / _uuid_dir(content.UUID)
-        content.AnalysisDataPath = str(rel / "ANLZ0000.DAT")
-        content.Analysed = 105     # Rekordbox' Wert fuer vollstaendig analysiert
-        if phrases:
-            content.ContentLink = int(content.ContentLink or 0) | _CONTENT_LINK_PSSI
-        db.flush()
-        anlz_dir = Path(db.get_anlz_dir(content))
-        anlz_dir.mkdir(parents=True, exist_ok=False)
-        made.append(anlz_dir)
-        files: list[tuple[str, Path]] = []
-        for name, data in authored["files"].items():
-            (anlz_dir / name).write_bytes(data)
-            files.append((str(rel / name), anlz_dir / name))
-        if cover:
-            art_rel = PurePosixPath("/PIONEER/Artwork") / _uuid_dir(content.UUID)
-            art_dir = anlz_dir.parents[2] / "Artwork" / _uuid_dir(content.UUID)
-            art_dir.mkdir(parents=True, exist_ok=False)
-            made.append(art_dir)
-            for name, data in cover.items():
-                (art_dir / name).write_bytes(data)
-                files.append((str(art_rel / name), art_dir / name))
-            content.ImagePath = str(art_rel / "artwork.jpg")
-        template = _template_for_content_files(db)
-        if template is not None:
-            _add_content_files(db, template, content, files)
-        written.append("grid")
-        if phrases:
-            written.append("phrases")
+    written = _attach_authored(db, content, row, prep, made) if authored else []
     db.flush()
     if cues:
         _write_cues(db, content, cues, datetime.datetime.now())
@@ -3070,11 +3117,15 @@ def _add_content_files(db, source, content, written: list[tuple[str, Path]]) -> 
                     db.query(model).filter(model.ContentID == source.ID) if _live(r)}
     except Exception:                                   # noqa: BLE001
         return
+    own = {str(r.Path): r for r in db.query(model).filter(model.ContentID == content.ID) if _live(r)}
     for rel, local in written:
         tmpl = src_rows.get(local.name)
         if tmpl is None:
             continue
         data = local.read_bytes()
+        if rel in own:                 # schon eingetragen (Track war bereits in der Sammlung)
+            own[rel].Hash, own[rel].Size = hashlib.md5(data).hexdigest(), len(data)
+            continue
         db.add(model(
             ID=f"{content.UUID}_{quote(rel, safe='')}", ContentID=content.ID,
             Path=rel, Hash=hashlib.md5(data).hexdigest(), Size=len(data),

@@ -2523,7 +2523,7 @@ async function djRbAdd(ed) {
   if (!data) return;
   ed.r.rb = 1;
   if ((data.skipped || []).length) note(t("dj.rb_added_partial", {fields: data.skipped.map(f => t("dj.field_" + f)).join(", ")}), "soft", true);
-  else note(t("dj.rb_added"), false, true);
+  else note(t("dj.rb_added"));    // Erfolg: verschwindet nach TOAST_OK_MS (Nutzervorgabe)
 }
 
 // ── Farbwahl ────────────────────────────────────────────
@@ -2873,6 +2873,7 @@ async function djRekordboxRun(rows, action, session = rbSessionToken()) {
         if (res.status === 409) { stopped = data.error || String(res.status); break; }
         if (!res.ok || !data.ok) throw new Error(data.error || String(res.status));
         done += data.done.length; skipped += data.skipped.length;
+        partial += Object.keys(data.partial || {}).length;
         const errs = Object.entries(data.errors || {});
         failed += errs.length;
         if (errs.length) lastError = `${baseName(errs[0][0])}: ${errs[0][1]}`;
@@ -2920,7 +2921,8 @@ async function djRekordboxRun(rows, action, session = rbSessionToken()) {
   if (DJ && !DJ.closed && todo.some(r => r.p === DJ.path)) djLoad(DJ);
   const summary = action === "add"
     ? t("dj.bulk_add_done", {done, skipped}) + (partial ? " " + t("dj.bulk_add_partial", {partial}) : "")
-    : t("dj.bulk_done", {action: label, done, skipped});
+    : t("dj.bulk_done", {action: label, done, skipped})
+      + (partial ? " " + t("dj.bulk_update_partial", {partial}) : "");
   if (stopped) pt.fail(`${summary} ${stopped}`);
   else if (failed) pt.fail(`${summary} ${t("dj.bulk_failed", {failed, error: lastError})}`);
   else pt.done(summary, !done);

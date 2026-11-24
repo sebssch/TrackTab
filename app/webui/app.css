@@ -1643,6 +1643,7 @@ body.overlay-open { overflow:hidden; }
 .optlist .optrow:first-child { border-top:none; padding-top:2px; }
 .optrow .opttext { flex:1; min-width:0; }
 .optrow .optlabel { font-size:14px; }
+.optrow .optcount { color:var(--dim); font-variant-numeric:tabular-nums; }
 .optrow .opthelp { color:var(--dim); font-size:12px; line-height:1.45; margin-top:3px; }
 .optrow .toggle { flex:0 0 auto; }
 .optrow select { flex:0 0 auto; appearance:none; -webkit-appearance:none; background:var(--bg) var(--select-arrow) no-repeat right 10px center / 13px;
@@ -2435,6 +2436,7 @@ th.dupcol { z-index:3; }
 
 /* Titel kraeftiger, BPM gross wie im Generator (.gentitle/.genbpm). */
 td.titlecell { font-weight:600; }
+.titlefallback { color:var(--dim); font-style:italic; font-weight:400; }
 .bpmval { display:inline-flex; flex-direction:column; align-items:flex-end;
           font-weight:700; font-size:15px; line-height:1.05; }
 .bpmval small { font-size:9px; font-weight:600; letter-spacing:.08em; color:var(--dim); }

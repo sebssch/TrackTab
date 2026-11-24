@@ -26,6 +26,8 @@ Die Kante trennt beides sauber: nur ein Encoder schneidet senkrecht ab.
 from __future__ import annotations
 
 import subprocess
+import tempfile
+import threading
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -33,6 +35,12 @@ import numpy as np
 from . import media
 
 _EPS = 1e-20
+# Bloecke je Rechenschritt (RMS, FFT): haelt die Zwischenergebnisse klein
+# (~16 MB bei fft_size 8192), statt alle Bloecke auf einmal mehrfach als
+# float64 zu kopieren. Jeder Block wird fuer sich gerechnet -- das Ergebnis
+# haengt nicht von dieser Zahl ab.
+_CHUNK_BLOCKS = 256
+_DECODE_TIMEOUT_S = 300
 
 
 @dataclass
@@ -75,7 +83,12 @@ def _downmix_filter(channels: int) -> list[str]:
 
 def decode_mono(path: str, sample_rate: int, max_seconds: float,
                  channels: int = 2) -> np.ndarray:
-    """Dekodiert nach Mono-Float32 in nativer Samplerate."""
+    """Dekodiert nach Mono-Float32 in nativer Samplerate.
+
+    Gelesen wird direkt in ein vorab angelegtes Feld: capture_output sammelt
+    die Ausgabe in Stuecken und fuegt sie am Ende zusammen -- kurzzeitig die
+    doppelte Groesse des Signals (bei max_analysis_s 420 s rund 150 MB je
+    Scan-Worker)."""
     cmd = [
         media.ffmpeg_path(), "-v", "error", "-nostdin",
         "-i", str(path),
@@ -84,10 +97,45 @@ def decode_mono(path: str, sample_rate: int, max_seconds: float,
         *_downmix_filter(channels),
         "-f", "f32le", "-",
     ]
-    out = subprocess.run(cmd, capture_output=True, timeout=300)
-    if out.returncode != 0 and not out.stdout:
-        raise RuntimeError(out.stderr.decode("utf-8", "replace").strip()[:200])
-    return np.frombuffer(out.stdout, dtype="<f4")
+    # -t begrenzt die Ausgabe; eine Sekunde Reserve, wachsen geht trotzdem.
+    cap = max(int(max_seconds * sample_rate), 0) + max(int(sample_rate), 1)
+    buf = np.empty(cap, dtype="<f4")
+    view = memoryview(buf).cast("B")
+    got = 0
+    timed_out = threading.Event()
+    with tempfile.TemporaryFile() as err:
+        # stderr in eine Datei: eine volle stderr-Pipe (kaputte Datei, viele
+        # Meldungen) wuerde ffmpeg sonst anhalten, waehrend hier stdout liest.
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err)
+
+        def _kill() -> None:
+            timed_out.set()
+            proc.kill()
+
+        timer = threading.Timer(_DECODE_TIMEOUT_S, _kill)
+        timer.daemon = True
+        timer.start()
+        try:
+            while True:
+                if got == len(view):
+                    view.release()
+                    buf = np.concatenate([buf, np.empty(cap // 2 + 1, dtype="<f4")])
+                    view = memoryview(buf).cast("B")
+                n = proc.stdout.readinto(view[got:])
+                if not n:
+                    break
+                got += n
+        finally:
+            timer.cancel()
+            view.release()
+            proc.stdout.close()
+            rc = proc.wait()
+        if timed_out.is_set():
+            raise RuntimeError(f"Zeitlimit ({_DECODE_TIMEOUT_S} s) überschritten")
+        if rc != 0 and not got:
+            err.seek(0)
+            raise RuntimeError(err.read().decode("utf-8", "replace").strip()[:200])
+    return buf[: got // 4]
 
 
 def _smooth(spec_db: np.ndarray, bin_hz: float, width_hz: float) -> np.ndarray:
@@ -197,9 +245,13 @@ def _find_edge(freqs: np.ndarray, smooth_db: np.ndarray, nyquist: float,
     return float(freqs[cutoff_i]), best_drop, float(half), float(plateau[best])
 
 
-def _spectrum_db(spec: np.ndarray, freqs: np.ndarray, cfg: dict) -> np.ndarray:
-    """Perzentil je Bin ueber die uebergebenen Bloecke, geglaettet, in dB."""
-    power = np.percentile(spec, float(cfg["block_percentile"]), axis=0)
+def _spectrum_db(spec: np.ndarray, freqs: np.ndarray, cfg: dict,
+                 overwrite: bool = False) -> np.ndarray:
+    """Perzentil je Bin ueber die uebergebenen Bloecke, geglaettet, in dB.
+    overwrite=True: sortiert `spec` an Ort und Stelle (spart eine Kopie,
+    gleiches Ergebnis), danach ist es fuer nichts anderes mehr zu gebrauchen."""
+    power = np.percentile(spec, float(cfg["block_percentile"]), axis=0,
+                          overwrite_input=overwrite)
     spec_db = 10.0 * np.log10(power + _EPS)
     return _smooth(spec_db, float(freqs[1] - freqs[0]), float(cfg["smooth_hz"]))
 
@@ -258,11 +310,19 @@ def analyse(path: str, sample_rate: int, duration_s: float, cfg: dict,
     if n_blocks < 2:
         res.error = "Zu kurz für die Blockanalyse"
         return res
-    blocks = core[: n_blocks * nfft].reshape(n_blocks, nfft).astype(np.float64)
+    # float32-Sicht auf das Signal, keine Kopie; nach float64 gewandelt wird je
+    # Abschnitt (_CHUNK_BLOCKS). Frueher lagen hier alle Bloecke gleichzeitig in
+    # mehreren float64-Kopien (gewandelt, ausgewaehlt, gefenstert, FFT, Betrag)
+    # -- die Hauptlast des Speichers eines Scan-Workers.
+    blocks = core[: n_blocks * nfft].reshape(n_blocks, nfft)
     res.total_blocks = n_blocks
 
     # --- Gating: nur die lauteren Bloecke tragen zur Messung bei ---
-    rms = np.sqrt(np.mean(blocks * blocks, axis=1) + _EPS)
+    power_mean = np.empty(n_blocks, dtype=np.float64)
+    for a in range(0, n_blocks, _CHUNK_BLOCKS):
+        b = blocks[a:a + _CHUNK_BLOCKS].astype(np.float64)
+        power_mean[a:a + b.shape[0]] = np.mean(b * b, axis=1)
+    rms = np.sqrt(power_mean + _EPS)
     rms_db = 20.0 * np.log10(rms + _EPS)
     rel_thr = np.percentile(rms_db, float(cfg["gate_rms_percentile"]))
     keep = (rms_db >= rel_thr) & (rms_db >= float(cfg["gate_abs_dbfs"]))
@@ -276,11 +336,21 @@ def analyse(path: str, sample_rate: int, duration_s: float, cfg: dict,
     # --- Spektren der gewaehlten Bloecke ---
     win = np.hanning(nfft)
     win_gain = np.sum(win ** 2)
-    spec = np.abs(np.fft.rfft(blocks[keep] * win, axis=1)) ** 2
+    kept = np.flatnonzero(keep)
+    spec = np.empty((kept.size, nfft // 2 + 1), dtype=np.float64)
+    for a in range(0, kept.size, _CHUNK_BLOCKS):
+        idx = kept[a:a + _CHUNK_BLOCKS]
+        spec[a:a + idx.size] = np.abs(
+            np.fft.rfft(blocks[idx].astype(np.float64) * win, axis=1)) ** 2
+    del signal, core, blocks                      # ab hier nur noch die Spektren
     spec /= win_gain
 
     freqs = np.fft.rfftfreq(nfft, d=1.0 / sample_rate)
-    smooth_db = _spectrum_db(spec, freqs, cfg)
+    # Abschnitte VOR dem Gesamt-Perzentil: das sortiert spec an Ort und Stelle.
+    res.edge_segments = _segment_edges(spec, kept, freqs, nyquist,
+                                       sample_rate, nfft, cfg)
+    smooth_db = _spectrum_db(spec, freqs, cfg, overwrite=True)
+    del spec
 
     # --- Referenzpegel (Mitten) und Rauschboden (oberstes Band) ---
     lo, hi = cfg["ref_band_hz"]
@@ -298,8 +368,6 @@ def analyse(path: str, sample_rate: int, duration_s: float, cfg: dict,
     res.steepness_db = drop
     res.threshold_db = threshold
     res.plateau_db = plateau
-    res.edge_segments = _segment_edges(spec, np.flatnonzero(keep), freqs, nyquist,
-                                       sample_rate, nfft, cfg)
     res.is_brickwall = drop >= float(cfg["steep_brickwall_db"])
 
     if drop < float(cfg["cliff_min_db"]):

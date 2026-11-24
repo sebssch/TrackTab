@@ -49,6 +49,24 @@ AUDIO_EXTENSIONS = frozenset({
 })
 
 
+def allowed_extensions(cfg: dict) -> list[str]:
+    """
+    Die in den Einstellungen hinterlegten Endungen ("extensions"), klein,
+    mit Punkt und auf AUDIO_EXTENSIONS beschraenkt -- in Reihenfolge der
+    Einstellung, ohne Doppelte. Dieselbe Menge, die der Scan aufnimmt; die
+    Dateiauswahl der Einzelpruefung ("Datei oeffnen") und Drag & Drop
+    lassen ebenfalls nur diese zu.
+    """
+    out: list[str] = []
+    for e in cfg.get("extensions") or []:
+        e = str(e).strip().lower()
+        if e and not e.startswith("."):
+            e = "." + e
+        if e in AUDIO_EXTENSIONS and e not in out:
+            out.append(e)
+    return out
+
+
 # ── Umgebung ──────────────────────────────────────────────────────────────
 
 def is_frozen() -> bool:

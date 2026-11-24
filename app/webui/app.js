@@ -1956,9 +1956,27 @@ const albumCoverShown = (r, code) => {
 };
 // Quick-Fix-faehig: feste Codes, oder das Album-Cover mit eindeutiger Mehrheit (issue.source).
 const isAutoFixIssue = i => isAutoFixCode(i.code) || (ALBUM_COVER_CODES.has(i.code) && !!i.source);
+// Einzelpruefungen (Drops, erkennbar an r._id): beim Import gelten nur die automatisch
+// behebbaren Auffaelligkeiten und die in den Einstellungen schaltbaren Titel-Bereinigungen
+// (Nutzervorgabe). Von Hand zu behebende (Mojibake, Interpret fehlt, ...), alle Cover-Pruefungen
+// und der Tempowechsel (braucht den DJ-Editor) kommen erst in der Bibliothek dran. Erlaubnisliste
+// statt Sperrliste: eine neue Pruefung in taganomaly.py soll beim Import nicht ungefragt auftauchen.
+const isDropRow = r => !!r && r._id !== undefined;
+const DROP_ISSUE_CODES = new Set([
+  "control_chars", "leading_trailing_ws", "nfc_nfd_mismatch", "duplicate_frames",
+  "unresolved_genre_code", "id3_v1_only", "id3_v22", "web_junk", "video_words",
+  "underscore_spaces", "key_notation",
+]);
+// Schaltbare Bereinigungen, die in der Bibliothek "von Hand" sind: in den Einzelpruefungen per
+// Vorschlag (issue.suggestion aus taganomaly._check_cleanup()) behebbar, siehe dropCleanValue().
+const DROP_SUGGEST_CODES = new Set(["trackno_in_title", "artist_in_title", "remix_notation", "case_all", "typo_quotes"]);
+const dropIssueAllowed = code => DROP_ISSUE_CODES.has(code) || DROP_SUGGEST_CODES.has(code) || isRuleCode(code);
+// Quick-Fix-faehig je Zeile: wie isAutoFixIssue(), bei Drops zusaetzlich die Vorschlags-Codes.
+const isRowAutoFix = (r, i) => isAutoFixIssue(i) || (isDropRow(r) && DROP_SUGGEST_CODES.has(i.code));
 const rowIssuesAll = r => {
   const extra = [tempoIssueOf(r), keyIssueOf(r), coverDupIssueOf(r), albumCoverIssueOf(r), ...ruleIssuesOf(r)].filter(Boolean), own = Array.isArray(r.ti) ? r.ti : [];
-  return extra.length ? [...own, ...extra] : own;
+  const all = extra.length ? [...own, ...extra] : own;
+  return isDropRow(r) ? all.filter(i => dropIssueAllowed(i.code)) : all;
 };
 // Einzeln ignorierte Auffaelligkeiten je Track (Pfad -> Set von Codes), live per syncMarks()
 // aus /api/ignored-issues. rowIssues() liefert nur noch die nicht ignorierten, rowIgnoredIssues()
@@ -1997,7 +2015,7 @@ async function setIssuesIgnored(items, flag) {
   const f = state.tagIssueFilter;
   if (f && !DATA.some(r => !r.removed && issueFilterHit(r, f))) state.tagIssueFilter = null;
 }
-const hasAutoFixableTagIssues = r => rowIssues(r).some(isAutoFixIssue);
+const hasAutoFixableTagIssues = r => rowIssues(r).some(i => isRowAutoFix(r, i));
 // Feldnamen von /api/fix-tag-issues (wie tags.write_tags()) auf die kompakten
 // Zeilen-Kurzschluessel -- nur fuer den Drop-Zweig ohne DB-Zeile gebraucht,
 // eine DB-Zeile kommt bereits kompakt vom Server (report.rows_to_payload()).
@@ -5800,6 +5818,7 @@ async function initStorage() {
         // nur die Ueberbrueckung bis hierher.
         if (Array.isArray(s.column_views)) adoptColumnViewsFromServer(s);
         if (Array.isArray(s.library_roots)) LIBRARY_ROOTS = s.library_roots;
+        setDropExtensions(s.extensions);
         // Eigene Energiekurven des Generators (generator.js). Ein schon
         // geoeffneter Generator braucht sie fuer seine Verlauf-Auswahl.
         // Ersetzungsregeln (replace.js): Auffaelligkeiten "rule:<id>" und
@@ -8770,9 +8789,11 @@ const CELL_RENDERERS = {
     // Je Auffaelligkeit ein kleines Badge (Funken = per Quick Fix behebbar, Stift = nur von Hand);
     // das betroffene Feld steht im Tooltip. In Bearbeiten sitzt die Aktion als Symbolknopf IM
     // Badge (Funken: Quick Fix, Stift: Tags-Dialog), sonst steht das Symbol nur davor.
-    const edit = cellLayout() === "edit";
+    // Per Browser abgelegte Einzelpruefung (ohne nativePath) kennt nur den Dateinamen -- jede
+    // Aktion daran scheitert, also nur das Symbol vor dem Text.
+    const edit = cellLayout() === "edit" && !(isDropRow(r) && !r.nativePath);
     const chips = issues.map(i => {
-      const auto = isAutoFixIssue(i), label = issueLabel(i.code);
+      const auto = isRowAutoFix(r, i), label = issueLabel(i.code);
       const tip = i.field ? `${label} (${t("field." + i.field) || i.field})` : label;
       const btn = !edit ? ICONS[auto ? "sparkles" : "pencil"]
         : auto ? `<button type="button" class="tibtn" data-tagfixauto="${esc(r.p)}" title="${esc(t("fixtag.auto_fix_button"))}">${ICONS.sparkles}</button>`
@@ -8787,16 +8808,18 @@ const CELL_RENDERERS = {
   },
   a: r => `<td>${esc(r.a || "")}</td>`,
   // Titel und Interpret in einer Zelle (feste Spalte der DJ-Ansicht).
-  ta: r => `<td class="titlecell djtrack"><b>${esc(r.t || baseName(r.p))}</b>${r.a ? `<span> – ${esc(r.a)}</span>` : ""}${
+  ta: r => `<td class="titlecell djtrack"><b>${r.t ? esc(r.t)
+        : renderingDropCells && r.p ? dropTitleFallbackHtml(r) : esc(baseName(r.p))}</b>${r.a ? `<span> – ${esc(r.a)}</span>` : ""}${
         r.ext ? ` <span class="extbadge">${esc(t(r.p ? "badge.not_scanned" : "badge.no_local_file"))}</span>` : ""}${djMetaLine(r)}</td>`,
-  t: r => `<td class="titlecell">${esc(r.t || "")}</td>`,
+  t: r => `<td class="titlecell">${r.t || !renderingDropCells || !r.p ? esc(r.t || "") : dropTitleFallbackHtml(r)}</td>`,
   // Zweites Argument: nur die Haupttabelle bindet den Klick-Handler fuer
   // data-copy, in renderDrops bleibt der Pfad deshalb ein schlichter Text.
   // Die Statushinweise schliessen sich je Tabelle gegenseitig aus (gone/mc
   // gibt es nur in DATA, mikPick/libAdded nur in drops).
   // Auffaelligkeiten stehen nicht mehr als Zaehler am Titel -- dafuer gibt es
   // die eigene Spalte "Auffälligkeiten" (Nutzervorgabe).
-  n: (r, copyable) => `<td><div class="name">${esc(displayName(r))}${
+  n: (r, copyable) => `<td><div class="name">${renderingDropCells && !r.t && r.p
+        ? (r.a ? esc(r.a) + " — " : "") + dropTitleFallbackHtml(r) : esc(displayName(r))}${
         r.ext ? ` <span class="extbadge">${esc(t(r.p ? "badge.not_scanned" : "badge.no_local_file"))}</span>`
               : r.gone ? ` <span class="missing">${esc(t("badge.file_deleted"))}</span>` : ""}${
         merkPlaylists().map(n => (PLAYLIST_SETS[n.id] && PLAYLIST_SETS[n.id].has(r.p))
@@ -8879,6 +8902,14 @@ function bpmCellHtml(bp, tempo, source, seq) {
 // Dateiname. Auch die Sortierung der Spalte "Datei" haengt daran (die Zeilen
 // haben kein eigenes Feld "n").
 const displayName = r => (r.a && r.t) ? (r.a + " — " + r.t) : (r.a || r.t || baseName(r.p));
+// Einzelpruefungen (Nutzervorgabe): ohne Titel-Tag steht der Dateiname ohne
+// Endung als Titel da -- nur Anzeige, r.t bleibt leer (Tags-Dialog, Umbenennen,
+// Auffaelligkeiten sehen weiter den echten Tag). Gedaempft + Tooltip, damit man
+// den Ersatz vom echten Titel unterscheiden kann.
+const fileStem = p => baseName(p).replace(/\.[^./]+$/, "");
+function dropTitleFallbackHtml(r) {
+  return `<span class="titlefallback" title="${esc(t("drop.title_from_filename"))}">${esc(fileStem(r.p))}</span>`;
+}
 
 let lastSelPos = null;      // Shift-Klick-Anker = Zeilenindex (data-sel), nicht die DOM-Position: bleibt beim Nachladen
                             // und beim Neuzeichnen erhalten, verfaellt beim Ansichtswechsel (selectView())
@@ -11238,13 +11269,32 @@ const quickFixField = i => QUICK_FIX_ID3_CODES.has(i.code) ? "id3"
 // Quick-Fix-faehige Auffaelligkeiten, ggf. eingegrenzt auf 'codes' (Bubble).
 function quickFixAllowed(r, codes) {
   const out = new Set();
-  for (const i of rowIssues(r)) if (isAutoFixIssue(i) && (!codes || codes.has(i.code))) out.add(i.code);
+  for (const i of rowIssues(r)) if (isRowAutoFix(r, i) && (!codes || codes.has(i.code))) out.add(i.code);
   return out;
 }
 // Datei-seitige Codes (taganomaly.fix_safe(), /api/fix-tag-issues) einer Zeile.
 const quickFixServerCodes = (r, allow, skip) => [...new Set((r.ti || [])
   .filter(i => AUTO_FIXABLE_TAG_ISSUE_CODES.has(i.code) && allow.has(i.code) && !skip.has(quickFixField(i)))
   .map(i => i.code))];
+
+// Bereinigter Wert eines Textfelds einer Einzelpruefung -> {value, codes} oder null. Eine
+// Rechnung fuer Quick Fix (quickFixPlan()) und Tags-Dialog (renderTagsSuggestions()), damit beide
+// dasselbe zeigen. Ausgang ist die LETZTE Bereinigungs-suggestion des Felds (traegt die ganze
+// Kette aus taganomaly._check_cleanup()), sonst 'base'; danach wie plan_safe() Steuerzeichen raus,
+// Leerraum weg, NFC. 'allow' (Set) grenzt auf diese Codes ein.
+const DROP_TEXT_CLEAN_CODES = new Set(["control_chars", "leading_trailing_ws", "nfc_nfd_mismatch",
+  "web_junk", "video_words", "underscore_spaces", "unresolved_genre_code", ...DROP_SUGGEST_CODES]);
+const DROP_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\n\r]/g;
+function dropCleanValue(r, field, base, allow) {
+  if (!isDropRow(r)) return null;
+  const hits = rowIssues(r).filter(i => i.field === field && DROP_TEXT_CLEAN_CODES.has(i.code) &&
+    (!allow || allow.has(i.code)));
+  if (!hits.length) return null;
+  let sug = null;
+  for (const i of hits) if (i.suggestion) sug = i.suggestion;
+  const value = String(sug != null ? sug : base || "").replace(DROP_CONTROL_RE, "").trim().normalize("NFC");
+  return {value, codes: [...new Set(hits.map(i => i.code))]};
+}
 
 // Was der Quick Fix an EINER Zeile aendert -- eine Rechnung fuer Vorschau und
 // Schreiben. 'server' = Plan aus /api/fix-tag-issues-preview (Vorschau: die
@@ -11293,6 +11343,19 @@ function quickFixPlan(r, isDrop, opts = {}, server = null) {
     body.key = keyLabel(r.ky);
     mark("key", "key_notation", r.kr || "", body.key);
     clientCodes.push("key_notation");
+  }
+  // Einzelpruefungen: schaltbare Titel-Bereinigungen (in der Bibliothek "von Hand") ueber ihren
+  // Vorschlag, geschrieben wie Tempo/Tonart ueber /api/tags. Nach dem Datei-Teil, vor den Regeln.
+  if (isDrop && r.nativePath) {
+    for (const f of replaceFields()) {
+      if (skip.has(f.key)) continue;
+      if (!rowIssues(r).some(i => i.field === f.key && DROP_SUGGEST_CODES.has(i.code) && allow.has(i.code))) continue;
+      const c = dropCleanValue(r, f.key, cur[f.key], allow);
+      if (!c || !c.value || c.value === cur[f.key]) continue;
+      for (const code of c.codes) mark(f.key, code, cur[f.key], c.value);
+      cur[f.key] = body[f.key] = c.value;
+      clientCodes.push(...c.codes.filter(code => DROP_SUGGEST_CODES.has(code)));
+    }
   }
   // Ersetzungsregeln (replace.js), je Feld auf den bis hier erreichten Stand.
   const ruleIds = new Set([...allow].filter(isRuleCode).map(c => c.slice(5)));
@@ -11354,7 +11417,11 @@ async function fixTagIssuesOne(r, isDrop, opts = {}) {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || t("error.unknown"));
     noteMusicTagQueued(data, r.p, true);
-    if (isDrop) { Object.assign(r, fieldsToDropRow(body)); dropScopeCache(r); }
+    if (isDrop) {
+      Object.assign(r, fieldsToDropRow(body));
+      if (data.issues) r.ti = data.issues;          // frisch geprueft (_post_tags())
+      dropScopeCache(r);
+    }
     else {
       applyRowUpdate(r.i, data.row);
       // Rekordbox (sofort bzw. vorgemerkt) gebuendelt ueber /api/tag-replace-finish.
@@ -11410,7 +11477,7 @@ function openTagIssuesPopup(r, isDrop) {
   const renderList = () => {
     const issues = rowIssues(r);
     list.innerHTML = issues.length ? issues.map(i => {
-      const auto = isAutoFixIssue(i);
+      const auto = isRowAutoFix(r, i);
       const fieldLabel = i.field ? t("field." + i.field) : "";
       const suggestion = i.suggestion
         ? `<div class="dim">${esc(t("fixtag.mojibake_preview_label"))}: „${esc(i.suggestion)}“</div>` : "";
@@ -12604,6 +12671,13 @@ function renderTagsSuggestions(r) {
   for (const i of rowIssues(r)) {
     if (i.suggestion && i.field) last[i.field] = i.suggestion;
   }
+  // Einzelpruefungen: derselbe bereinigte Wert wie im Quick Fix (dropCleanValue(), deckt auch
+  // Leerraum/Steuerzeichen/NFC ab), der Tooltip nennt die Auffaelligkeiten.
+  const dropIssues = {};
+  if (isDropRow(r)) for (const f of replaceFields()) {
+    const c = dropCleanValue(r, f.key, r[f.rk] || "");
+    if (c && c.value && c.value !== (r[f.rk] || "")) { last[f.key] = c.value; dropIssues[f.key] = c.codes; }
+  }
   const withRules = !!(r && r.p);
   const sync = () => {
     for (const f of replaceFields()) {
@@ -12621,8 +12695,10 @@ function renderTagsSuggestions(r) {
       if (!sug || input.value === sug) { btn.hidden = true; btn.removeAttribute("title"); continue; }
       btn.hidden = false;
       btn.innerHTML = `${esc(t("tags.suggest_apply"))} <span class="tsval">${esc(sug)}</span>`;
-      if (ruled) btn.title = t("replace.suggest_rule_title", {rules: ruled.rules.map(ruleLabel).join(" · ")});
-      else btn.removeAttribute("title");
+      const why = [];
+      if (server && dropIssues[f.key]) why.push(t("tags.suggest_issue_title", {issues: dropIssues[f.key].map(issueLabel).join(" · ")}));
+      if (ruled) why.push(t("replace.suggest_rule_title", {rules: ruled.rules.map(ruleLabel).join(" · ")}));
+      if (why.length) btn.title = why.join(" — "); else btn.removeAttribute("title");
       btn.onclick = () => {
         input.value = sug;
         input.dispatchEvent(new Event("input", {bubbles: true}));
@@ -13604,6 +13680,7 @@ async function flushMusicTags() {
     // Music.app sortiert ihren Medienordner nach Interpret/Album um -- die
     // Zeilen auf den neuen Pfad ziehen (wie Auto-Relocate).
     if (applyMovedPaths(data.relinked)) { clearUndoStacks(); updateCards(); render(); }
+    watchMusicLateMoves(data.late);
     noteRekordboxQueued(data.rekordbox);
     if (data.error) note(t("toast.music_tags_failed", {error: data.error}), "soft");
     else if (data.missing.length) note(t("toast.music_tags_missing", {count: data.missing.length}), "soft");
@@ -13612,6 +13689,38 @@ async function flushMusicTags() {
     note(t("toast.music_tags_failed", {error: err.message}), "soft");
     return null;
   }
+}
+
+// Music.app sortiert eine Datei oft erst Sekunden NACH dem Tag-Abgleich um --
+// der Flush kennt dann noch den alten Pfad. Der Server prueft deshalb eine
+// Minute lang nach (server._MusicLateMoves) und zieht die DB selbst nach; hier
+// holen wir dessen Ergebnisse ab, solange er noch Pfade beobachtet
+// (late = {seq, watching} aus /api/music-tags-flush bzw. den Umbenennen-Endpunkten).
+var MUSIC_LATE_POLL = null;
+function watchMusicLateMoves(late) {
+  if (!apiMode || !late || !late.watching) return;
+  if (MUSIC_LATE_POLL) {
+    MUSIC_LATE_POLL.seq = Math.min(MUSIC_LATE_POLL.seq, late.seq);
+    return;
+  }
+  MUSIC_LATE_POLL = {seq: late.seq, timer: 0};
+  const tick = async () => {
+    const poll = MUSIC_LATE_POLL;
+    if (!poll) return;
+    let watching = 0;
+    try {
+      const res = await fetch(`/api/music-late-moves?since=${poll.seq}`);
+      const data = await res.json();
+      if (data.ok) {
+        poll.seq = Math.max(poll.seq, data.seq);
+        watching = data.watching;
+        if (applyMovedPaths(data.relinked)) { clearUndoStacks(); updateCards(); render(); }
+      }
+    } catch (err) { /* naechster Versuch bzw. Ende, die DB zieht der Server selbst nach */ }
+    if (watching) poll.timer = setTimeout(tick, 2500);
+    else MUSIC_LATE_POLL = null;
+  };
+  MUSIC_LATE_POLL.timer = setTimeout(tick, 2000);
 }
 
 function applyMovedPaths(moved) {
@@ -16618,6 +16727,7 @@ async function postSettings(url, body) {
     // ab, aber nicht jede Stelle im Code laesst sich so nachziehen -- ein
     // echtes Neuladen ist hier zuverlaessiger als noch mehr Sonderfaelle.
     if (resolveLang(data.values.ui_language) !== LANG) { reloadPage(); return; }
+    setDropExtensions(data.extensions);
     // Ein Neuladen ist nur noetig, wenn sich durch die Aenderung tatsaechlich
     // Verdikte verschoben haben (data.changed > 0) -- die im Client
     // eingebettete DATA kennt sonst weiter die alten Werte. Frueher musste
@@ -18882,7 +18992,16 @@ function toggleQueuePopup(force) {
 }
 
 // ── Einzelprüfungen per Drag & Drop ─────────────────────────────────────
-const DROP_EXT = [".mp3",".m4a",".wav",".flac",".aif",".aiff",".ogg",".mp4"];
+// Nur die Endungen aus den Einstellungen ("extensions", META.extensions bzw.
+// /api/settings) -- dieselben, die der Scan aufnimmt. Gilt fuer Drag & Drop
+// und die Browser-Dateiauswahl; der native Dialog filtert im Server.
+let DROP_EXT = [".mp3",".m4a",".wav",".flac",".aif",".aiff",".ogg",".mp4"];
+function setDropExtensions(list) {
+  if (!Array.isArray(list) || !list.length) return;
+  DROP_EXT = list.map(e => String(e).toLowerCase());
+  const input = document.getElementById("dropInput");
+  if (input) input.accept = DROP_EXT.join(",");
+}
 const drops = [];
 // Auswahl per stabiler ID statt Array-Index -- neue Treffer werden vorn
 // eingefuegt (unshift), ein Index waere danach fuer aeltere Zeilen falsch.
@@ -18920,7 +19039,7 @@ function fromServerRow(row, file) {
     st: Math.round((row.steepness_db || 0) * 10) / 10,
     bw: row.is_brickwall ? 1 : 0, cf: row.confidence || 0,
     du: Math.round(row.duration_s || 0), sr: row.sample_rate || 44100,
-    mo: row.bitrate_mode || "", en: row.encoder || "",
+    mo: row.bitrate_mode || "", en: row.encoder || "", ti: row.tag_issues || [],
     lp: row.lame_lowpass_hz ? Math.round(row.lame_lowpass_hz / 100) / 10 : 0,
     lu: row.integrated_lufs || 0, tp: row.true_peak_dbtp || 0, lra: row.lra_lu || 0,
     sz: row.size || (file ? file.size : 0), cv: row.has_cover ? 1 : 0,
@@ -19496,10 +19615,11 @@ function updateDropHeadButtons() {
       esc(n ? t("drop.rename_button_count", {count: n}) : t("drop.rename_button"));
   }
   // Ersetzungsregeln anwenden (replace.js) -- nur mit mindestens einer aktiven Regel.
+  // Regeln & Auffaelligkeiten (replace.js) -- immer mit Server: die beim Import geltenden
+  // Auffaelligkeiten brauchen keine Regel.
   const rules = document.getElementById("dropRules");
   if (rules) {
-    const any = compiledRules().rules.length > 0;
-    rules.style.display = any ? "" : "none";
+    rules.style.display = apiMode ? "" : "none";
     rules.disabled = n === 0;
     rules.innerHTML = `<span class="btnicon">${ICONS.replaceAll}</span>` +
       esc(n ? t("drop.rules_button_count", {count: n}) : t("drop.rules_button"));
@@ -19570,6 +19690,11 @@ function initDropzone() {
       const res = await fetch("/api/open-file-pick", {method: "POST"});
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || t("error.unknown"));
+      setDropExtensions(data.extensions);
+      if (data.skipped && data.skipped.length) {
+        note(t("drop.pick.skipped_ext", {count: data.skipped.length,
+          exts: DROP_EXT.join(", ")}), "soft");
+      }
       if (!data.cancelled && data.paths && data.paths.length) {
         setDropsVisible(true);
         const total = data.paths.length;
@@ -19612,6 +19737,7 @@ function initDropzone() {
     }
     btn.disabled = false;
   };
+  setDropExtensions(META.extensions);
   document.getElementById("dropInput").onchange = e => {
     if (e.target.files.length) handleDropped(e.target.files);
     e.target.value = "";
@@ -20625,6 +20751,7 @@ async function performValueRename(field, oldValue, newValue, groupArtist) {
     patchRenamedRows(field, rowKey, oldValue, newValue, groupArtist);
     // Music.app hat Dateien dabei umsortiert: Zeilen auf den neuen Pfad ziehen.
     if (applyMovedPaths(data.relinked)) { clearUndoStacks(); updateCards(); }
+    watchMusicLateMoves(data.late);
     renameResultToast(data);
     // Der alte Wert existiert danach nicht mehr -- eine noch offene Vorschau
     // auf genau dieses Paar waere sonst eine leere/falsche Einschraenkung.
@@ -21439,6 +21566,29 @@ document.getElementById("btnScan").onclick = async () => {
     genremood: choice.genreMood,
   });
 };
+// Zaehler hinter "Metadaten nach Rekordbox" und "Beatgrid, Phrasen und Cues laden"
+// (server._get_rekordbox_sync_counts()). Beim ersten Mal liest der Server Rekordbox,
+// das dauert einen Moment -- bis dahin "(…)". Unlesbar = kein Zaehler, nichts gesperrt.
+let RB_SYNC_COUNT_SEQ = 0;
+async function loadRekordboxSyncCounts(tagsEl) {
+  const seq = ++RB_SYNC_COUNT_SEQ;
+  const els = {tags: document.getElementById("rbSyncTagsCount"),
+               load: document.getElementById("rbSyncLoadCount")};
+  for (const el of Object.values(els)) el.textContent = t("rbsync.count_loading");
+  tagsEl.disabled = false;
+  let d = {};
+  try {
+    d = await fetch("/api/rekordbox-sync-counts", {cache: "no-store"}).then(r => r.json());
+  } catch { /* ohne Zaehler weiter */ }
+  if (seq !== RB_SYNC_COUNT_SEQ) return;
+  for (const [key, el] of Object.entries(els)) {
+    el.textContent = typeof d[key] === "number" ? t("rbsync.count", {count: d[key]}) : "";
+  }
+  // Nichts abweichend: der Schritt haette nichts zu tun (wie "Vorgemerkte Tags").
+  // "Laden" bleibt frei, danach laeuft noch die Grid-Uebernahme (runGridSeed()).
+  if (d.tags === 0) { tagsEl.checked = false; tagsEl.disabled = true; }
+}
+
 function askRekordboxSyncOptions() {
   return new Promise(resolve => {
     const ov = document.getElementById("rbSyncOverlay");
@@ -21452,6 +21602,7 @@ function askRekordboxSyncOptions() {
     // zweiten Oeffnen in derselben Sitzung (das DOM behaelt sonst den letzten Stand).
     for (const el of [pendEl, presenceEl, tagsEl, loadEl, fixEl]) el.checked = false;
     pendEl.disabled = RB_PENDING === 0;
+    loadRekordboxSyncCounts(tagsEl);
     ov.style.display = "flex";
     const done = answer => { ov.style.display = "none"; resolve(answer); };
     document.getElementById("rbSyncCancel").onclick = () => done(null);

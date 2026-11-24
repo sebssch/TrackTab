@@ -259,7 +259,7 @@ For the most reliable playback of all supported formats, **Safari** is therefore
    **“Sync Rekordbox”** checks which tracks are already in Rekordbox’s collection and optionally searches your own library paths for Rekordbox entries whose file is missing (with a preview before writing).
    Genre, artist and album changes from **merging** are not written to Rekordbox immediately but queued; the number appears as a counter on the button. In the sync dialog, the option **“Transfer queued tags”** transfers them all in one run (Rekordbox must be closed for this; only one backup of the Rekordbox database is created).
    **“Transfer metadata to Rekordbox”** writes title, artist, album, genre, year, composer, comment, BPM and key from TrackTab for all tracks where they differ from Rekordbox (the red Rekordbox column with “Metadata”). The sync never touches beat grid, phrases or hot and memory cues; you transfer those by hand with **Rekordbox update** in the DJ view. Half or double tempo (e.g. 80 instead of 160) stays marked orange and is not written.
-   When the dialog opens, all switches are off; with each sync you choose yourself what should run. While the sync runs, the line below the title shows which step is in progress (e.g. “Step 2 of 3: Metadata to Rekordbox”). When writing metadata and when loading beat grid, phrases and cues, the bar shows how many tracks are already done.
+   When the dialog opens, all switches are off; with each sync you choose yourself what should run. The number in brackets shows how much there is to do: for “Write metadata to Rekordbox” the tracks whose metadata differs (at 0 the switch is locked), for “Load beat grid, phrases and cues” the tracks that are new or have changed in Rekordbox since the last load. While the sync runs, the line below the title shows which step is in progress (e.g. “Step 2 of 3: Metadata to Rekordbox”). When writing metadata and when loading beat grid, phrases and cues, the bar shows how many tracks are already done.
 
    > [!tip]
 >For this button to be shown, “Rekordbox” must be selected as a program in the settings. Until then the other Rekordbox settings (playlist, quality check, My Tag, stems) are greyed out as well; they become available as soon as you select a Rekordbox above.
@@ -765,7 +765,7 @@ In the coloured band under the zoom, the edges also in the band of the overall v
 
 Phrases and beat grid stay aligned with each other: newly measured phrases snap to the existing beat grid, a new beat grid analysis or a change by hand takes the phrases along, locked ones too. In the DJ view the result of an analysis applies immediately, the Rekordbox column shows it as a deviation until you transfer it.
 
-**Sync Rekordbox** (database icon) loads beat grid, phrases and cues into TrackTab, as far as nothing is there yet for the track. The first run reads every track and takes a while. After that nothing overwrites by itself any more: if a track changes in Rekordbox, the Rekordbox column turns red and the editor asks. Only **Load Rekordbox** takes over, in the other direction only **Rekordbox update**.
+**Sync Rekordbox** (database icon) loads beat grid, phrases and cues into TrackTab, as far as nothing is there yet for the track. The first run reads every track and takes a while. After that nothing overwrites by itself any more: if a track changes in Rekordbox, the Rekordbox column turns red and the editor asks. Only **Load Rekordbox** takes over, in the other direction only **Rekordbox update**. If Rekordbox has never analysed a track (for example because it went over via a playlist without a beat grid), **Rekordbox update** creates the analysis data itself, like **Add to Rekordbox**. Rekordbox doesn't have to analyse it first.
 
 **Several tracks:** If you select tracks in the DJ list, the bar offers **Add to Rekordbox**, **Load Rekordbox**, **Rekordbox update**, **BPM & key**, **Genre & mood** (the same analyses as in Edit), **Beat grid analysis**, **Phrase analysis**, **Beat grid + phrases** (both in one pass) and [**Auto Cue**](#auto-cue). The analyses skip what is locked (BPM & key hangs on the beat grid lock). Loading discards the edits of the selected tracks. Adding skips tracks already in Rekordbox and leaves them unchanged there. Load and update skip tracks that are missing there or where there is nothing to transfer.
 
@@ -902,7 +902,7 @@ If several tracks are selected, the same dialog opens in multi mode: only the fi
 
 ## Find & replace
 
-The icon next to the search help (before the album toggle) opens **Find & replace**. It is disabled in the Player view. It works on the tracks currently in the list: the open list including search and filters, or only the selected ones if any are selected. The single checks don't have this button (they have [Apply rules](#replace-rules)).
+The icon next to the search help (before the album toggle) opens **Find & replace**. It is disabled in the Player view. It works on the tracks currently in the list: the open list including search and filters, or only the selected ones if any are selected. The single checks don't have this button (they have [Rules & issues](#replace-rules)).
 
 - **Find:** one or more terms, separated by commas, e.g. `ft, ft., feat, FEAT.`. The **?** behind the label “Find” shows the short syntax help as a tooltip.
   - Without marks the whole word counts: “ft” matches “Artist ft X”, but not “Loft”.
@@ -922,7 +922,7 @@ Before writing, TrackTab asks and names the number of files, the fields and wher
 
 - **Issues:** every active rule appears as **its own category** (bubble “Rule: ft … → feat.”, on its own line behind the label “Replace rules”; “Ignored issues” comes first) with a quick fix, one track at a time or for all tracks via the bubble. The eye ignores the issue for a track; the quick fix doesn't apply an ignored rule there. If you change a rule's find or replace text in the settings, it counts as a new rule: its ignored issues are dropped and all affected tracks show up again. Deleting a rule deletes its ignored issues as well. Switching a rule on/off, fields and options don't affect this.
 - **Tags dialog:** below the affected field, “Apply suggestion” shows the value after all rules, also while you type. The tooltip names the rule.
-- **Single checks:** “Apply rules” (before “Import into Music library”) shows the same preview for the selected files and can rename them automatically afterwards.
+- **Single checks:** “Rules & issues” (before “Import into Music library”) shows a preview for the selected files with all rule hits and the [issues](#issues-metadata-problems) checked at import, and can rename the files automatically afterwards.
 
 The former check “Featuring not in the chosen notation” no longer exists. Create a rule for it instead, e.g. `ft, ft., feat, featuring` → `feat.` in the artist.
 
@@ -1025,7 +1025,7 @@ For a file that is not yet in the library there are two different ways — both 
 - **Drag & drop** — if you drag an audio file onto the page, it is measured and shown immediately: a pure quick analysis. In the row only limited actions are available (Play, Delete, shop search).
 - **“Open files”** — the “Open file” icon in the header (or the button in the Single checks area) opens a file selection dialog. Only this way do you get the full scope of functions: edit metadata, re-measure, convert, rename automatically and — via “Import into Music library” — afterwards add the track to your Music.app library (the button only appears if the Music app is chosen in the settings); TrackTab takes over the new location automatically.
 
-If there are active [replace rules](#replace-rules), the **Apply rules** button sits before “Import into Music library”.
+The **Rules & issues** button sits before “Import into Music library”. It checks the selected files against the active [replace rules](#replace-rules) and the [issues](#issues-metadata-problems) that make sense before an import: all automatically fixable ones (control characters, spaces, Unicode, duplicate tags, genre code, ID3 version, web addresses, unwanted words, underscores, key notation) and the ones switched on under ⚙ Settings → File names → Title clean-up (track number or artist in the title, remix notation, upper/lower case, quotation marks). The preview shows every change with before and after, each one can be unticked; with “Then rename the files automatically” ticked, the files are then renamed with the pattern from the settings. Anything that can only be fixed by hand (e.g. “Artist missing”, garbled umlauts) and all cover checks are left for the library. The “Issues” column of the single checks shows the same issues, and in the tags dialog “Use suggestion” below the affected field offers the cleaned value (the tooltip names the reason).
 
 ![Single check via “Open files” with full scope of functions](docs/017-einzelpruefung.png)
 

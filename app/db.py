@@ -1428,6 +1428,11 @@ def hot_cue_maps(conn: sqlite3.Connection) -> tuple[dict, dict]:
     return edited, snap
 
 
+def rb_snapshot_stamps(conn: sqlite3.Connection) -> dict:
+    """{Pfad: Stempel} aller festgehaltenen Rekordbox-Staende (Zaehler im Abgleich-Dialog)."""
+    return {r["path"]: r["stamp"] for r in conn.execute("SELECT path, stamp FROM rb_snapshot")}
+
+
 def rb_snapshot_changed_map(conn: sqlite3.Connection) -> dict:
     """{Pfad: Felder} aller Tracks, die sich in Rekordbox seit dem Festhalten geaendert haben."""
     out: dict = {}
@@ -2172,9 +2177,34 @@ def row_for_path(conn: sqlite3.Connection, path: str) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM files WHERE path = ?", (path,)).fetchone()
 
 
-def fetch(conn: sqlite3.Connection, verdicts: list[str] | None = None) -> list[sqlite3.Row]:
-    sql = "SELECT * FROM files"
+# Grosse Messwert-Spalten, die fetch(slim=True) nicht oder nur teilweise liest.
+# spectrum braucht der Report nur fuer auffaellige Zeilen (rows_to_payload()),
+# edge_segments gar nicht -- an echtem Material (10.940 Zeilen) sind das rund
+# 30 MB Text, die sonst bei jedem Report-Neubau gelesen werden.
+_SLIM_SKIP = ("spectrum", "edge_segments")
+
+
+def fetch(conn: sqlite3.Connection, verdicts: list[str] | None = None,
+          slim: bool = False) -> list[sqlite3.Row]:
+    """Alle Zeilen von files (optional nur bestimmte Verdikte). slim=True:
+    spectrum nur fuer Zeilen mit Verdikt ungleich OK, edge_segments leer --
+    genug fuer den Report, nicht fuer Neubewertung oder Detailansicht."""
     args: list = []
+    if slim:
+        from .classify import VERDICT_OK
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(files)")]
+        parts = []
+        for c in cols:
+            if c == "spectrum":
+                parts.append("CASE WHEN verdict != ? THEN spectrum END AS spectrum")
+                args.append(VERDICT_OK)
+            elif c in _SLIM_SKIP:
+                parts.append(f"NULL AS {c}")
+            else:
+                parts.append(f'"{c}"')
+        sql = f"SELECT {', '.join(parts)} FROM files"
+    else:
+        sql = "SELECT * FROM files"
     if verdicts:
         sql += f" WHERE verdict IN ({','.join('?' * len(verdicts))})"
         args = verdicts

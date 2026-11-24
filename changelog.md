@@ -5,6 +5,22 @@
 All notable changes to TrackTab are recorded here.
 Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) (Added/Changed/Fixed).
 
+## [2.2.0] - 2026-11-22
+
+### Added
+- Sync Rekordbox: “Write metadata to Rekordbox” and “Load beat grid, phrases and cues” now show in brackets how many tracks are affected (differing metadata, or new or changed in Rekordbox since the last load). If no metadata differs, the switch is locked.
+
+### Changed
+- Lower memory use: stem separation now runs in its own process that exits five minutes after the last separation. Previously the model stayed loaded until the app quit (up to 4 GB with CoreML, about 760 MB on the CPU). The spectral analysis during a scan needs about half as much memory per file (results unchanged), and rebuilding the interface takes about 60 MB instead of roughly 210 MB. The first rebuild after start is a little faster.
+- Single checks: the button “Apply rules” is now “Rules & issues”. Its preview shows, besides the replace rules, the issues that make sense before an import (all automatically fixable ones and the title clean-ups switched on in the settings, without cover checks and manual-only checks); the tags dialog offers them as suggestions. Files can be renamed afterwards on request.
+- “Open file” in the single checks only offers files with the extensions allowed in the settings; other files from drag & drop are skipped, and a notice states how many.
+- Single checks: if a file has no title tag, its file name (without extension) is shown as the title, in grey italics. Display only, the file is not changed.
+- DJ view: the notice “The track is in rekordbox.” after adding a track to Rekordbox now disappears by itself after 10 seconds.
+
+### Fixed
+- DJ view, Rekordbox update: for a track Rekordbox had never analysed (e.g. dragged over via a playlist without a beat grid), only the cues arrived, not beat grid and phrases, and the Rekordbox column stayed red. TrackTab now creates the analysis data itself, as with “Add to Rekordbox”. The cues land in the right place (for MP3 the offset of a few milliseconds was missing before). The bulk action names tracks where this isn't possible.
+- Editing tags of tracks in Music.app: if Music.app moved the file into a new folder only a few seconds after saving, the track showed up as “File missing” after the next start. TrackTab now keeps checking for a minute after the sync, finds the file at its new location and updates the path right away (in Rekordbox and the open list as well). Also applies to Find & replace, quick fixes and merging.
+
 ## [2.1.0] - 2026-11-15
 
 ### Added

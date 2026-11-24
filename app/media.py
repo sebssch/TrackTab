@@ -582,9 +582,15 @@ def open_in_mik(paths: list[str], cfg: dict | None = None) -> str:
     return app_path
 
 
-def choose_audio_files(prompt: str = "Tracks wählen") -> list[str] | None:
+def choose_audio_files(prompt: str = "Tracks wählen",
+                       extensions: list[str] | None = None) -> list[str] | None:
     """
     Native macOS-Dateiauswahl per AppleScript.
+
+    'extensions' (z. B. [".mp3", ".aiff"]): nur Dateien mit diesen Endungen
+    sind im Dialog waehlbar (`of type`, Endungen ohne Punkt). Leer/None =
+    keine Einschraenkung. Der Server prueft das Ergebnis trotzdem noch
+    einmal selbst (server._post_open_file_pick).
 
     Der einzige Weg an echte POSIX-Pfade fuer neue (nicht gescannte) Dateien
     zu kommen: ein Browser-Dateidialog oder Drag&Drop auf die Seite gibt aus
@@ -594,11 +600,18 @@ def choose_audio_files(prompt: str = "Tracks wählen") -> list[str] | None:
 
     Liefert None, wenn der Dialog abgebrochen wurde.
     """
+    types = [e.lstrip(".") for e in (extensions or []) if e.lstrip(".")]
     script = (
         'on run argv\n'
         '  set thePrompt to item 1 of argv\n'
-        '  set theFiles to choose file with prompt thePrompt '
+        '  set theTypes to rest of argv\n'
+        '  if theTypes is {} then\n'
+        '    set theFiles to choose file with prompt thePrompt '
         'with multiple selections allowed\n'
+        '  else\n'
+        '    set theFiles to choose file with prompt thePrompt '
+        'of type theTypes with multiple selections allowed\n'
+        '  end if\n'
         '  set thePaths to {}\n'
         '  repeat with f in theFiles\n'
         '    set end of thePaths to POSIX path of f\n'
@@ -607,7 +620,7 @@ def choose_audio_files(prompt: str = "Tracks wählen") -> list[str] | None:
         '  return thePaths as text\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, prompt],
+    result = subprocess.run(["osascript", "-e", script, prompt, *types],
                             capture_output=True, timeout=300)
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", "replace")
@@ -2375,7 +2388,8 @@ def music_find_tracks(items: list[dict]) -> list[list[tuple[str, str]]]:
     return found
 
 
-def music_update_tracks(items: list[dict]) -> list[str | None]:
+def music_update_tracks(items: list[dict],
+                        pids_out: list | None = None) -> list[str | None]:
     """
     Setzt Tags bereits importierter Music.app-Tracks -- beliebig viele Tracks in
     ZWEI osascript-Aufrufen (Start von osascript + Music-Abfrage kostet je Aufruf
@@ -2401,13 +2415,18 @@ def music_update_tracks(items: list[dict]) -> list[str | None]:
     Weg ('as JPEG picture', ausserhalb des tell-Blocks gelesen). Scheitert die
     Umwandlung eines Bildes, faellt nur dessen Cover weg (errlog), der Rest
     des Laufs nicht.
+
+    pids_out (optional, Liste): wird positionsgleich mit den persistent IDs der
+    gefundenen Music.app-Tracks gefuellt ([] = nicht gefunden) -- fuer die
+    Nachkontrolle (server._MusicLateMoves), die spaeter per music_locations()
+    nachfragt, wohin Music.app die Datei verschoben hat.
     """
     if not items:
         return []
     import tempfile
     with tempfile.TemporaryDirectory() as tmp_dir:
         images = _cover_jpegs(items, Path(tmp_dir))
-        return _music_update_tracks(items, images)
+        return _music_update_tracks(items, images, pids_out)
 
 
 def _cover_jpegs(items: list[dict], tmp: Path) -> dict[int, str]:
@@ -2435,8 +2454,11 @@ def _cover_jpegs(items: list[dict], tmp: Path) -> dict[int, str]:
     return images
 
 
-def _music_update_tracks(items: list[dict], images: dict[int, str]) -> list[str | None]:
+def _music_update_tracks(items: list[dict], images: dict[int, str],
+                         pids_out: list | None = None) -> list[str | None]:
     found = music_find_tracks(items)
+    if pids_out is not None:
+        pids_out[:] = [[pid for pid, _ in hits] for hits in found]
     argv: list[str] = []
     blocks: list[str] = []
 
@@ -2527,6 +2549,56 @@ def _music_update_tracks(items: list[dict], images: dict[int, str]) -> list[str 
         line = lines[i] if i < len(lines) else "-"
         fallback = hits[0][1] if hits else it["path"]
         out.append(None if not line.startswith("+") else (line[1:] or fallback))
+    return out
+
+
+def music_locations(pids: list[str]) -> dict[str, str]:
+    """
+    Aktueller Dateipfad je persistent ID ({pid: pfad}, unbekannte/Cloud-Tracks
+    fehlen) -- ein osascript fuer alle. Gebraucht von der Nachkontrolle nach
+    einem Tag-Abgleich (server._MusicLateMoves): Music.app sortiert eine Datei
+    nach dem Setzen der Tags oft erst Sekunden SPAETER um, das 'location' am
+    Ende von music_update_tracks() nennt dann noch den alten Pfad.
+    'location' wird im tell-Block gelesen, nach POSIX umgewandelt wird draussen
+    (Koerzierung, siehe add_to_music_library()). Die IDs kommen als argv.
+    """
+    pids = [p for p in dict.fromkeys(pids) if p]
+    if not pids:
+        return {}
+    script = (
+        'on run argv\n'
+        '  set out to {}\n'
+        '  repeat with thePid in argv\n'
+        '    set theLoc to missing value\n'
+        '    tell application "Music"\n'
+        '      try\n'
+        '        set theLoc to location of (first track of library playlist 1 '
+        'whose persistent ID is (thePid as text))\n'
+        '      end try\n'
+        '    end tell\n'
+        '    set thePath to ""\n'
+        '    if theLoc is not missing value then\n'
+        '      try\n'
+        '        set thePath to POSIX path of theLoc\n'
+        '      end try\n'
+        '    end if\n'
+        '    set end of out to (thePid as text) & tab & thePath\n'
+        '  end repeat\n'
+        '  set AppleScript\'s text item delimiters to linefeed\n'
+        '  return out as text\n'
+        'end run'
+    )
+    result = subprocess.run(["osascript", "-e", script, *pids],
+                            capture_output=True, timeout=30 + 2 * len(pids))
+    if result.returncode != 0:
+        raise MediaToolMissing(
+            result.stderr.decode("utf-8", "replace").strip()[:300]
+            or "Music.app-Pfade konnten nicht gelesen werden")
+    out: dict[str, str] = {}
+    for line in result.stdout.decode("utf-8", "replace").split("\n"):
+        pid, _, path = line.partition("\t")
+        if pid and path:
+            out[pid] = unicodedata.normalize("NFC", path)
     return out
 
 

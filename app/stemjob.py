@@ -21,6 +21,7 @@ from pathlib import Path
 from . import config as cfgmod
 from . import probe as probe_mod
 from . import rename as rename_mod
+from . import stemproc
 from . import stems
 from . import tags as tags_mod
 
@@ -142,6 +143,25 @@ def _peaks(audio, buckets: int = 1000) -> list[float]:
     return [round(float(v), 4) for v in peaks]
 
 
+def render_previews(job: dict, progress=None, cancel=None) -> dict:
+    """Trennt das Signal job["mix"] und schreibt die Vorschau-Dateien nach
+    job["folder"]. Laeuft im Stem-Prozess (stemproc._child_main()), nur im
+    Rueckfall im Serverprozess. Liefert {kind: {path, fmt, peaks, duration}}."""
+    fmt = job["fmt"]
+    results = stems.separate("", job["kinds"], job["max_s"], progress=progress,
+                             cancel=cancel, fast=job["fast"], mix=job["mix"])
+    folder = Path(job["folder"])
+    previews = {}
+    ext = ".aiff" if fmt == "aiff" else ".mp3"
+    for kind in list(results):
+        audio = results.pop(kind)
+        dest = str(folder / f"{kind}{ext}")
+        stems.write_audio(audio, dest, fmt, job["kbps"] or _MP3_KBPS, job["lead"])
+        previews[kind] = {"path": dest, "fmt": fmt, "peaks": _peaks(audio),
+                          "duration": round(audio.shape[-1] / _SR, 2)}
+    return previews
+
+
 class StemJobs:
     """Der eine laufende oder zuletzt fertige Auftrag."""
 
@@ -189,32 +209,30 @@ class StemJobs:
         try:
             max_s = float(cfg.get("stems_max_minutes") or 15) * 60.0
             fmt, kbps = output_format(path)
-            # Erster Lauf im Prozess: CoreML uebersetzt das Modell (einmalig
-            # bis ~1 Minute, danach aus dem Cache ~10 s). Eigene Phase, damit
-            # die Oberflaeche nicht 0 % anzeigt, als haenge die Trennung.
-            if not stems.is_prepared():
-                self._set(phase="prepare")
-            self._set(backend=stems.prepare(), phase="split")
+            mix = stems.load(path, max_s)
             if self._cancel.is_set():
                 raise stems.Cancelled()
-            mix = stems.load(path, max_s)
             # Liegt der Haupttrack analysiert in Rekordbox, wird der Stem auf
             # dessen Zeitachse geschrieben (siehe stems.write_audio()).
             from . import rekordbox as rekordbox_mod
             lead = rekordbox_mod.playback_lead(path, mix, _SR)
-            results = stems.separate(
-                path, kinds, max_s,
-                progress=lambda f: self._set(progress=round(0.95 * f, 3)),
-                cancel=self._cancel.is_set, fast=fast, mix=mix)
             folder = preview_root() / job_id
             folder.mkdir(parents=True, exist_ok=True)
-            previews = {}
-            ext = ".aiff" if fmt == "aiff" else ".mp3"
-            for kind, audio in results.items():
-                dest = str(folder / f"{kind}{ext}")
-                stems.write_audio(audio, dest, fmt, kbps or _MP3_KBPS, lead)
-                previews[kind] = {"path": dest, "fmt": fmt, "peaks": _peaks(audio),
-                                  "duration": round(audio.shape[-1] / _SR, 2)}
+            job = {"mix": mix, "kinds": kinds, "max_s": max_s, "fast": fast,
+                   "fmt": fmt, "kbps": kbps, "lead": lead, "folder": str(folder)}
+            del mix
+            # Getrennt wird in einem eigenen Prozess (stemproc.py), damit der
+            # Speicher der Modell-Sitzungen nach Leerlauf wieder frei wird.
+            # Erster Lauf dort: CoreML uebersetzt das Modell (einmalig bis ~1
+            # Minute, danach aus dem Cache ~10 s). Eigene Phase, damit die
+            # Oberflaeche nicht 0 % anzeigt, als haenge die Trennung.
+            self._set(phase="split")
+            previews = stemproc.WORKER.run(
+                job,
+                progress=lambda f: self._set(progress=round(0.95 * f, 3)),
+                cancel=self._cancel.is_set,
+                on_phase=lambda ph: self._set(phase=ph),
+                on_backend=lambda b: self._set(backend=b, phase="split"))
             self._set(status="ready", progress=1.0, previews=previews)
         except stems.Cancelled:
             self._set(status="cancelled")
@@ -222,6 +240,11 @@ class StemJobs:
             self._set(status="error", error="too_long")
         except Exception as exc:                       # noqa: BLE001
             self._set(status="error", error=str(exc)[:300] or exc.__class__.__name__)
+        with self._lock:
+            failed = self._state.get("id") == job_id and self._state.get("status") != "ready"
+        if failed:
+            # Der Vorschau-Ordner entsteht vor der Trennung; ohne Ergebnis weg damit.
+            shutil.rmtree(preview_root() / job_id, ignore_errors=True)
 
     # -- Aufraeumen ---------------------------------------------------------
     def _drop_previews(self, state: dict, kinds=None) -> list[str]:

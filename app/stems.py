@@ -16,6 +16,9 @@ vendor/models/demucs/ weiter):
 Fehlt onnxruntime oder das Modell, meldet available() False und die
 Oberflaeche blendet die Funktion aus.
 
+Gerechnet wird im Serverbetrieb in einem eigenen Prozess (stemproc.py), damit
+der Speicher der Sitzungen nach Leerlauf ans System zurueckgeht.
+
 Trennung wie in bpmkey.py: separate() rechnet (teuer, schreibt nur in den
 uebergebenen Ordner), das Uebernehmen von Tags/Cover und Eintragen in
 Datenbank/Music/Rekordbox gehoert dem Aufrufer (server.py).
@@ -115,6 +118,9 @@ def available() -> bool:
 def _reset_caches() -> None:
     _meta.cache_clear()
     _drop_sessions()
+    # Der Stem-Prozess haelt das alte Modell (stemproc.py).
+    from . import stemproc
+    stemproc.WORKER.stop()
 
 
 def model_size() -> int:

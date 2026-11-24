@@ -3,6 +3,22 @@
 Alle nennenswerten Änderungen an TrackTab werden hier festgehalten.
 Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) (Added/Changed/Fixed).
 
+## [2.2.0] - 2026-11-22
+
+### Added
+- Rekordbox abgleichen: Hinter „Metadaten nach Rekordbox übertragen“ und „Beatgrid, Phrasen und Cues laden“ steht jetzt in Klammern, wie viele Tracks betroffen wären (abweichende Metadaten bzw. seit dem letzten Laden neu oder in Rekordbox geändert). Gibt es keine abweichenden Metadaten, ist der Schalter gesperrt.
+
+### Changed
+- Weniger Arbeitsspeicher: Die Stem-Trennung läuft in einem eigenen Prozess, der fünf Minuten nach der letzten Trennung endet. Bisher blieb das Modell bis zum Beenden der App geladen (mit CoreML bis zu 4 GB, auf der CPU rund 760 MB). Die Spektralanalyse beim Scan braucht je Datei etwa halb so viel Speicher (Ergebnisse unverändert), der Neubau der Oberfläche statt rund 210 MB nur noch etwa 60 MB. Der erste Neubau nach dem Start ist etwas schneller.
+- Einzelprüfungen: Der Knopf „Regeln anwenden“ heißt jetzt „Regeln & Auffälligkeiten“. Die Vorschau zeigt neben den Ersetzungsregeln auch die vor dem Import sinnvollen Auffälligkeiten (alle automatisch behebbaren und die in den Einstellungen eingeschalteten Titel-Bereinigungen, ohne Cover und ohne Prüfungen von Hand); der Tags-Dialog bietet sie als Vorschlag an. Auf Wunsch werden die Dateien danach umbenannt.
+- „Datei öffnen“ in den Einzelprüfungen zeigt nur Dateien mit den unter Einstellungen erlaubten Endungen; andere Dateien aus Drag & Drop werden übersprungen, ein Hinweis nennt die Anzahl.
+- Einzelprüfungen: Hat eine Datei keinen Titel-Tag, steht der Dateiname (ohne Endung) als Titel da, grau und kursiv. Nur Anzeige, die Datei bleibt unverändert.
+- DJ-Ansicht: Der Hinweis „Track ist in Rekordbox.“ nach „Zu Rekordbox hinzufügen“ verschwindet nach 10 Sekunden von selbst.
+
+### Fixed
+- DJ-Ansicht, Rekordbox Update: Bei einem Track, den Rekordbox noch nie analysiert hatte (z. B. ohne Beatgrid per Playlist hinübergezogen), kamen nur die Cues an, Beatgrid und Phrasen nicht, und die Rekordbox-Spalte blieb rot. TrackTab legt die Analysedaten jetzt selbst an, wie bei „Zu Rekordbox hinzufügen“. Die Cues sitzen dabei an der richtigen Stelle (vorher fehlte bei MP3 der Versatz von einigen Millisekunden). Die Sammelaktion nennt Tracks, bei denen das nicht geht.
+- Tags bearbeiten bei Tracks in Music.app: Sortiert Music.app die Datei erst einige Sekunden nach dem Speichern in einen neuen Ordner um, stand der Track nach dem nächsten Start als „Datei fehlt“ da. TrackTab prüft jetzt nach dem Abgleich eine Minute lang nach, findet die Datei am neuen Ort und zieht den Pfad sofort nach (auch in Rekordbox und in der offenen Liste). Gilt auch für Suchen & Ersetzen, Schnellkorrekturen und Zusammenführen.
+
 ## [2.1.0] - 2026-11-15
 
 ### Added
