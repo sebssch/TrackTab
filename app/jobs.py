@@ -8,6 +8,7 @@ des Laufs weiter antworten kann.
 from __future__ import annotations
 
 import itertools
+import json
 import os
 import threading
 import time
@@ -95,7 +96,8 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
     zusaetzlich die 'cover_auto_fill'-Einstellung, da explizit angefordert.
 
     genremood=True haengt als letzten Schritt die Genre-/Stimmungs-Analyse
-    fuer alle Dateien ohne Ergebnis an (siehe _analyse_genremood()).
+    fuer alle Dateien ohne Ergebnis an, mit force fuer alle Dateien (siehe
+    _analyse_genremood()).
     """
     report = on_progress or (lambda *a: None)
     cancelled = should_cancel or (lambda: False)
@@ -169,7 +171,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
             _backfill_cover_hashes(conn, result)
             _backfill_compilations(conn)
             _recheck_tag_issues(conn, cfg, result, enabled=recheck_tag_issues)
-            _analyse_genremood(conn, cfg, result, genremood, report, cancelled)
+            _analyse_genremood(conn, cfg, result, genremood, report, cancelled, force)
             return result
 
         batch: list[dict] = []
@@ -236,7 +238,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
         _backfill_compilations(conn)
         _recheck_tag_issues(conn, cfg, result, enabled=recheck_tag_issues)
         if not result["cancelled"]:
-            _analyse_genremood(conn, cfg, result, genremood, report, cancelled)
+            _analyse_genremood(conn, cfg, result, genremood, report, cancelled, force)
         return result
     finally:
         conn.close()
@@ -388,15 +390,106 @@ def _recheck_tag_issues(conn, cfg: dict, result: dict, enabled: bool) -> None:
     result["tag_issues_rechecked"] = stats["total"]
 
 
+def _genremood_plan(conn, cfg: dict, force: bool = False):
+    """Was der Scan-Schritt _analyse_genremood() messen wuerde:
+    (gm_order, bk_todo, bk_cfg, max_seconds) oder None, wenn keine der beiden
+    Analysen verfuegbar/eingeschaltet ist. gm_order ist eine Liste in
+    Abarbeitungsreihenfolge (force: alle Dateien, siehe
+    db.paths_needing_genremood()). BPM/Tonart: normal nur leere Felder, mit
+    force nach Einstellung bpmkey_write_* ("yes" = alle Dateien, abweichende
+    Werte werden ueberschrieben; "if_empty" = weiter nur leere). Eine Stelle fuer den Scan und den
+    Zaehler im Scan-Dialog (scan_counts()) -- sonst zeigte der Dialog eine
+    andere Zahl, als der Scan dann abarbeitet."""
+    from . import bpmkey, genremood
+    gm_ok = genremood.available() and bool(
+        cfg.get("measure_genre", True) or cfg.get("measure_mood", True))
+    bk_ok = bpmkey.available() and bool(
+        cfg.get("measure_bpm", True) or cfg.get("measure_key", True))
+    if not (gm_ok or bk_ok):
+        return None
+    # Gemeinsames Laengenlimit beider Analysen.
+    max_seconds = float(cfg.get("bpmkey_max_minutes") or 10) * 60
+    gm_order = db_mod.paths_needing_genremood(
+        conn, max_seconds, genremood.ANALYSIS_VERSION, force) if gm_ok else []
+    # Normaler Scan: nur ergaenzen ("if_empty" statt der eingestellten
+    # Ueberschreib-Variante). Vollstaendig (force): wie eingestellt -- "yes"
+    # misst alle Dateien und ueberschreibt abweichende Werte.
+    bk_cfg = dict(cfg)
+    need = {"bpm": False, "key": False}
+    every = {"bpm": False, "key": False}
+    if bk_ok:
+        for field, flag in (("bpmkey_write_bpm", "bpm"), ("bpmkey_write_key", "key")):
+            mode = bpmkey._mode(cfg.get(field, "yes"))
+            if not cfg.get("measure_" + flag, True):
+                mode = "no"
+            if mode == "no":
+                bk_cfg[field] = "no"
+                continue
+            bk_cfg[field] = mode if force else "if_empty"
+            need[flag] = True
+            every[flag] = force and mode == "yes"
+    bk_todo = set(db_mod.paths_needing_bpmkey(
+        conn, max_seconds, need["bpm"], need["key"], every["bpm"], every["key"])) \
+        if (need["bpm"] or need["key"]) else set()
+    return gm_order, bk_todo, bk_cfg, max_seconds
+
+
+def scan_counts(conn, cfg: dict) -> dict:
+    """Zaehler im Scan-Dialog: total = bekannte Dateien (das verarbeitet ein
+    vollstaendiger Scan), cutoff/loudness = fertige Zeilen, denen die Messung
+    fehlt (dieselbe Auswahl wie das Nachholen in run_scan()), genremood /
+    genremood_all = Dateien, die _analyse_genremood() im normalen bzw.
+    vollstaendigen Scan messen wuerde (None = nicht verfuegbar).
+    Neue/geaenderte Dateien kennt erst der Scan selbst, sie fehlen hier."""
+    total = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+    gaps = db_mod.measurement_gaps(conn, float(cfg["min_duration_s"]),
+                                   SPECTRAL_SKIPPED_REASON)
+    plan = _genremood_plan(conn, cfg)
+    plan_all = _genremood_plan(conn, cfg, force=True)
+    return {
+        "total": total,
+        "cutoff": sum(1 for cut, _ in gaps.values() if cut),
+        "loudness": sum(1 for _, loud in gaps.values() if loud),
+        "genremood": None if plan is None else len(set(plan[0]) | plan[1]),
+        "genremood_all": None if plan_all is None else len(set(plan_all[0]) | plan_all[1]),
+    }
+
+
+def _keep_switched_off(conn, cfg: dict, path: str, gm: dict) -> dict:
+    """genremood.restrict() leert abgeschaltete Teile. Bei einer Neumessung
+    (vollstaendiger Scan, aelterer Analysestand) bleibt fuer diese Teile das
+    gespeicherte Ergebnis stehen, statt es zu loeschen."""
+    keep_genre = not cfg.get("measure_genre", True)
+    keep_mood = not cfg.get("measure_mood", True)
+    if not (keep_genre or keep_mood):
+        return gm
+    old = conn.execute("SELECT genres, moods, energy FROM genremood WHERE path = ?",
+                       (path,)).fetchone()
+    if not old:
+        return gm
+    out = dict(gm)
+    try:
+        if keep_genre:
+            out["genres"] = json.loads(old["genres"] or "[]")
+        if keep_mood:
+            out["moods"] = json.loads(old["moods"] or "{}")
+            out["energy"] = float(old["energy"] or 0)
+    except (TypeError, ValueError):
+        return gm
+    return out
+
+
 def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
-                       report, cancelled) -> None:
+                       report, cancelled, force: bool = False) -> None:
     """Genre, Stimmung, Energie sowie BPM und Tonart fuer alle erfolgreich
     gescannten Dateien nachtragen, denen etwas davon fehlt -- nur auf
     ausdruecklichen Wunsch (Schalter im Scan-Dialog, 'genremood' im
     /api/scan-Aufruf), weil es rund eine Sekunde je Datei kostet.
 
     - Genre/Stimmung/Energie: Dateien ohne Ergebnis oder mit aelterem
-      Analysestand (Tabelle 'genremood', genremood.ANALYSIS_VERSION).
+      Analysestand (Tabelle 'genremood', genremood.ANALYSIS_VERSION); mit
+      force (vollstaendiger Scan) alle Dateien. Ein abgeschalteter Teil
+      (measure_genre/measure_mood) behaelt dabei sein gespeichertes Ergebnis.
     - BPM/Tonart: nur Dateien, bei denen das jeweilige Feld LEER ist ("ergaenzen",
       nie ueberschreiben) und nur, wenn die Einstellung bpmkey_write_bpm bzw.
       bpmkey_write_key es erlaubt -- sonst haette ein Messwert keinen Ort.
@@ -419,33 +512,13 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
     if not enabled:
         return
     from . import audit_log, bpmkey, genremood, taganomaly
-    gm_ok = genremood.available() and bool(
-        cfg.get("measure_genre", True) or cfg.get("measure_mood", True))
-    bk_ok = bpmkey.available() and bool(
-        cfg.get("measure_bpm", True) or cfg.get("measure_key", True))
-    if not (gm_ok or bk_ok):
+    plan = _genremood_plan(conn, cfg, force)
+    if plan is None:
         return
-    # Gemeinsames Laengenlimit beider Analysen.
-    max_seconds = float(cfg.get("bpmkey_max_minutes") or 10) * 60
-    gm_todo = {p for p in db_mod.paths_needing_genremood(
-        conn, max_seconds, genremood.ANALYSIS_VERSION)} if gm_ok else set()
-    # Nur ergaenzen: "if_empty" statt der eingestellten Ueberschreib-Variante.
-    bk_cfg = dict(cfg)
-    need_bpm = need_key = False
-    if bk_ok:
-        for field, flag in (("bpmkey_write_bpm", "bpm"), ("bpmkey_write_key", "key")):
-            mode = bpmkey._mode(cfg.get(field, "yes"))
-            if not cfg.get("measure_" + flag, True):
-                mode = "no"
-            bk_cfg[field] = "no" if mode == "no" else "if_empty"
-            if mode != "no":
-                if flag == "bpm":
-                    need_bpm = True
-                else:
-                    need_key = True
-    bk_todo = set(db_mod.paths_needing_bpmkey(
-        conn, max_seconds, need_bpm, need_key)) if (need_bpm or need_key) else set()
-    todo = [p for p in sorted(gm_todo | bk_todo) if os.path.isfile(p)]
+    gm_order, bk_todo, bk_cfg, max_seconds = plan
+    gm_todo = set(gm_order)
+    grid_locked = db_mod.grid_locked_paths(conn)
+    todo = [p for p in gm_order + sorted(bk_todo - gm_todo) if os.path.isfile(p)]
     total = len(todo)
     label = "genre, stimmung, bpm & tonart"
     report(0, total, label)
@@ -473,6 +546,7 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
         """Ergebnis eintragen und, falls die Einstellungen es vorsehen, in die
         Datei schreiben. Fehler beim Schreiben zaehlen nicht als Messfehler."""
         if gm is not None:
+            gm = _keep_switched_off(conn, cfg, path, gm)
             db_mod.save_genremood(conn, path, gm["genres"], gm["moods"],
                                   gm["energy"], gm["model"])
         if gm is None and bk is None:
@@ -482,8 +556,13 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
             fields: dict = {}
             if gm is not None:
                 fields.update(genremood.plan_fields(
-                    cfg, gm, existing, tags_mod.read_mood(path)))
+                    cfg, gm, existing, tags_mod.read_mood(path),
+                    db_mod.mood_edit(conn, path)))
             if bk is not None:
+                if path in grid_locked:
+                    # Gesperrtes Beatgrid (DJ-Ansicht): BPM bleibt wie in der
+                    # Datei, auch im Kommentar -- nur die Tonart zaehlt.
+                    bk = {**bk, "bpm": int(round(float(existing.get("bpm") or 0)))}
                 energy = gm["energy"] if gm is not None \
                     else db_mod.genremood_energy(conn, path)
                 # Der Kommentar der BPM-/Tonart-Planung enthaelt die Energie

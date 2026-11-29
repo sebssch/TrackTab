@@ -1707,15 +1707,29 @@ button.act.failed { border-color:var(--fake); color:var(--fake); background:var(
    ohne die Zeile selbst zu sperren -- Tags bearbeiten, Umbenennen etc.
    funktionieren unabhaengig vom Player weiter. */
 .covercell-unplayable, .covercell-empty.covercell-unplayable { filter:grayscale(1); opacity:.6; }
-.covercell-btn { background:none; border:none; padding:0; margin:0; cursor:zoom-in;
-                  display:block; width:100%; max-width:200px; line-height:0; }
+.covercell-btn { background:var(--line); border:none; padding:0; margin:0; cursor:zoom-in;
+                  display:block; width:100%; max-width:200px; line-height:0; border-radius:5px; }
+/* Cover blendet ueber dem Platzhalter (Verlauf aus r.cc am .covercell-btn,
+   coverPlaceholderCss() in app.js) ein, sobald es geladen ist (.ready, vom
+   load-Listener). Schon einmal geladene Cover bekommen .ready beim Zeichnen
+   gleich mit und stehen ohne Einblenden da. :not(.ready) schlaegt
+   .covercell-unplayable (Deckkraft .6) nur, solange das Bild noch laedt. */
+.cimg { transition:opacity .18s ease; }
+.cimg:not(.ready) { opacity:0; }
+@media (prefers-reduced-motion: reduce) { .cimg { transition:none; } }
 
 /* ── Cover-Großansicht ─────────────────────────────────────────────────── */
 .coverbox { background:var(--card); border:1px solid var(--line); border-radius:12px;
             padding:22px; max-width:min(90vw,520px); width:auto;
             box-shadow:0 18px 50px rgba(0,0,0,.3); text-align:center; }
 .coverbox img { max-width:100%; max-height:70vh; border-radius:8px; display:block;
-                margin:0 auto 16px; }
+                margin:0 auto 10px; }
+.covercap { font-size:12px; color:var(--dim); margin-bottom:14px; overflow:hidden;
+            text-overflow:ellipsis; white-space:nowrap; }
+.covercap:empty { display:none; }
+.coverfoot { display:flex; align-items:center; justify-content:center; gap:12px; }
+.coverfoot .tagsnav { margin-left:0; }
+.coverfoot .tagsnav[hidden] { display:none; }
 
 /* ── Tags-bearbeiten-Dialog ────────────────────────────────────────────── */
 /* Spalte mit fester Kopf- und Fusszeile; dazwischen scrollt .tagsbody (lange
@@ -1906,6 +1920,17 @@ button.act.primary:hover { background:color-mix(in srgb, var(--accent) 85%, #000
 .utagbox { position:relative; display:flex; flex-wrap:wrap; align-items:center; gap:4px;
            border:1px solid var(--line); border-radius:8px; padding:4px 6px; background:var(--card); }
 .utagbox #tagsUserTagChips { display:contents; }
+/* Stimmung im Tags-Dialog: farbige Chips wie in der Tabelle, × in Textfarbe. */
+.utagbox #tagsMoodChips { display:contents; }
+.moodbox .moodtag { margin-right:0; padding:1px 6px; font-size:12px; }
+.moodbox .moodtag button { border:0; background:none; color:inherit; opacity:.65; cursor:pointer;
+                           padding:0 0 0 4px; font-size:13px; line-height:1; }
+.moodbox .moodtag button:hover { opacity:1; }
+.moodbox select { border:0; background:transparent; color:var(--dim); padding:3px 2px; min-width:0; }
+.moodbox #tagsMoodMeasured { margin-left:auto; font-size:12px; background:none; border:0; padding:2px 4px;
+                            color:var(--accent); cursor:pointer; }
+.moodbox #tagsMoodMeasured:hover { text-decoration:underline; }
+.moodbox #tagsMoodMeasured[hidden] { display:none; }
 .utagbox input { flex:1; min-width:140px; border:0; outline:none; background:transparent; padding:4px 2px; }
 /* Tag-Bubbles der Liste "Tags": leicht abgerundete Rechtecke (wie .moodtag/
    .keybubble), die Stimmungsfarbe fuellt die ganze Bubble (Klasse mood-<name>
@@ -2981,20 +3006,29 @@ canvas.wave.genwave { flex:1 1 220px; min-width:120px; height:40px; border-radiu
         --dj-bar:rgba(255,77,79,.8); --dj-bar-edit:#ff4d4f; --dj-text:rgba(255,255,255,.65); --dj-head:#fff;
         --dj-shade:rgba(13,15,19,.55); --dj-label-bg:rgba(13,15,19,.72); --dj-label-fg:#8cc4ff;
         --dj-tempo:#c8f03c; --dj-tempo-bg:#33400c; --dj-tempo-fg:#dcff6a; --dj-ramp:rgba(200,240,60,.09); --dj-anchor:#c8f03c; --dj-loop:rgba(255,190,60,.22); --dj-loop-faint:rgba(255,190,60,.1); --dj-loop-line:#ffbe3c;
-        --dj-window:rgba(255,255,255,.5); --dj-selected:#fff; }
+        --dj-window:rgba(255,255,255,.5); --dj-selected:#fff;
+        --dj-meter-low:#4a8cf0; --dj-meter-ok:#3ecf6a; --dj-meter-hot:#f0b030; --dj-meter-over:#ff4d4f;
+        --dj-meter-off:rgba(255,255,255,.08); --dj-meter-int:#e2d8ff;
+        --dj-meter-lu:#8f7cf0; --dj-meter-lu-dim:#544a99; }
 :root[data-dj-surface="light"], :root[data-dj-surface="ui"][data-theme="light"] {
         --dj-light:1; --dj-screen:#eef1f5; --dj-beat:rgba(20,24,32,.22); --dj-beat-edit:rgba(20,24,32,.5);
         --dj-bar:rgba(210,40,45,.75); --dj-bar-edit:#d0282d; --dj-text:rgba(20,24,32,.72); --dj-head:#14181f;
         --dj-shade:rgba(238,241,245,.62); --dj-label-bg:rgba(238,241,245,.88); --dj-label-fg:#1d5fa8;
         --dj-tempo:#5f7d00; --dj-tempo-bg:#e6f4bd; --dj-tempo-fg:#3d5200; --dj-ramp:rgba(110,150,0,.1); --dj-anchor:#5f7d00; --dj-loop:rgba(217,130,0,.2); --dj-loop-faint:rgba(217,130,0,.1); --dj-loop-line:#c97a00;
-        --dj-window:rgba(20,24,32,.45); --dj-selected:#14181f; }
+        --dj-window:rgba(20,24,32,.45); --dj-selected:#14181f;
+        --dj-meter-low:#1d64c8; --dj-meter-ok:#1f9d45; --dj-meter-hot:#c98a00; --dj-meter-over:#d0282d;
+        --dj-meter-off:rgba(20,24,32,.09); --dj-meter-int:#3b1d99;
+        --dj-meter-lu:#8a72e8; --dj-meter-lu-dim:#c6bbf3; }
 @media (prefers-color-scheme: light) {
   :root[data-dj-surface="ui"]:not([data-theme="dark"]) {
         --dj-light:1; --dj-screen:#eef1f5; --dj-beat:rgba(20,24,32,.22); --dj-beat-edit:rgba(20,24,32,.5);
         --dj-bar:rgba(210,40,45,.75); --dj-bar-edit:#d0282d; --dj-text:rgba(20,24,32,.72); --dj-head:#14181f;
         --dj-shade:rgba(238,241,245,.62); --dj-label-bg:rgba(238,241,245,.88); --dj-label-fg:#1d5fa8;
         --dj-tempo:#5f7d00; --dj-tempo-bg:#e6f4bd; --dj-tempo-fg:#3d5200; --dj-ramp:rgba(110,150,0,.1); --dj-anchor:#5f7d00; --dj-loop:rgba(217,130,0,.2); --dj-loop-faint:rgba(217,130,0,.1); --dj-loop-line:#c97a00;
-        --dj-window:rgba(20,24,32,.45); --dj-selected:#14181f; }
+        --dj-window:rgba(20,24,32,.45); --dj-selected:#14181f;
+        --dj-meter-low:#1d64c8; --dj-meter-ok:#1f9d45; --dj-meter-hot:#c98a00; --dj-meter-over:#d0282d;
+        --dj-meter-off:rgba(20,24,32,.09); --dj-meter-int:#3b1d99;
+        --dj-meter-lu:#8a72e8; --dj-meter-lu-dim:#c6bbf3; }
 }
 /* Feste Liste: keine Aktionsspalte und kein Spalten-Menue (DJ_COLUMNS in app.js). */
 body[data-layout="dj"] .applayout th.links, body[data-layout="dj"] .applayout td.links { display:none; }
@@ -3032,7 +3066,7 @@ body[data-layout="dj"] table.trk > tbody > tr.detail .grid.djgrid {
 body[data-layout="dj"] table.trk > tbody > tr.row.expanded:hover + tr.detail .grid.djgrid { --edge-r:inset -1px 0 0 0 var(--stickyline); }
 .dj { position:relative; display:grid; grid-template-columns:minmax(0, 1fr) 280px; gap:12px; }
 /* Play und Cue stehen in der freien Checkbox-Spalte links vom Editor. */
-.dj-transport { position:absolute; top:0; right:calc(100% + 10px); width:calc(var(--selw, 54px) - 1px); display:flex; flex-direction:column; align-items:center; gap:8px; }
+.dj-transport { position:absolute; top:0; bottom:0; right:calc(100% + 10px); width:calc(var(--selw, 54px) - 1px); display:flex; flex-direction:column; align-items:center; gap:8px; }
 .rbcell { text-align:center; }
 .rbdiff { display:block; margin-top:3px; font-size:10px; line-height:1.2; color:var(--fake); white-space:normal; }
 .rbmark { display:inline-flex; padding:2px; border-radius:6px; }
@@ -3067,6 +3101,26 @@ body[data-layout="dj"] table.trk > tbody > tr.row.expanded:hover + tr.detail .gr
   font:inherit; font-size:10px; font-weight:700; letter-spacing:.02em; cursor:pointer; touch-action:none; user-select:none; }
 .dj-cuebtn:hover { background:rgba(232,134,12,.14); }
 .dj-cuebtn.on { background:#e8860c; color:#14171b; }
+/* Lautheits-Meter unter Play/Cue (djPaintMeter() in dj.js). Die Leiste ist eine
+   kleine DJ-Flaeche, die Zahl darunter steht auf der Oberflaeche. */
+.dj-meter { flex:1 1 0; min-height:0; display:flex; flex-direction:column; align-items:center; gap:3px; margin-top:14px; }
+.dj-meter[hidden] { display:none; }
+/* Zwei Leisten untereinander (Peak, Lautheit), je mit ihrer Zahl direkt darunter,
+   dazwischen ein Abstand. Zusammen fuellen sie die Spalte bis zum Ende des Editors;
+   ohne min-height:0 bestimmte die Puffergroesse des Canvas (beim Zeichnen gesetzt) die
+   Hoehe mit. Hoehe im Verhaeltnis der Skalen (36 dB : 24 dB), die Peak-Leiste bekommt
+   die Lampe (DJ_METER_LAMP in dj.js) als flex-basis dazu -- so gilt in beiden derselbe
+   Massstab (px je dB). */
+canvas.dj-meterc { display:block; min-height:0; width:44px; border:1px solid var(--line); border-radius:6px; }
+canvas.dj-meterc-pk { flex:36 1 7px; min-height:72px; }
+canvas.dj-meterc-lu { flex:24 1 0; min-height:48px; margin-top:12px; }
+/* Zwei Zahlen: hoechster Sample-Peak des Tracks (dB) und Gesamtlautheit (LUFS). */
+.dj-meterval { font-size:9px; font-variant-numeric:tabular-nums; white-space:nowrap; color:var(--dim); line-height:1.2; }
+.dj-meterval b { font-size:11px; font-weight:600; color:var(--fg); }
+.dj-meterval[data-zone="low"] b { color:var(--dc-blue); }
+.dj-meterval[data-zone="ok"] b { color:var(--ok); }
+.dj-meterval[data-zone="hot"] b { color:var(--susp); }
+.dj-meterval[data-zone="over"] b { color:var(--fake); }
 .dj-screen { position:relative; background:var(--dj-screen); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
 .dj-screen canvas { display:block; width:100%; touch-action:none; user-select:none; }
 canvas.dj-over { height:56px; cursor:pointer; border-bottom:1px solid var(--line); }

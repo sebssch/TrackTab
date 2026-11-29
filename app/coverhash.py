@@ -81,6 +81,22 @@ def is_fingerprint(value: str | None) -> bool:
     return True
 
 
+def placeholder(value: str | None) -> str:
+    """Platzhalterfarben fuer ein noch nicht geladenes Cover: Mittelfarbe der
+    oberen und der unteren Bildhaelfte als 12 Hex-Zeichen ("rrggbbrrggbb"),
+    '' ohne Fingerabdruck im aktuellen Format. Der Client zeichnet daraus
+    einen senkrechten Verlauf hinter das Cover (coverPlaceholderStyle() in
+    app.js) -- wirkt wie ein unscharfes Vorschaubild, ohne eine eigene
+    Messung: das Mini-Bild liegt fuer den Cover-Vergleich ohnehin vor."""
+    if not is_fingerprint(value):
+        return ""
+    px = np.frombuffer(bytes.fromhex(value), dtype=np.uint8).reshape(THUMB_SIZE, THUMB_SIZE, 3)
+    half = THUMB_SIZE // 2
+    top = px[:half].reshape(-1, 3).mean(axis=0)
+    bottom = px[half:].reshape(-1, 3).mean(axis=0)
+    return "".join("%02x" % int(round(c)) for c in (*top, *bottom))
+
+
 def canonical(value: str | None) -> str:
     """Kennung (12 Hex-Zeichen) fuer einen Fingerabdruck: die des naechsten
     Vertreters mit mittlerer Abweichung <= MAX_MAD, sonst wird das Cover

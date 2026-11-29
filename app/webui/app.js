@@ -94,9 +94,11 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("toTopBtn").onclick = () => window.scrollTo({top: 0, behavior: "smooth"});
   document.getElementById("tagsSaveIcon").innerHTML = ICONS.save;
   document.getElementById("tagsCoverDeleteIcon").innerHTML = ICONS.trash;
+  document.getElementById("coverEditIcon").innerHTML = ICONS.edit;
   // Tags-Dialog: Symbole der Kopfzeile, des Covers und der Online-Suche.
   for (const [id, name] of [["tagsCopyIcon", "copy"], ["tagsRevealIcon", "folder-open"],
       ["tagsPrevIcon", "chevron-left"], ["tagsNextIcon", "chevron-right"],
+      ["coverPrevIcon", "chevron-left"], ["coverNextIcon", "chevron-right"],
       ["tagsCoverPickIcon", "image-up"], ["tagsCoverCopyIcon", "copy"], ["tagsCoverPasteIcon", "clipboard-paste"], ["tagsLookupIcon", "globe"]]) {
     document.getElementById(id).innerHTML = SVG(LUCIDE_ICONS[name]);
   }
@@ -230,9 +232,28 @@ const THEMES = ["energetic", "groovy", "dark", "deep", "uplifting", "melancholic
   "upbeat", "epic", "melodic", "summer", "romantic"];
 const THEME_TOP = 2, THEME_FLOOR = 0.05;
 
-// Zutreffende Stimmungen: erst die Ja/Nein-Stimmungen, staerkste zuerst,
-// dann die DJ-Stimmungen.
+const ALL_MOODS = MOODS.concat(THEMES);
+
+// Von Hand gesetzte Stimmungen (Pfad -> [Schluessel], Tabelle mood_edit),
+// gebacken in META.moodEdits und nach jeder Aenderung komplett vom Server
+// uebernommen (adoptMoodEdits()). Gelten statt der Messung -- dieselbe Regel
+// wie genremood.effective_mood_keys() (Datei-Tag, Rekordbox-My-Tag).
+let MOOD_EDITS = new Map(Object.entries((META && META.moodEdits) || {}));
+function adoptMoodEdits(obj) {
+  MOOD_EDITS = new Map(Object.entries(obj || {}));
+  resetRuleIssueCache();
+}
+
+// Geltende Stimmungen einer Zeile: die von Hand gesetzten, sonst die gemessenen.
 function moodNames(r) {
+  const edited = r.p && MOOD_EDITS.get(r.p);
+  if (edited) return edited.filter(m => ALL_MOODS.includes(m));
+  return measuredMoodNames(r);
+}
+
+// Gemessene Stimmungen: erst die Ja/Nein-Stimmungen, staerkste zuerst, dann
+// die DJ-Stimmungen (genremood.mood_keys()).
+function measuredMoodNames(r) {
   const mm = r.mm || {};
   const moods = MOODS.filter(m => (mm[m] || 0) >= MOOD_THRESHOLD)
     .sort((a, b) => mm[b] - mm[a]);
@@ -442,12 +463,16 @@ const OPTIONAL_COLUMNS = [
   {key: "po", label: t("col.position"), numeric: true},
   {key: "co", label: t("col.cutoff"), numeric: true},
   {key: "kb", label: t("field.declared"), numeric: true},
+  // Dateiformat aus dem Codec (formatLabel()), trennt ALAC von AAC im selben .m4a.
+  {key: "fm", label: t("col.format"), numeric: false},
+  {key: "sr", label: t("col.sample_rate"), numeric: true},
   {key: "mk", label: t("col.class"), numeric: true},
   {key: "cf", label: t("field.confidence"), numeric: true},
   {key: "st", label: t("col.steepness"), numeric: true},
   {key: "lu", label: t("col.loudness"), numeric: true},
   {key: "tp", label: t("col.clip"), numeric: true},
   {key: "du", label: t("field.duration"), numeric: true},
+  {key: "sz", label: t("col.size"), numeric: true},
   {key: "rb", label: t("col.rekordbox"), numeric: true},
   {key: "im", label: t("col.in_music"), numeric: true},
   {key: "da", label: t("field.added"), numeric: true},
@@ -481,7 +506,7 @@ const OPTIONAL_COLUMNS = [
 // festen Wert -- den Restplatz nimmt die Fuellzelle (td.filler) auf, sonst
 // liesse sich die Spalte nicht anpassen (sie wuerde jede Aenderung sofort
 // wieder mit dem freien Platz ausgleichen).
-const DEFAULT_COL_WIDTHS = {po:50, v:105, co:90, kb:105, mk:75, cf:110, st:75, lu:90, tp:60, du:70, rb:105,
+const DEFAULT_COL_WIDTHS = {po:50, v:105, co:90, kb:105, fm:70, sr:115, mk:75, cf:110, st:75, lu:90, tp:60, du:70, sz:115, rb:105,
   im:85, da:115, mt:135, cv:80, al:160, tn:70, aa:150, cp:140, ge:125, yr:60, bp:62, ky:70, eg:110, mm:170, cm:180, ta:360, a:150, t:200, n:340,
   ti:280};
 
@@ -695,7 +720,7 @@ const colHidden = k => state.hiddenCols.includes(k) && !requiredCols().includes(
 // (gleiche Darstellung wie die DJ-Ansicht). Ueberall sonst kommt sie
 // ausgeblendet dazu, damit gespeicherte Ansichten unveraendert aussehen.
 // Rueckgabe: true, wenn ta neu eingetragen wurde (Aufrufer speichert dann).
-const COLUMNS_HIDDEN_WHEN_NEW = new Set(["mt"]);
+const COLUMNS_HIDDEN_WHEN_NEW = new Set(["mt", "fm", "sr", "sz"]);
 function normalizeColumnStore(store, opts = {}) {
   const known = new Set(OPTIONAL_COLUMNS.map(c => c.key));
   const order = (Array.isArray(store.order) ? store.order : []).filter(k => known.has(k));
@@ -1293,6 +1318,24 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">"
 // Dateiname, Ordner und file://-URL werden aus dem Pfad abgeleitet
 const baseName = p => p.slice(p.lastIndexOf("/") + 1);
 const fileExt  = p => (/\.([a-z0-9]+)$/i.exec(baseName(p)) || [, ""])[1].toUpperCase();
+// Dateiformat fuer die Spalte "Format": aus dem Codec (r.cd, ffprobe codec_name),
+// nie allein aus der Endung -- .m4a kann AAC oder ALAC sein. PCM nach der
+// Byte-Reihenfolge: WAV speichert little-endian, AIFF big-endian (an echtem
+// Material: WAV-Inhalt hinter der Endung .mp3 kommt vor).
+const CODEC_FORMATS = {mp3: "MP3", aac: "AAC", alac: "ALAC", flac: "FLAC", opus: "Opus", vorbis: "Ogg Vorbis"};
+function formatLabel(r) {
+  if (!r || !r.p) return "";
+  const cd = String(r.cd || "").toLowerCase();
+  if (CODEC_FORMATS[cd]) return CODEC_FORMATS[cd];
+  if (/^pcm_.*le$/.test(cd)) return "WAV";
+  if (/^pcm_.*be$/.test(cd)) return "AIFF";
+  const ext = fileExt(r.p);
+  if (ext === "AIF" || ext === "AIFC") return "AIFF";
+  if (cd.startsWith("pcm_")) return ext || "PCM";
+  if (!cd && r.fam === "lossy_aac") return "AAC";
+  if (!cd && r.fam === "lossy_mp3" && ext === "MP3") return "MP3";
+  return ext;
+}
 const dirName  = p => p.slice(0, p.lastIndexOf("/"));
 const fileURL  = p => "file://" + p.split("/").map(encodeURIComponent).join("/");
 // Der Browser haelt jedes einmal geladene Bild pro Dokument unter seiner URL
@@ -1307,6 +1350,92 @@ const coverRev = new Map();
 const bumpCoverRev = p => coverRev.set(p, (coverRev.get(p) || 0) + 1);
 const coverUrl = p => `/api/cover?path=${encodeURIComponent(p)}`
   + (coverRev.get(p) ? `&v=${coverRev.get(p)}` : "");
+
+// ── Cover in kleinen Flaechen ───────────────────────────────────────────
+// Tabelle, Statistik, Warteschlange, Player-Balken und Drag-Badge holen eine
+// verkleinerte Fassung (/api/cover?size=N, coverthumb.py). Die Originale sind
+// oft 1000-3000 px gross (an echtem Material bis ~900 KB) -- beim Neuzeichnen
+// der Tabelle kostete vor allem ihr Dekodieren Zeit, die Zellen standen
+// solange leer. Grossansicht und Tags-Dialog nehmen weiter coverUrl().
+const COVER_THUMB = 320;          // Tabelle, Statistik (Zelle hoechstens 200 px)
+const COVER_THUMB_SMALL = 96;     // Warteschlange, Player-Balken, Drag-Badge
+const coverThumbUrl = (p, size = COVER_THUMB) => `${coverUrl(p)}&size=${size}`;
+
+// URLs, die in diesem Dokument schon einmal geladen bzw. gescheitert sind.
+// Gesehene bekommen beim Neuzeichnen gleich .ready (kein erneutes Einblenden,
+// kein loading="lazy"), gescheiterte gleich den leeren Platzhalter. Beides
+// haengt an der URL, ein neues Cover (bumpCoverRev()) faengt also frisch an.
+const COVER_SEEN = new Set();
+const COVER_FAILED = new Set();
+
+// Ein Cover je Album: Tracks desselben Albums mit derselben Cover-Kennung
+// (r.ch, coverhash.canonical()) zeigen dieselbe URL -- der Browser holt und
+// dekodiert das Bild einmal statt je Track. Nur innerhalb eines Albums
+// (albumIdentityKey()), damit ein bloss aehnliches Cover eines anderen
+// Albums nie ein fremdes Bild bekommt. Der Vertreter ist ein Zeilenobjekt
+// und wird bei jedem Zugriff geprueft (anderes Cover, entfernt, Datei fehlt,
+// Bild gescheitert -> diese Zeile wird neuer Vertreter). COVER_SHARE schaltet
+// render() in den Ansichten ab, die gerade die Abweichung zwischen Covern
+// zeigen (Auffaelligkeiten, Duplikate) -- dort zaehlt das Bild JEDER Datei.
+const COVER_REP = new Map();
+let COVER_SHARE = true;
+function coverSourceRow(r) {
+  if (!COVER_SHARE || !r.ch || !r.cv || r.gone) return r;
+  const key = r.ch + "\u0000" + albumIdentityKey(r);
+  const rep = COVER_REP.get(key);
+  if (rep === r) return r;
+  if (rep && rep.ch === r.ch && rep.cv && !rep.gone && !rep.removed
+      && !COVER_FAILED.has(coverThumbUrl(rep.p))
+      && albumIdentityKey(rep) === albumIdentityKey(r)) return rep;
+  COVER_REP.set(key, r);
+  return r;
+}
+
+// Platzhalter, solange das Cover laedt: senkrechter Verlauf aus der
+// Mittelfarbe der oberen und unteren Bildhaelfte (r.cc, coverhash.placeholder(),
+// aus dem schon vorhandenen Mini-Bild des Cover-Vergleichs). Ohne Wert bleibt
+// der Hintergrund aus dem CSS.
+const COVER_CC_RE = /^[0-9a-f]{12}$/;
+const coverPlaceholderCss = r => r && COVER_CC_RE.test(r.cc || "")
+  ? `background:linear-gradient(#${r.cc.slice(0, 6)},#${r.cc.slice(6)})` : "";
+
+// <img> fuer ein verkleinertes Cover. fade: blendet ueber dem Platzhalter ein
+// (.cimg, .ready setzt der load-Listener unten), nur wo der Platzhalter HINTER
+// dem Bild liegt (Tabellenzelle) -- sonst verschwaende er mit dem Bild.
+function coverThumbHtml(url, cls, opts) {
+  const o = opts || {};
+  const seen = COVER_SEEN.has(url);
+  const fade = o.fade ? ` cimg${seen ? " ready" : ""}` : "";
+  const style = o.style ? ` style="${o.style}"` : "";
+  return `<img class="${cls} cthumb${fade}"${o.lazy && !seen ? ' loading="lazy"' : ""} decoding="async"`
+    + `${style} src="${url}" alt="${o.alt || ""}">`;
+}
+
+document.addEventListener("load", ev => {
+  const el = ev.target;
+  if (!el.classList || !el.classList.contains("cthumb")) return;
+  COVER_SEEN.add(el.getAttribute("src"));
+  el.classList.add("ready");
+}, true);
+
+// Gescheitertes Cover (has_cover vom letzten Scan, die Datei liefert aber
+// keins mehr: 404) -> leerer Platzhalter statt kaputtem Bild-Symbol.
+function coverThumbFailed(img) {
+  COVER_FAILED.add(img.getAttribute("src") || "");
+  if (img.classList.contains("covercell")) {
+    const unplayable = img.classList.contains("covercell-unplayable") ? " covercell-unplayable" : "";
+    (img.closest(".covercell-btn") || img).replaceWith(document.createRange().createContextualFragment(
+      `<div class="covercell-empty${unplayable}" title="${esc(t("cover.none"))}">${SVG(LUCIDE_ICONS["eighth-notes"])}</div>`));
+    return;
+  }
+  const div = document.createElement("div");
+  div.className = [...img.classList].filter(c => !["cthumb", "cimg", "ready"].includes(c)).join(" ");
+  if (img.classList.contains("stats-trackcover")) {
+    div.classList.add("stats-trackcover-empty");
+    div.innerHTML = ICONS.player;
+  }
+  img.replaceWith(div);
+}
 
 // Chrome/Firefox koennen AIFF im <audio>-Element grundsaetzlich nicht
 // dekodieren (unabhaengig vom vom Server gesendeten MIME-Type), Safari
@@ -1549,6 +1678,13 @@ const appIcon = (which, alt) =>
 document.addEventListener("error", ev => {
   if (ev.target.classList && ev.target.classList.contains("appicon")) {
     ev.target.replaceWith(document.createRange().createContextualFragment(ICONS.editor));
+  } else if (ev.target.classList && ev.target.classList.contains("cthumb")) {
+    coverThumbFailed(ev.target);
+  } else if (ev.target.id === "pbarCover") {
+    COVER_FAILED.add(ev.target.getAttribute("src") || "");
+    ev.target.style.display = "none";
+    const empty = document.getElementById("pbarCoverEmpty");
+    if (empty) empty.style.display = "";
   }
 }, true);
 
@@ -2564,7 +2700,7 @@ document.body.appendChild(dragBadgeEl);
 
 function buildDragBadge(r, extraCount) {
   dragBadgeEl.innerHTML = `${(apiMode && !r.gone && r.cv)
-      ? `<img class="drag-badge-cover" src="${coverUrl(r.p)}" alt="">`
+      ? `<img class="drag-badge-cover" src="${coverThumbUrl(coverSourceRow(r).p, COVER_THUMB_SMALL)}" alt="">`
       : `<div class="drag-badge-cover"></div>`}
     <span class="drag-badge-title">${esc(r.t || baseName(r.p))}</span>
     ${extraCount > 0 ? `<span class="drag-badge-count">+${extraCount}</span>` : ""}`;
@@ -6987,13 +7123,9 @@ function bindHeaderSort() {
     // Die BPM-Stufen gibt es nur in der DJ-Ansicht und nur, solange nach BPM sortiert wird.
     if (state.sort !== "bp" || state.layout !== "dj") state.bpStage = null;
     if (state.sort !== "ti") state.tiStage = null;
-    // Spaltensortierung und Album-Gruppierung schliessen sich aus -- sonst
-    // waere unklar, welche der beiden Reihenfolgen gerade gilt.
-    if (state.groupAlbums) {
-      state.groupAlbums = false;
-      const ga = document.getElementById("groupAlbums");
-      if (ga) ga.checked = false;
-    }
+    // Album-Gruppierung bleibt an: die Spalte ordnet dann die Alben (jedes
+    // steht beim ersten seiner Tracks), die Gruppierung fasst sie zusammen
+    // (siehe filtered()).
     state.shown = PAGE;
     syncSortHeaders(); saveFilters(); render();
   });
@@ -7156,8 +7288,8 @@ function refreshI18nCache() {
   // oben (Zeile ~81) -- Objekte werden hier nur umbenannt, nicht ersetzt,
   // sonst wuerden gespeicherte Spaltenreihenfolge/-breiten ihre Referenz
   // verlieren.
-  const columnKeyToI18n = {po:"col.position", v:"col.status", co:"col.cutoff", kb:"field.declared", mk:"col.class", cf:"field.confidence",
-    st:"col.steepness", lu:"col.loudness", tp:"col.clip", du:"field.duration", rb:"col.rekordbox",
+  const columnKeyToI18n = {po:"col.position", v:"col.status", co:"col.cutoff", kb:"field.declared", fm:"col.format", sr:"col.sample_rate", mk:"col.class", cf:"field.confidence",
+    st:"col.steepness", lu:"col.loudness", tp:"col.clip", du:"field.duration", sz:"col.size", rb:"col.rekordbox",
     im:"col.in_music", da:"field.added", mt:"col.modified", cv:"col.cover", al:"field.album", tn:"col.track_no",
     aa:"field.album_artist", cp:"field.composer", ge:"field.genre", yr:"field.year", bp:"field.bpm", ky:"field.key",
     eg:"col.energy", mm:"col.mood",
@@ -8044,7 +8176,7 @@ const DUP_KEEP_OVERRIDE = new Map();
 // Unterschiede werden nur fuer diese Spalten markiert; Pfad, Hinzugefuegt,
 // Position und reine Messwerte unterscheiden sich fast immer und waeren Rauschen.
 const DUP_DIFF_SIG = {
-  v: r => r.v, co: r => r.co, kb: r => r.fam + "|" + r.kb + "|" + fileExt(r.p), du: r => r.du,
+  v: r => r.v, co: r => r.co, kb: r => r.fam + "|" + r.kb + "|" + fileExt(r.p), du: r => r.du, sr: r => r.sr,
   rb: r => r.rb ? 1 : 0, im: r => r.im ? 1 : 0, cv: r => r.cv ? 1 : 0,
   al: r => r.al || "", tn: r => r.tn || 0, aa: r => r.aa || "", cp: r => r.cp || "",
   ge: r => r.ge || "", yr: r => r.yr || 0, bp: r => r.bp || 0, ky: r => r.ky || "",
@@ -8441,16 +8573,30 @@ function filtered() {
     // Tracknummer (0/fehlend ans Gruppenende), dann Titel. Zeilen ohne Album-Tag bekommen einen
     // eindeutigen Rueckfall-Schluessel ans Ende ("\uffff" sortiert nach jedem Album-Schluessel).
     // Schluessel einmal je Zeile (sortKeys()), nicht je Vergleich.
+    // Ist eine Reihenfolge aktiv (Spaltensortierung, Playlist, Fremdliste; sortTrackOrder()),
+    // steht ein Album dort, wo sein ERSTER Track in dieser Reihenfolge steht -- "Hinzugefuegt"
+    // absteigend holt so das ganze Album des neuesten Tracks nach oben. Sonst wie bisher A-Z.
+    const ordered = sortTrackOrder(rows, view);
     const fallback = r => "\uffff" + (r.a||"").toLowerCase() + " " + (r.t||"").toLowerCase();
     const gk = sortKeys(rows, r => albumGroupKey(r) ?? fallback(r));
     const dk = sortKeys(rows, r => r.al || "");
     const tk = sortKeys(rows, r => r.t || "");
-    // Roher Vergleich als Gleichstand-Bruch: der Collator ignoriert die Trennzeichen \u0000/\u0002
-    // in albumIdentityKey(), zwei verschiedene Schluessel koennten sonst gleich gelten und ihre
-    // Zeilen sich mischen.
-    const raw = (x, y) => x < y ? -1 : x > y ? 1 : 0;
-    rows.sort((a, b) => cmpText(gk.get(a), gk.get(b)) || raw(gk.get(a), gk.get(b)) ||
-      cmpText(dk.get(a), dk.get(b)) || (a.tn || 1e6) - (b.tn || 1e6) || cmpText(tk.get(a), tk.get(b)));
+    const within = (a, b) =>
+      cmpText(dk.get(a), dk.get(b)) || (a.tn || 1e6) - (b.tn || 1e6) || cmpText(tk.get(a), tk.get(b));
+    if (ordered) {
+      // Rang je Gruppe = Position ihres ersten Tracks. Verschiedene Gruppen haben dadurch nie
+      // denselben Rang, ihre Zeilen koennen sich nicht mischen (auch bei gleichem Zeitstempel
+      // eines Sammelimports). Schluessel roh, wie groupKeyOf() in render().
+      const first = new Map();
+      rows.forEach((r, i) => { const k = gk.get(r); if (!first.has(k)) first.set(k, i); });
+      rows.sort((a, b) => first.get(gk.get(a)) - first.get(gk.get(b)) || within(a, b));
+    } else {
+      // Roher Vergleich als Gleichstand-Bruch: der Collator ignoriert die Trennzeichen
+      // \u0000/\u0002 in albumIdentityKey(), zwei verschiedene Schluessel koennten sonst gleich
+      // gelten und ihre Zeilen sich mischen.
+      const raw = (x, y) => x < y ? -1 : x > y ? 1 : 0;
+      rows.sort((a, b) => cmpText(gk.get(a), gk.get(b)) || raw(gk.get(a), gk.get(b)) || within(a, b));
+    }
   } else if (view.id === "grp:genre") {
     // "Aufraeumen"-Liste Genre: Gruppierung nach Genre EXAKT (siehe grp:album
     // oben -- "Bootleg"/"BOOTLEG" bleiben zwei Gruppen, genau wie in der
@@ -8493,17 +8639,28 @@ function filtered() {
     const ck = sortKeys(rows, r => r.ch || "");
     const ak = sortKeys(rows, r => albumIdentityKey(r));
     rows.sort((a, b) => cmpText(ck.get(a), ck.get(b)) || cmpText(ak.get(a), ak.get(b)));
-  } else if (state.sort === "po") {
+  } else {
+    sortTrackOrder(rows, view);
+  }
+  return rows;
+}
+
+// Reihenfolge der Tracks ohne Gruppierung: Spaltensortierung (auch "#"),
+// sonst die Reihenfolge der Fremdliste bzw. eigenen Playlist. Sortiert `rows`
+// in place und meldet, ob eine Reihenfolge angewendet wurde (false = Zeilen
+// stehen wie in DATA). filtered() nutzt das auch fuer "nach Album gruppieren":
+// ein Album steht dort, wo sein erster Track in dieser Reihenfolge steht.
+function sortTrackOrder(rows, view) {
+  if (state.sort === "po") {
     // "#" = Grundreihenfolge der Liste, auf- oder absteigend.
     const pos = listPositionMap(view);
-    if (pos) {
-      const rank = sortKeys(rows, r => {
-        const at = pos.get(posKeyOf(r));
-        return at === undefined ? pos.size : at;
-      });
-      const dir = state.dir;
-      rows.sort((a, b) => (rank.get(a) - rank.get(b)) * dir);
-    }
+    if (!pos) return false;
+    const rank = sortKeys(rows, r => {
+      const at = pos.get(posKeyOf(r));
+      return at === undefined ? pos.size : at;
+    });
+    const dir = state.dir;
+    rows.sort((a, b) => (rank.get(a) - rank.get(b)) * dir);
   } else if (state.sort) {
     const k = state.sort;
     // "n" (Datei) ist die einzige Spalte ohne gleichnamiges Datenfeld --
@@ -8513,6 +8670,7 @@ function filtered() {
       : k === "ky" ? (r => keyRank(r.ky, state.dir))
       : k === "cv" ? (r => r.ch || (r.cv ? "\u0001" : ""))
       : k === "eg" ? (r => r.eg || 0)
+      : k === "fm" ? formatLabel
       : k === "rb" ? rbSortKey(state.rbStage)
       : k === "ti" ? tiSortKey(state.tiStage)
       : k === "bp" && state.layout === "dj" ? (state.bpStage ? bpSortKey(state.bpStage) : (r => r.bp || 0))
@@ -8554,8 +8712,8 @@ function filtered() {
       return at === undefined ? order.length : at;
     });
     rows.sort((a, b) => rank.get(a) - rank.get(b));
-  }
-  return rows;
+  } else return false;
+  return true;
 }
 
 // Reiner Hinweis relativ zu einem konfigurierbaren DJ/Club-Referenzband,
@@ -8708,6 +8866,9 @@ const CELL_RENDERERS = {
       ? "<span class='path'>" + esc(t("field.lossless")) + "</span><br><span class='path'>" + fileExt(r.p) + "</span>"
       : r.kb + (r.mo ? " <span class='path'>" + r.mo + "</span>" : "")
         + "<br><span class='path'>" + fileExt(r.p) + "</span>"}</td>`,
+  fm: r => `<td>${esc(formatLabel(r))}</td>`,
+  // 44100 -> "44,1 kHz", 48000 -> "48 kHz"
+  sr: r => `<td class="num">${r.sr ? String(Math.round(r.sr / 100) / 10).replace(".", ",") + " kHz" : ""}</td>`,
   mk: r => `<td class="num">${r.fam === "lossless" && r.mk ? "~" + r.mk : r.mk}</td>`,
   cf: r => `<td class="num confcell"><span class="conf"><i style="width:${Math.round(r.cf*100)}%"></i></span>
       ${r.cf.toFixed(2).replace(".",",")}</td>`,
@@ -8715,6 +8876,7 @@ const CELL_RENDERERS = {
   lu: r => `<td class="num">${loudnessCell(r)}</td>`,
   tp: r => `<td class="num">${clipCell(r)}</td>`,
   du: r => `<td class="num ducell">${fmtTime(r.du)}</td>`,
+  sz: r => `<td class="num">${r.sz ? (r.sz / 1048576).toFixed(1).replace(".", ",") + " MB" : ""}</td>`,
   rb: r => apiMode ? `<td class="rbcell">${rbSyncMark(r)}</td>`
     : `<td class="num">${r.rb ? presenceMark("rekordbox", t("badge.in_rekordbox")) : ""}</td>`,
   // Wie die Spalte Rekordbox, nur ohne Abgleich: farbig in Music.app, sonst grau.
@@ -8733,10 +8895,12 @@ const CELL_RENDERERS = {
           const title = unplayable
             ? esc(t("player.aiff_unsupported_browser"))
             : esc(t(r.cv ? "action.cover_enlarge" : "cover.none"));
-          return r.cv
-            ? `<button class="covercell-btn" data-cover="${r.i}" title="${title}">
-                 <img class="covercell${cls}" loading="lazy" src="${coverUrl(r.p)}" alt="Cover"></button>`
-            : `<div class="covercell-empty${cls}" title="${title}">${SVG(LUCIDE_ICONS["eighth-notes"])}</div>`;
+          const url = r.cv ? coverThumbUrl(coverSourceRow(r).p) : "";
+          return r.cv && !COVER_FAILED.has(url)
+            ? `<button class="covercell-btn" data-cover="${r.i}" title="${title}"
+                 style="${unplayable ? "background:none" : coverPlaceholderCss(r)}">
+                 ${coverThumbHtml(url, "covercell" + cls, {fade: true, lazy: true, alt: "Cover"})}</button>`
+            : `<div class="covercell-empty${cls}" title="${unplayable ? title : esc(t("cover.none"))}">${SVG(LUCIDE_ICONS["eighth-notes"])}</div>`;
         })()
       : ""}</td>`,
   al: r => `<td>${esc(r.al || "")}</td>`,
@@ -8898,15 +9062,21 @@ function bpmCellHtml(bp, tempo, source, seq) {
   return `<span class="bpmval${off ? " off" : ""}"${attr}>${file}<small>${esc(t("field.bpm"))}</small></span>`;
 }
 
-// Angezeigter Name einer Zeile -- "Interpret — Titel", ersatzweise der
-// Dateiname. Auch die Sortierung der Spalte "Datei" haengt daran (die Zeilen
-// haben kein eigenes Feld "n").
-const displayName = r => (r.a && r.t) ? (r.a + " — " + r.t) : (r.a || r.t || baseName(r.p));
+// Angezeigter Name einer Zeile -- "Interpret — Titel". Fehlt der Titel,
+// steht der Dateiname ohne Endung an seiner Stelle -- auch dann, wenn andere
+// Tags (Interpret, Album) vorhanden sind, nicht erst ohne jede Metadaten
+// (Nutzervorgabe). Auch die Sortierung der Spalte "Datei" haengt daran (die
+// Zeilen haben kein eigenes Feld "n"). Nur Anzeige, r.t bleibt leer.
+const fileStem = p => baseName(p).replace(/\.[^./]+$/, "");
+const titleOrStem = r => r.t || fileStem(r.p || "");
+const displayName = r => {
+  const title = titleOrStem(r);
+  return r.a && title ? (r.a + " — " + title) : (r.a || title);
+};
 // Einzelpruefungen (Nutzervorgabe): ohne Titel-Tag steht der Dateiname ohne
 // Endung als Titel da -- nur Anzeige, r.t bleibt leer (Tags-Dialog, Umbenennen,
 // Auffaelligkeiten sehen weiter den echten Tag). Gedaempft + Tooltip, damit man
 // den Ersatz vom echten Titel unterscheiden kann.
-const fileStem = p => baseName(p).replace(/\.[^./]+$/, "");
 function dropTitleFallbackHtml(r) {
   return `<span class="titlefallback" title="${esc(t("drop.title_from_filename"))}">${esc(fileStem(r.p))}</span>`;
 }
@@ -9966,6 +10136,10 @@ function render() {
   const groupSpan = 1 + (groupMode === "dup" ? 1 : 0) + state.colOrder.filter(k => !hid(k) && CELL_RENDERERS[k]).length
     + 1 + (state.layout === "dj" ? 0 : 1);
   syncDupColumn(groupMode === "dup");
+  // Ein Cover je Album (coverSourceRow()) nur, wo nicht gerade Cover
+  // verglichen werden -- Auffaelligkeiten ("Cover weicht ab"/"Cover fehlt",
+  // gleiches Cover bei verschiedenen Alben) und Duplikate zeigen jede Datei.
+  COVER_SHARE = view.id !== "tag_issues" && view.id !== "duplicates";
   let lastGroupKey;   // Sentinel undefined -- erste Zeile bekommt so garantiert einen Header
   tb.innerHTML = slice.map((r,i) => {
     let groupHeader = "";
@@ -11216,7 +11390,7 @@ async function rewriteDrop(r, kbps) {
 function openFixPopup(r, isDrop) {
   const ov = document.getElementById("fixOverlay");
   document.getElementById("fixFile").textContent =
-    (r.a || r.t) ? (r.a + (r.t ? " — " + r.t : "")) : baseName(r.p);
+    displayName(r);
   document.getElementById("fixPath").textContent = r.p;
   document.getElementById("fixFacts").innerHTML = `
     <span>deklariert <b>${r.kb} kbps</b></span>
@@ -11464,7 +11638,7 @@ async function fixFileTagIssues(r, isDrop, codes, skip) {
 function openTagIssuesPopup(r, isDrop) {
   const ov = document.getElementById("tagIssuesOverlay");
   document.getElementById("tagIssuesFile").textContent =
-    (r.a || r.t) ? (r.a + (r.t ? " — " + r.t : "")) : baseName(r.p);
+    displayName(r);
   document.getElementById("tagIssuesPath").textContent = r.p;
   const list = document.getElementById("tagIssuesList");
   const status = document.getElementById("tagIssuesStatus");
@@ -11635,6 +11809,7 @@ async function runConvertBatch(rows, target, isDrop, trashOriginal) {
   const results = {converted: [], skip_upscale: [], skip_already_target: [],
                     error: [], rekordbox_pending: []};
   pre.filter(x => x.decision !== "allow").forEach(x => results[x.decision].push(x.row));
+  const fresh = [];                          // konvertierte Zeilen (neuer Pfad) fuer die Analyse
 
   if (toSend.length) {
     const pt = progressToast(t("convert.progress", {done: 0, total: toSend.length}));
@@ -11663,15 +11838,15 @@ async function runConvertBatch(rows, target, isDrop, trashOriginal) {
             // Original bleibt eine eigenstaendige, weiterhin gueltige
             // Einzelpruefungs-Zeile -- die konvertierte Datei kommt als
             // eigene, zusaetzliche Zeile dazu statt sie zu ersetzen.
-            if (kept) addDropConvertResult(row, item.row);
-            else applyDropConvert(row, item.new_path, item.row);
+            if (kept) fresh.push(addDropConvertResult(row, item.row));
+            else { applyDropConvert(row, item.new_path, item.row); fresh.push(row); }
           } else if (item.row) {
             // Original bleibt unangetastet in DATA stehen -- die
             // konvertierte Datei bekommt eine eigene, neue Zeile
             // (adoptLibraryRows() vergibt dafuer einen frischen Index,
             // gleicher Weg wie nach einem Music.app-Import).
-            if (kept) adoptLibraryRows([item.row]);
-            else applyRowUpdate(row.i, item.row);
+            if (kept) adoptLibraryRows([item.row]).forEach(i => fresh.push(DATA[i]));
+            else { applyRowUpdate(row.i, item.row); fresh.push(DATA[row.i]); }
           }
           results.converted.push({row, newName: baseName(item.new_path), kept});
           if (noteRekordboxQueued(item.rekordbox, true)) results.rekordbox_pending.push(row);
@@ -11693,6 +11868,24 @@ async function runConvertBatch(rows, target, isDrop, trashOriginal) {
   if (isDrop) { renderDrops(); }
   else { state.selected.clear(); updateCards(); render(); }
   openConvertResultOverlay(results);
+  analyseConverted(fresh, isDrop);
+}
+
+// Die konvertierte Datei ist eine neue Datei (neuer Pfad, neu kodierter Ton):
+// BPM/Tonart und Genre/Stimmung/Energie werden fuer sie neu gemessen, was in
+// die Datei kommt, entscheiden wie sonst die bpmkey_*/genremood_*-Einstellungen.
+// Nicht abgewartet (laeuft im Hintergrund, eine Datei nach der anderen) und
+// nacheinander statt parallel -- beide Analysen koennen den Kommentar schreiben,
+// gleiche Regel wie beim Auto-Lauf fuer neue Einzelpruefungen.
+function analyseConverted(rows, isDrop) {
+  const todo = rows.filter(Boolean);
+  const autoBpm = apiMode && BPMKEY_AVAILABLE;
+  const autoGm = apiMode && GENREMOOD_AVAILABLE;
+  if (!todo.length || !(autoBpm || autoGm)) return;
+  (async () => {
+    if (autoBpm) await analyseBpmKey(todo, isDrop, {workers: 1});
+    if (autoGm) await analyseGenreMood(todo, isDrop, {workers: 1, quiet: true});
+  })().catch(() => {});
 }
 
 // Gruppierte Abschlussmeldung -- es gibt sonst nirgends im Projekt eine
@@ -11761,6 +11954,7 @@ function addDropConvertResult(r, freshRow) {
   const fresh = fromServerRow(freshRow, null);
   fresh.nativePath = r.nativePath;
   drops.unshift(fresh);
+  return fresh;
 }
 
 // ── Autovorschläge fuer Tag-Felder (Praefix, aus bereits vorhandenen Werten) ─
@@ -12133,6 +12327,66 @@ function userTagChanges() {
   return {add: UT_DRAFT.filter(x => !before.has(utKey(x))),
           remove: UT_INITIAL.filter(x => !after.has(utKey(x)))};
 }
+// ── Stimmung im Tags-Dialog ──────────────────────────────────────────────
+// Chips der geltenden Stimmungen (moodNames()), × nimmt eine weg, die Auswahl
+// fuegt eine aus dem festen Wortschatz (ALL_MOODS) hinzu. Gespeichert wird in
+// der DB (/api/mood-edit, Tabelle mood_edit), in die Datei nur nach
+// genremood_write_mood. MD_MEASURED = gemessene Liste (null im Mehrfach-Modus):
+// eine Liste gleich der Messung gilt nicht als Bearbeitung. Mehrfachauswahl:
+// Chips = Stimmungen, die ALLE gewaehlten Tracks tragen (wie eigene Tags).
+let MD_DRAFT = [], MD_INITIAL = [], MD_MEASURED = null;
+function setupMoodEditor(moods, initial = moods, measured = null) {
+  MD_DRAFT = moods.slice();
+  MD_INITIAL = initial.slice();
+  MD_MEASURED = measured ? measured.slice() : null;
+  const sel = document.getElementById("tagsMoodAdd");
+  if (!sel.dataset.bound) {
+    sel.dataset.bound = "1";
+    sel.onchange = () => {
+      const key = sel.value;
+      if (key && !MD_DRAFT.includes(key)) MD_DRAFT.push(key);
+      renderMoodChips();
+    };
+  }
+  renderMoodChips();
+}
+function renderMoodChips() {
+  const host = document.getElementById("tagsMoodChips");
+  host.innerHTML = MD_DRAFT.map((m, i) =>
+    `<span class="moodtag mood-${esc(m)}">${esc(t("mood." + m))}<button type="button" data-mddel="${i}"
+       title="${esc(t("tags.mood_remove"))}">×</button></span>`).join("");
+  host.querySelectorAll("[data-mddel]").forEach(b => b.onclick = () => {
+    MD_DRAFT.splice(+b.dataset.mddel, 1);
+    renderMoodChips();
+  });
+  const sel = document.getElementById("tagsMoodAdd");
+  const rest = ALL_MOODS.filter(m => !MD_DRAFT.includes(m))
+    .map(m => [m, t("mood." + m)]).sort((a, b) => cmpText(a[1], b[1]));
+  sel.innerHTML = `<option value="">${esc(t("tags.mood_add"))}</option>` +
+    rest.map(([m, label]) => `<option value="${esc(m)}">${esc(label)}</option>`).join("");
+  sel.value = "";
+  sel.disabled = !rest.length;
+  // "Messung übernehmen": nur im Einzelmodus, wenn der Entwurf von der Messung abweicht.
+  const back = document.getElementById("tagsMoodMeasured");
+  back.hidden = !MD_MEASURED || !utDiffers(MD_DRAFT, MD_MEASURED);
+  back.title = MD_MEASURED ? t("tags.mood_measured_hint", {moods: MD_MEASURED.map(m => t("mood." + m)).join(", ") || t("tags.mood_none")}) : "";
+  back.onclick = () => { MD_DRAFT = MD_MEASURED.slice(); renderMoodChips(); };
+  refreshTagsChanged();
+}
+function moodChangesPending() { return utDiffers(MD_DRAFT, MD_INITIAL); }
+function moodChanges() {
+  return {add: MD_DRAFT.filter(m => !MD_INITIAL.includes(m)),
+          remove: MD_INITIAL.filter(m => !MD_DRAFT.includes(m))};
+}
+async function saveMoodEdit(body) {
+  const res = await fetch("/api/mood-edit", {method: "POST",
+    headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.error || t("error.unknown"));
+  adoptMoodEdits(data.edits);
+  if (data.failed && data.failed.length) note(t("tags.mood_file_failed", {count: data.failed.length}), "soft");
+}
+
 // Eigenen Tag in ALLEN Tracks umbenennen (Bearbeiten-Knopf der Tag-Bubbles).
 // Gibt es den neuen Namen schon, werden beide zusammengefuehrt. Laeuft ueber
 // die Sammel-Form von /api/user-tags (add/remove je Pfad).
@@ -12439,6 +12693,17 @@ function refreshTagsChanged() {
       renderUserTagChips();
     } : null);
   }
+  // Stimmung: Entwurf gegen den Stand beim Oeffnen.
+  const mdSel = document.getElementById("tagsMoodAdd");
+  if (mdSel) {
+    const mdField = mdSel.closest(".setfield");
+    const mdChanged = moodChangesPending();
+    mdField.classList.toggle("chg", mdChanged);
+    setTagsFieldReset(mdField, tagsOriginalLabel([MD_INITIAL.map(m => t("mood." + m)).join(", ")]), mdChanged ? () => {
+      MD_DRAFT = MD_INITIAL.slice();
+      renderMoodChips();
+    } : null);
+  }
   // Cover: Vormerkung (Datei, Zwischenablage, Online, Loeschen).
   const coverPending = !!TAGS_COVER.pending();
   const zone = document.getElementById("tagsCoverZone");
@@ -12494,6 +12759,7 @@ function newTagsEntry(r, isDrop) {
     cover: null,                 // File/Blob | {url} | "delete" | null
     objectUrl: null,             // Vorschau einer Datei-Vormerkung
     utInitial: tags.slice(), utDraft: tags.slice(),
+    mdInitial: moodNames(r), mdDraft: moodNames(r), mdMeasured: measuredMoodNames(r),
     // Kein Kuenstler-Tag in der Datei, das Feld zeigt nur den Albumkuenstler-
     // Ersatz aus probe.py: Speichern schreibt ihn mit (siehe saveTagsEntry()),
     // gilt aber nicht als Aenderung -- blosses Durchblaettern soll nichts vormerken.
@@ -12510,7 +12776,8 @@ function utDiffers(a, b) {
   return a.some(x => !sb.has(utKey(x))) || b.some(x => !sa.has(utKey(x)));
 }
 function tagsEntryChanged(e) {
-  return Object.keys(e.values).length > 0 || !!e.cover || utDiffers(e.utDraft, e.utInitial);
+  return Object.keys(e.values).length > 0 || !!e.cover || utDiffers(e.utDraft, e.utInitial)
+    || utDiffers(e.mdDraft, e.mdInitial);
 }
 // Stand des angezeigten Tracks aus dem Dialog in seinen Eintrag uebernehmen
 // und vormerken (bzw. aus der Vormerkung nehmen, wenn nichts mehr abweicht).
@@ -12524,6 +12791,7 @@ function stashTagsEntry() {
   }
   userTagChanges();              // getippten, noch nicht bestaetigten Tag uebernehmen
   e.utDraft = UT_DRAFT.slice();
+  e.mdDraft = MD_DRAFT.slice();
   if (tagsEntryChanged(e)) TAGS_PENDING.set(e.key, e);
   else { TAGS_PENDING.delete(e.key); releaseTagsEntry(e); }
 }
@@ -12533,7 +12801,7 @@ function tagsPendingTracks() {
   if (!e) return 0;
   let n = 0;
   for (const key of TAGS_PENDING.keys()) if (key !== e.key) n++;
-  if (tagsChangedCount() || e.cover || userTagChangesPending()) n++;
+  if (tagsChangedCount() || e.cover || userTagChangesPending() || moodChangesPending()) n++;
   return n;
 }
 function discardTagsPending() {
@@ -12643,6 +12911,10 @@ async function saveTagsEntry(e) {
   if (utDiffers(e.utDraft, e.utInitial)) {
     await saveUserTags({path: r.p, tags: e.utDraft});
     e.utInitial = e.utDraft.slice();
+  }
+  if (utDiffers(e.mdDraft, e.mdInitial)) {
+    await saveMoodEdit({path: r.p, moods: e.mdDraft});
+    e.mdInitial = e.mdDraft.slice();
   }
 }
 function initTagsChangeTracking() {
@@ -12786,7 +13058,7 @@ function openTagsPopup(r, isDrop) {
     syncTagsTempoBtn();
   };
   renameBtn.onclick = async () => {
-    if (tagsChangedCount() || entry.cover || userTagChangesPending()) {
+    if (tagsChangedCount() || entry.cover || userTagChangesPending() || moodChangesPending()) {
       note(t("tags.rename_save_first"), "soft");
       return;
     }
@@ -12875,6 +13147,7 @@ function openTagsPopup(r, isDrop) {
   // Eigene Tags und Vergleichsstand der Felder zuletzt: beide loesen
   // refreshTagsChanged() aus, das TAGS_ENTRY/TAGS_COVER schon braucht.
   setupUserTagEditor(entry.utDraft, entry.utInitial);
+  setupMoodEditor(entry.mdDraft, entry.mdInitial, entry.mdMeasured);
   setTagsChangeBase(entry.initial);
   applyLock();
   if (entry.blocked === undefined && apiMode && !r.gone) {
@@ -13095,6 +13368,7 @@ function openTagsPopup(r, isDrop) {
       document.getElementById("tagsArtistHint").hidden = !entry.artistFallback;
       showCover();
       setupUserTagEditor(entry.utDraft, entry.utInitial);
+      setupMoodEditor(entry.mdDraft, entry.mdInitial, entry.mdMeasured);
       setTagsChangeBase(entry.initial);
     } else {
       refreshTagsChanged();
@@ -13201,6 +13475,8 @@ function openTagsPopupBulk(rows, isDrop) {
   const common = (USER_TAGS.get(rows[0].p) || []).filter(tag => tagSets.every(set => set.has(utKey(tag))));
   document.getElementById("tagsUserTagInput").placeholder = t("tags.user_tags_bulk_placeholder");
   setupUserTagEditor(common);
+  const moodSets = rows.map(x => new Set(moodNames(x)));
+  setupMoodEditor(moodNames(rows[0]).filter(m => moodSets.every(set => set.has(m))));
   setTagsChangeBase(initial);
 
   const img = document.getElementById("tagsCoverImg");
@@ -13346,7 +13622,9 @@ function openTagsPopupBulk(rows, isDrop) {
     }
     const utChanges = userTagChanges();
     const utChanged = utChanges.add.length || utChanges.remove.length;
-    if (!Object.keys(fields).length && !pendingCover && !utChanged) {
+    const mdChanges = moodChanges();
+    const mdChanged = mdChanges.add.length || mdChanges.remove.length;
+    if (!Object.keys(fields).length && !pendingCover && !utChanged && !mdChanged) {
       status.textContent = t("tags.no_changes"); status.className = "";
       return;
     }
@@ -13364,6 +13642,13 @@ function openTagsPopupBulk(rows, isDrop) {
         await saveUserTags({paths: rows.map(x => x.p), add: utChanges.add, remove: utChanges.remove});
         UT_INITIAL = UT_DRAFT.slice();
       } catch (err) { utError = err.message; }
+    }
+    // Stimmung ebenso in EINEM Aufruf (DB, Datei nur nach genremood_write_mood).
+    if (mdChanged) {
+      try {
+        await saveMoodEdit({paths: rows.map(x => x.p), add: mdChanges.add, remove: mdChanges.remove});
+        MD_INITIAL = MD_DRAFT.slice();
+      } catch (err) { utError = utError || err.message; }
     }
 
     const queue = rows.filter(x => !blockedPaths.has(x.p));
@@ -13461,16 +13746,56 @@ function openTagsPopupBulk(rows, isDrop) {
 }
 
 // ── Cover-Großansicht ─────────────────────────────────────────────────
+// Blaettert wie der Tags-Dialog (Cmd + Pfeil links/rechts; ohne Cmd wechseln die
+// Pfeiltasten global den Track der Warteschlange) durch die
+// Zeilen der aktuellen Tabellensicht, die ein Cover haben -- Reihenfolge = filtered(),
+// einmal beim Oeffnen bestimmt (aendert sich die Tabelle dahinter nicht).
 function openCoverPreview(r) {
-  if (!r.cv) return;
+  if (!r || !r.cv) return;
+  const rows = filtered().filter(x => x.cv && !x.gone);
+  let pos = rows.indexOf(r);
+  if (pos < 0) { rows.unshift(r); pos = 0; }
   const ov = document.getElementById("coverOverlay");
   const img = document.getElementById("coverBig");
-  img.src = `/api/cover?path=${encodeURIComponent(r.p)}&_=${Date.now()}`;
+  const cap = document.getElementById("coverCap");
+  const prevBtn = document.getElementById("coverPrev");
+  const nextBtn = document.getElementById("coverNext");
+  const show = i => {
+    pos = i;
+    const cur = rows[pos];
+    img.src = `/api/cover?path=${encodeURIComponent(cur.p)}&_=${Date.now()}`;
+    cap.textContent = [cur.a, cur.t].filter(Boolean).join(" — ")
+      || cur.p.split("/").pop();
+    prevBtn.disabled = pos <= 0;
+    nextBtn.disabled = pos >= rows.length - 1;
+    document.getElementById("coverPos").textContent = rows.length > 1
+      ? t("tags.position", {pos: (pos + 1).toLocaleString("de-DE"), total: rows.length.toLocaleString("de-DE")}) : "";
+  };
+  document.getElementById("coverNav").hidden = rows.length < 2;
+  prevBtn.onclick = () => { if (pos > 0) show(pos - 1); };
+  nextBtn.onclick = () => { if (pos < rows.length - 1) show(pos + 1); };
+  show(pos);
   ov.style.display = "flex";
   const close = () => { ov.style.display = "none"; document.onkeydown = null; };
   document.getElementById("coverClose").onclick = close;
+  // "Bearbeiten" wechselt vom aktuell gezeigten Cover in den Tags-Dialog
+  // desselben Tracks (gleiche Bedingung wie der Zeilenknopf: Server noetig).
+  const editBtn = document.getElementById("coverEdit");
+  editBtn.hidden = !apiMode;
+  editBtn.onclick = () => {
+    const cur = rows[pos];
+    close();
+    if (cur && !cur.gone) openTagsPopup(cur, false);
+  };
   ov.onclick = e => { if (e.target === ov) close(); };
-  document.onkeydown = e => { if (e.key === "Escape") close(); };
+  document.onkeydown = e => {
+    if (e.key === "Escape") close();
+    else if (e.metaKey && !e.altKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      e.preventDefault();
+      const btn = e.key === "ArrowLeft" ? prevBtn : nextBtn;
+      if (!btn.disabled) btn.click();
+    }
+  };
 }
 
 function exportRows() {
@@ -13863,7 +14188,7 @@ function askRekordboxOverwrite(rows, title) {
     const ov = document.getElementById("rbPushOverlay");
     const list = document.getElementById("rbPushList");
     const differs = r => rbRealDiff(r).length > 0;
-    const label = r => (r.a || r.t) ? `${r.a || ""}${r.a && r.t ? " – " : ""}${r.t || ""}` : baseName(r.p);
+    const label = r => [r.a, titleOrStem(r)].filter(Boolean).join(" – ");
     document.getElementById("rbPushTitle").textContent = title
       || t("rbpush.title", {count: rows.length.toLocaleString("de-DE")});
     list.innerHTML = rows.map((r, i) => `<label>
@@ -13910,7 +14235,7 @@ function askRekordboxQuality(rows, problems) {
     const bulk = rows.length > 1;
     const cutoffText = r => r.co > 0
       ? `${r.co.toFixed(2).replace(".", ",")} kHz` : t("field.cutoff_unknown");
-    const trackLabel = r => (r.a || r.t) ? (r.a + (r.t ? " — " + r.t : "")) : baseName(r.p);
+    const trackLabel = r => displayName(r);
     document.getElementById("confirmTitle").textContent = bulk
       ? t("confirm.rekordbox_quality_title_bulk", {count: problems.length})
       : t("confirm.rekordbox_quality_title_single");
@@ -14212,7 +14537,7 @@ function askTrash(r) {
     const yesBtn = document.getElementById("confirmYes");
     document.getElementById("confirmTitle").textContent = t("confirm.trash_title");
     document.getElementById("confirmFile").textContent =
-      (r.a || r.t) ? (r.a + (r.t ? " — " + r.t : "")) : baseName(r.p);
+      displayName(r);
     document.getElementById("confirmPath").textContent = r.p;
     document.getElementById("confirmFacts").innerHTML = `
       ${statusBadgeHtml(r)}
@@ -16993,6 +17318,9 @@ function readThemeTokens() {
       tempoBg: v("--dj-tempo-bg"), tempoFg: v("--dj-tempo-fg"), ramp: v("--dj-ramp"), anchor: v("--dj-anchor"),
       loop: v("--dj-loop"), loopFaint: v("--dj-loop-faint"), loopLine: v("--dj-loop-line"),
       window: v("--dj-window"), selected: v("--dj-selected"),
+      meterLow: v("--dj-meter-low"), meterOk: v("--dj-meter-ok"), meterHot: v("--dj-meter-hot"),
+      meterOver: v("--dj-meter-over"), meterOff: v("--dj-meter-off"), meterInt: v("--dj-meter-int"),
+      meterLu: v("--dj-meter-lu"), meterLuDim: v("--dj-meter-lu-dim"),
     },
   };
   THEME_REV++;
@@ -17074,7 +17402,7 @@ function disposeWaveEntry(entry) {
   // Ebene aktiv freigeben: ein 800x80-Canvas haelt bei dpr 2 rund 0,5 MB.
   if (entry.layerCanvas) { entry.layerCanvas.width = 0; entry.layerCanvas.height = 0; }
   entry.layerCanvas = null; entry.layerCtx = null; entry.layer = null; entry.ctx = null;
-  entry.peaks = null; entry.waveform = null; entry.cues = null;
+  entry.peaks = null; entry.waveform = null; entry.cues = null; entry.phrases = null;
   entry.fadeFrom = null;
   if (entry.onDispose) entry.onDispose();
 }
@@ -17239,13 +17567,14 @@ function buildWaveLayer(entry, dpr) {
   // Kopieren eingefaerbt werden darf. Die bunten Rekordbox-Stile behalten
   // ihre echten Farben und bekommen stattdessen die Positionslinie.
   let recolorable = false;
+  // Mit Phrasen bleibt unten Platz fuer deren Leiste (drawPhraseStrip(), pro
+  // Bild): Slots des Playlist-Generators und aufgeklappte Zeilen in Bearbeiten.
+  const hh = entry.phrases && entry.phrases.length ? h - PHRASE_STRIP_H - 1 : h;
   if (entry.half) {
     // Halbe Huellkurve. Der Player-Balken bleibt einfarbig; die Slots des
     // Playlist-Generators (entry.colorHalf) bekommen die Farbe nach
-    // waveform_style. Mit Phrasen bleibt unten Platz fuer deren Leiste
-    // (drawPhraseStrip(), pro Bild).
+    // waveform_style.
     if (!(entry.peaks && entry.peaks.length)) return null;
-    const hh = entry.phrases && entry.phrases.length ? h - PHRASE_STRIP_H - 1 : h;
     if (entry.colorHalf && wf) {
       drawHalfColorWave(ctx, w, hh, entry.peaks, wf);
     } else {
@@ -17253,9 +17582,9 @@ function buildWaveLayer(entry, dpr) {
       recolorable = true;
     }
   } else if (wf && entry.peaks && entry.peaks.length) {
-    drawColorWave(ctx, w, h, entry.peaks, wf);
+    drawColorWave(ctx, w, hh, entry.peaks, wf);
   } else if (entry.peaks && entry.peaks.length) {
-    drawPlainWave(ctx, w, h, entry.peaks);
+    drawPlainWave(ctx, w, hh, entry.peaks);
     recolorable = true;
   } else {
     return null;
@@ -17328,7 +17657,8 @@ function paintWaveEntry(entry) {
 
   // Cue-Marker in ihren echten Rekordbox-Farben, ueber der fertig
   // eingefaerbten Wellenform. Gleiche Reihenfolge wie vor dem Umbau.
-  // Phrasen-Leiste (nur wo entry.phrases gesetzt ist, Playlist-Generator):
+  // Phrasen-Leiste (nur wo entry.phrases gesetzt ist: Playlist-Generator und
+  // aufgeklappte Zeilen in Bearbeiten, siehe mountLibraryPlayer()):
   // eigene Farben, deshalb wie die Cues nach dem Einfaerben.
   if (isFinite(d) && d > 0 && entry.phrases && entry.phrases.length) {
     drawPhraseStrip(ctx, w, h, entry.phrases, d);
@@ -17876,6 +18206,18 @@ function mountDropPlayer(root, r) {
   // Rekordbox nachgeschlagen werden.
   if (!r.file) {
     loadWaveColor(entry, r.p);
+    // Phrasenleiste nur in Bearbeiten, nicht im Player (Nutzervorgabe). Nur
+    // TrackTabs eigener Stand (/api/wave-phrases liest, misst nichts nach);
+    // ohne Phrasen bleibt die Wellenform in voller Hoehe.
+    if (state.layout === "edit") {
+      fetch("/api/wave-phrases?path=" + encodeURIComponent(r.p))
+        .then(res => res.ok ? res.json() : null)
+        .then(data => {
+          const phrases = (data && data.phrases) || [];
+          if (phrases.length) setWaveData(entry, {phrases});
+        })
+        .catch(() => {});
+    }
     rekordboxExtrasFor(r.p)
       .then(extras => {
         if (extras && extras.available) {
@@ -18460,7 +18802,7 @@ function mountLibraryPlayer(root, r) {
   // Ausgangszustand (frac 0, volle Dauer aus der DB-Zeile).
   const entry = registerWaveEntry({
     root: root, canvas: canvas, r: r, btn: btn, timeEl: time,
-    peaks: null, cues: null, waveform: null,
+    peaks: null, cues: null, waveform: null, phrases: null,
     sync() {
       const cur = isCurrent();
       this.currentTime = cur ? queueAudio.currentTime : 0;
@@ -18492,6 +18834,18 @@ function mountLibraryPlayer(root, r) {
   // nie vor, r.file bleibt hier defensiv wie bei mountDropPlayer beruecksichtigt).
   if (!r.file) {
     loadWaveColor(entry, r.p);
+    // Phrasenleiste nur in Bearbeiten, nicht im Player (Nutzervorgabe). Nur
+    // TrackTabs eigener Stand (/api/wave-phrases liest, misst nichts nach);
+    // ohne Phrasen bleibt die Wellenform in voller Hoehe.
+    if (state.layout === "edit") {
+      fetch("/api/wave-phrases?path=" + encodeURIComponent(r.p))
+        .then(res => res.ok ? res.json() : null)
+        .then(data => {
+          const phrases = (data && data.phrases) || [];
+          if (phrases.length) setWaveData(entry, {phrases});
+        })
+        .catch(() => {});
+    }
     rekordboxExtrasFor(r.p)
       .then(extras => {
         if (extras && extras.available) {
@@ -18652,10 +19006,13 @@ function renderPlayerBar() {
   syncPbarWave(r);
   const cover = document.getElementById("pbarCover");
   const coverEmpty = document.getElementById("pbarCoverEmpty");
-  const showCover = r && apiMode && !r.gone && r.cv;
+  const coverSrc = r && apiMode && !r.gone && r.cv ? coverThumbUrl(coverSourceRow(r).p, COVER_THUMB_SMALL) : "";
+  // Gescheitert (404, siehe Fehler-Listener bei den App-Symbolen): leerer
+  // Platzhalter -- dieselbe src erneut zu setzen loest kein neues error aus.
+  const showCover = !!coverSrc && !COVER_FAILED.has(coverSrc);
   cover.style.display = showCover ? "" : "none";
   coverEmpty.style.display = showCover ? "none" : "";
-  if (showCover) cover.src = coverUrl(r.p);
+  if (showCover && cover.getAttribute("src") !== coverSrc) cover.src = coverSrc;
   // #pbarTitle bewusst OHNE data-i18n im HTML (nur der literale deutsche
   // Platzhaltertext als Vor-JS-Fallback) -- applyStaticI18n() ueberschreibt
   // jedes data-i18n-Element blind mit dessen statischer Uebersetzung, auch
@@ -18871,7 +19228,8 @@ function queueRowHTML(r) {
   // Parameter ausgeblendet, damit dieselbe Funktion fuer laufende Zeile UND
   // Historie unveraendert weiterlaeuft.
   return `<span class="queueitem-grip">${ICONS.gripVertical}</span>${(apiMode && !r.gone && r.cv)
-      ? `<img class="queueitem-cover" src="${coverUrl(r.p)}" alt="">`
+      ? coverThumbHtml(coverThumbUrl(coverSourceRow(r).p, COVER_THUMB_SMALL), "queueitem-cover",
+          {style: coverPlaceholderCss(r)})
       : `<div class="queueitem-cover"></div>`}
     <div class="queueitem-meta">
       <div class="queueitem-title">${esc(r.t || baseName(r.p))}</div>
@@ -20308,7 +20666,7 @@ function statsCompleteTracksGrid(tracks) {
       <div class="stats-trackcard">
         <div class="stats-trackrank">${i + 1}</div>
         ${tr.has_cover
-          ? `<img class="stats-trackcover" loading="lazy" src="${coverUrl(tr.path)}" alt="">`
+          ? coverThumbHtml(coverThumbUrl(tr.path), "stats-trackcover", {lazy: true})
           : `<div class="stats-trackcover stats-trackcover-empty">${ICONS.player}</div>`}
         <div class="stats-trackmeta">
           <div class="stats-tracktitle" title="${esc(tr.title)}">${esc(tr.title)}</div>
@@ -20325,7 +20683,7 @@ function statsTopTracksGrid(tracks) {
       <div class="stats-trackcard">
         <div class="stats-trackrank">${i + 1}</div>
         ${tr.has_cover
-          ? `<img class="stats-trackcover" loading="lazy" src="${coverUrl(tr.path)}" alt="">`
+          ? coverThumbHtml(coverThumbUrl(tr.path), "stats-trackcover", {lazy: true})
           : `<div class="stats-trackcover stats-trackcover-empty">${ICONS.player}</div>`}
         <div class="stats-trackmeta">
           <div class="stats-tracktitle" title="${esc(tr.title)}">${esc(tr.title)}</div>
@@ -21514,6 +21872,43 @@ function renderMergeSuggestions(field, host, tab) {
   });
 }
 
+// Zaehler hinter den Scan-Schaltern (server._get_scan_counts()): wie viele Tracks
+// der Messung noch fehlen -- bei "Vollstaendig" alle bekannten, weil der Scan dann
+// jede Datei neu misst. Genre & Co. zaehlt dann genremood_all (alle Tracks bis zum
+// Laengenlimit, jobs._analyse_genremood() mit force). Ohne Server oder bei einem
+// Fehler: keine Zaehler.
+let SCAN_COUNTS = null, SCAN_COUNT_SEQ = 0;
+function renderScanCounts(full) {
+  const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  const ids = ["scanModeFullCount", "scanOptCutoffCount", "scanOptLoudnessCount", "scanOptGenreMoodCount"];
+  if (SCAN_COUNTS === "loading") { ids.forEach(id => set(id, t("rbsync.count_loading"))); return; }
+  const c = SCAN_COUNTS;
+  if (!c) { ids.forEach(id => set(id, "")); return; }
+  const num = n => n.toLocaleString("de-DE");
+  const missing = n => typeof n === "number" ? t("scanopts.count_missing", {count: num(n)}) : "";
+  const all = t("scanopts.count_all", {count: num(c.total)});
+  set("scanModeFullCount", t("rbsync.count", {count: num(c.total)}));
+  set("scanOptCutoffCount", full ? all : missing(c.cutoff));
+  set("scanOptLoudnessCount", full ? all : missing(c.loudness));
+  set("scanOptGenreMoodCount", full
+    ? (typeof c.genremood_all === "number" ? t("scanopts.count_all", {count: num(c.genremood_all)}) : "")
+    : missing(c.genremood));
+}
+async function loadScanCounts(isFull) {
+  const seq = ++SCAN_COUNT_SEQ;
+  SCAN_COUNTS = "loading";
+  renderScanCounts(isFull());
+  let d = null;
+  if (apiMode) {
+    try {
+      d = await fetch("/api/scan-counts", {cache: "no-store"}).then(r => r.json());
+    } catch { /* ohne Zaehler weiter */ }
+  }
+  if (seq !== SCAN_COUNT_SEQ) return;
+  SCAN_COUNTS = d && d.ok && typeof d.total === "number" ? d : null;
+  renderScanCounts(isFull());
+}
+
 function askScanOptions() {
   return new Promise(resolve => {
     const ov = document.getElementById("scanOptionsOverlay");
@@ -21536,9 +21931,10 @@ function askScanOptions() {
       [cutoffEl, loudnessEl, tagIssuesEl, genreMoodEl].forEach(el => { el.disabled = !active; });
       startBtn.disabled = !active;
     };
-    dbEl.onchange = () => { if (dbEl.checked) fullEl.checked = false; syncState(); };
-    fullEl.onchange = () => { if (fullEl.checked) dbEl.checked = false; syncState(); };
+    dbEl.onchange = () => { if (dbEl.checked) fullEl.checked = false; syncState(); renderScanCounts(fullEl.checked); };
+    fullEl.onchange = () => { if (fullEl.checked) dbEl.checked = false; syncState(); renderScanCounts(fullEl.checked); };
     syncState();
+    loadScanCounts(() => fullEl.checked);
 
     ov.style.display = "flex";
     const done = answer => { ov.style.display = "none"; resolve(answer); };

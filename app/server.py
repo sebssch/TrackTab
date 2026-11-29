@@ -62,6 +62,7 @@ from . import config as cfgmod
 from . import classify as classify_mod
 from . import convert as convert_mod
 from . import coverfill
+from . import coverthumb
 from . import db as db_mod
 from . import errlog
 from . import jobs
@@ -2137,6 +2138,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._get_ignored()
         elif route == "/api/user-tags":
             self._get_user_tags()
+        elif route == "/api/mood-edit":
+            self._get_mood_edits()
         elif route == "/api/corrected":
             self._get_corrected()
         elif route == "/api/dup-dismissed":
@@ -2151,6 +2154,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._get_rekordbox_pending()
         elif route == "/api/rekordbox-sync-counts":
             self._get_rekordbox_sync_counts()
+        elif route == "/api/scan-counts":
+            self._get_scan_counts()
         elif route == "/api/rekordbox-extras":
             self._get_rekordbox_extras()
         elif route == "/api/dj-track":
@@ -2339,6 +2344,104 @@ class _Handler(BaseHTTPRequestHandler):
             # stuende nach einem Neuladen der alte Stand da.
             self._rebuild(cfgmod.load())
         self._json({"ok": True, "tags": all_tags})
+
+    def _get_mood_edits(self) -> None:
+        conn = db_mod.connect(cfgmod.load())
+        try:
+            edits = db_mod.mood_edits_map(conn)
+        finally:
+            conn.close()
+        self._json({"ok": True, "edits": edits})
+
+    def _post_mood_edit(self) -> None:
+        """Stimmungen von Hand setzen (Tags-Dialog). {path, moods}: ersetzt die
+        Liste eines Tracks, moods = null nimmt die Bearbeitung zurueck (es gilt
+        wieder die Messung). {paths, add, remove}: Sammelaktion auf die jeweils
+        geltende Liste. Eine Liste, die genau der Messung entspricht, wird nicht
+        als Bearbeitung gespeichert. Steht genremood_write_mood auf "tag",
+        landet die geltende Liste auch im Mood-Feld der Datei (ausserhalb von
+        self.lock). Antwort: alle Bearbeitungen (wie GET), der Client
+        uebernimmt sie komplett."""
+        try:
+            payload = json.loads(self._body(1_000_000).decode("utf-8"))
+            single = "path" in payload
+            paths = [str(payload["path"])] if single else [str(p) for p in payload["paths"]]
+            moods = payload.get("moods") if single else None
+            moods = None if moods is None else genremood_mod.clean_mood_keys(moods)
+            add = [] if single else genremood_mod.clean_mood_keys(payload.get("add"))
+            remove = [] if single else genremood_mod.clean_mood_keys(payload.get("remove"))
+        except (ValueError, KeyError, TypeError) as exc:
+            self._fail(f"Ungültige Anfrage: {exc}")
+            return
+        rows: dict = {}
+        for p in paths:
+            row, ok = self._authorize_path(p)
+            if not ok:
+                self._fail("Unbekannter Pfad")
+                return
+            rows[p] = row
+        cfg = cfgmod.load()
+        effective: dict[str, list[str]] = {}
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                for p in paths:
+                    measured = genremood_mod.mood_keys(db_mod.genremood_moods(conn, p))
+                    if single:
+                        new = moods
+                    else:
+                        cur = db_mod.mood_edit(conn, p)
+                        base = genremood_mod.clean_mood_keys(cur) if cur is not None else measured
+                        new = [m for m in base if m not in remove] + [m for m in add if m not in base]
+                    if new is not None and set(new) == set(measured):
+                        new = None
+                    db_mod.set_mood_edit(conn, p, new)
+                    effective[p] = new if new is not None else measured
+                conn.commit()
+            finally:
+                conn.close()
+        written, failed = self._write_mood_tags(cfg, effective, rows)
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                edits = db_mod.mood_edits_map(conn)
+            finally:
+                conn.close()
+            # Die Bearbeitungen stecken gebacken in META.moodEdits.
+            self._rebuild(cfg)
+        self._json({"ok": True, "edits": edits, "written": written, "failed": failed})
+
+    def _write_mood_tags(self, cfg: dict, effective: dict, rows: dict):
+        """Geltende Stimmungen ins Mood-Feld der Dateien, wenn
+        genremood_write_mood es vorsieht. Schreiben ausserhalb von self.lock, nur
+        das DB-Update darin. Gibt (geschrieben, [Pfade mit Fehler]) zurueck."""
+        if cfg.get("genremood_write_mood", "no") != "tag":
+            return 0, []
+        written, failed = 0, []
+        for path, keys in effective.items():
+            text = ", ".join(k.capitalize() for k in keys)
+            try:
+                if text == tags_mod.read_mood(path).strip():
+                    continue
+                tags_mod.write_tags(path, {"mood": text})
+            except Exception:                              # noqa: BLE001
+                failed.append(path)
+                continue
+            audit_log.log("mood-edit", path, "mood")
+            written += 1
+            row = rows.get(path)
+            if row is None:
+                continue
+            issues = taganomaly_mod.detect(path, row["codec_family"] or "")
+            with self.lock:
+                conn = db_mod.connect(cfg)
+                try:
+                    db_mod.update_tag_issues(conn, path, issues)
+                    db_mod.refresh_stat(conn, path)
+                finally:
+                    conn.close()
+            self._queue_music_tags(cfg, path, row, {"mood": text})
+        return written, failed
 
     def _get_playlists(self) -> None:
         """Baum-Definitionen und Zuordnungen in einem Zug.
@@ -2562,6 +2665,18 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         self._json({"count": count})
+
+    def _get_scan_counts(self) -> None:
+        """Zaehler im Scan-Dialog (jobs.scan_counts()): wie viele Tracks noch keine
+        Cutoff-/Lautheits-/Genre-Daten haben, dazu die Gesamtzahl fuer "Vollstaendig".
+        Reiner Lesezugriff (WAL), ohne self.lock."""
+        cfg = cfgmod.load()
+        conn = db_mod.connect(cfg)
+        try:
+            counts = jobs.scan_counts(conn, cfg)
+        finally:
+            conn.close()
+        self._json({"ok": True, **counts})
 
     def _get_rekordbox_sync_counts(self) -> None:
         """Zaehler im Dialog "Rekordbox abgleichen": tags = Tracks, deren Metadaten von
@@ -3051,17 +3166,28 @@ class _Handler(BaseHTTPRequestHandler):
         holte damit jedes Bild erneut, und serverseitig hiess das jedes Mal
         die komplette Datei durch mutagen parsen.
         """
-        path = self._query().get("path", "")
+        q = self._query()
+        path = q.get("path", "")
         if not path or not self._authorize_fast(path):
             self._reject_missing(path)
             return
+        # size=N: verkleinerte Fassung fuer Tabelle/Statistik/Warteschlange
+        # (coverthumb.py), ohne size das Original (Grossansicht, Tags-Dialog).
+        size = coverthumb.snap_size(q.get("size"))
         try:
             st = os.stat(path)
         except OSError:
             self._fail("Datei existiert nicht mehr", 410)
             return
-        etag = '"cov-%s"' % hashlib.blake2b(
-            f"{st.st_size}:{st.st_mtime_ns}".encode("utf-8"), digest_size=12).hexdigest()
+        etag = '"cov-%s%s"' % (hashlib.blake2b(
+            f"{st.st_size}:{st.st_mtime_ns}".encode("utf-8"), digest_size=12).hexdigest(),
+            f"-{size}" if size else "")
+        headers = {"ETag": etag, "Cache-Control": "private, max-age=604800"}
+        if size:
+            cached = coverthumb.CACHE.get((etag, size))
+            if cached is not None and self.headers.get("If-None-Match") != etag:
+                self._send(200, cached, "image/jpeg", headers)
+                return
         if self.headers.get("If-None-Match") == etag:
             self.send_response(304)
             self.send_header("ETag", etag)
@@ -3083,13 +3209,18 @@ class _Handler(BaseHTTPRequestHandler):
             self._fail("Kein eingebettetes Cover", 404)
             return
         data, mime = result
+        if size:
+            # Verkleinern kostet Pillow-Arbeit (~5-20 ms), aber keinen DB-Zugriff
+            # -- laeuft ohne self.lock wie das Lesen der Datei davor.
+            thumb = coverthumb.make(data, size)
+            if thumb is not None:
+                coverthumb.CACHE.put((etag, size), thumb)
+                self._send(200, thumb, "image/jpeg", headers)
+                return
         mime = (mime or "").split(";")[0].strip().lower()
         if mime not in _COVER_MIMES:
             mime = "image/jpeg"          # siehe _COVER_MIMES
-        self._send(200, data, mime, {
-            "ETag": etag,
-            "Cache-Control": "private, max-age=604800",
-        })
+        self._send(200, data, mime, headers)
 
     # ── POST ──────────────────────────────────────────────────────────────
     def _dispatch_post(self) -> None:
@@ -3180,6 +3311,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._post_dj_rekordbox()
         elif route == "/api/user-tags":
             self._post_user_tags()
+        elif route == "/api/mood-edit":
+            self._post_mood_edit()
         elif route == "/api/rename":
             self._post_rename()
         elif route == "/api/rename-library":
@@ -4350,9 +4483,11 @@ class _Handler(BaseHTTPRequestHandler):
                 try:
                     moods = db_mod.genremood_map(conn)
                     user_tags = db_mod.user_tags_map(conn)
+                    mood_edits = db_mod.mood_edits_map(conn)
                 finally:
                     conn.close()
-            mytags = {p: genremood_mod.mood_names((moods.get(p) or {}).get("m") or {})
+            mytags = {p: genremood_mod.mood_names((moods.get(p) or {}).get("m") or {},
+                                                  mood_edits.get(p))
                          + user_tags.get(p, []) for p in paths}
         # Tracks, die Rekordbox noch nicht kennt, kommen wie ueber den DJ-Knopf
         # "Zu Rekordbox hinzufuegen" mit TrackTabs Beatgrid, Phrasen und Cues an
@@ -6350,7 +6485,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _get_wave_phrases(self) -> None:
         """Phrasen fuer die Phrasen-Leiste der kleinen Wellenformen (Playlist-
-        Generator): nur TrackTabs eigener Stand -- Bearbeitung vor eigener Messung
+        Generator, aufgeklappte Zeilen in Bearbeiten -- nicht im Player): nur TrackTabs eigener Stand -- Bearbeitung vor eigener Messung
         bzw. Uebernahme (gridstore.own_inputs(), dieselbe Quelle wie Auto Cue).
         Liest nur, uebernimmt nichts aus Rekordbox und misst nichts nach, darf
         also fuer viele Tracks hintereinander laufen. Zeiten in Sekunden auf der
@@ -7196,8 +7331,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._fail(f"Analyse fehlgeschlagen: {exc}", 500)
             return
 
+        conn = db_mod.connect(cfg)
+        try:
+            edited = db_mod.mood_edit(conn, path)
+        finally:
+            conn.close()
         fields = genremood_mod.plan_fields(cfg, result, tags_mod.read_extra(path),
-                                           tags_mod.read_mood(path))
+                                           tags_mod.read_mood(path), edited)
         new_issues = None
         if fields:
             try:

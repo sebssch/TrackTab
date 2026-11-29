@@ -8,10 +8,9 @@ ueber die Drittanbieter-Bibliothek pyrekordbox. Zwei Richtungen:
 
 Rekordbox selbst hat kein CLI/AppleScript-Dictionary -- pyrekordbox liest/
 schreibt master.db direkt ueber SQLAlchemy. Bei JEDEM Oeffnen (lesend wie
-schreibend) wird zuerst ein rohes Backup von master.db angelegt (die
-juengsten 10 bleiben erhalten) -- anders als bei quality.db (backup.py)
-geht kein 'VACUUM INTO', weil SQLCipher-Dateien sich nicht mit dem
-Standard-sqlite3-Modul oeffnen lassen. Schreiben bei laufendem Rekordbox
+schreibend) wird zuerst ein Backup von master.db angelegt (VACUUM INTO
+ueber die offene pyrekordbox-Verbindung, siehe _backup_master_db(); es
+bleiben die juengsten 3 und je das letzte der juengsten 5 Tage). Schreiben bei laufendem Rekordbox
 riskiert zusaetzlich eine beschaedigte Datenbank, deshalb wird davor
 geprueft, dass der Prozess nicht laeuft.
 """
@@ -29,7 +28,16 @@ from . import media
 from . import tags as tags_mod
 
 _BACKUP_PREFIX = "rekordbox-master-"
-_BACKUP_KEEP = 10
+# Je Sicherung ~110 MB, verschluesselt (packen bringt nichts). Frueher starr die
+# juengsten 10 -- an einem regen Tag lagen die alle innerhalb von 1,5 h, aeltere
+# Staende waren weg. Jetzt dieselbe Regel wie quality.db (backup._to_keep()):
+# die juengsten 3 plus je die letzte der juengsten 5 Tage mit Sicherung, also
+# hoechstens 7 statt 10 Dateien, und trotzdem ein Stand von vor ein paar Tagen.
+_BACKUP_KEEP = 3
+_BACKUP_KEEP_DAYS = 5
+# ANLZ-Kopien (vor dem Ueberschreiben bzw. aus "Von der Sammlung entfernen")
+# bleiben so viele Tage liegen; Ordnername = Zeitstempel JJJJMMTT-HHMMSS.
+_ANLZ_BACKUP_DAYS = 30
 # Sicherungen beim Neuoeffnen der Lese-Verbindung: eigener Praefix (sonst
 # verdraengen sie die vor einem Schreibzugriff), seltener, weniger behalten.
 _READ_BACKUP_PREFIX = "rekordbox-read-"
@@ -214,15 +222,35 @@ def _db_stamp(db_path: Path | None = None) -> tuple:
     return tuple(out)
 
 
-def _prune_backups(dest_dir: Path, prefix: str, keep: int) -> None:
+def _prune_backups(dest_dir: Path, prefix: str, keep: int,
+                   keep_days: int = 0) -> None:
+    from .backup import _to_keep
     backups = sorted(dest_dir.glob(f"{prefix}*.db"))
-    for p in backups[:-keep] if keep else backups:
-        p.unlink(missing_ok=True)
-        Path(f"{p}-wal").unlink(missing_ok=True)
+    kept = _to_keep(backups, keep, keep_days, prefix)
+    for p in backups:
+        if p not in kept:
+            p.unlink(missing_ok=True)
+            Path(f"{p}-wal").unlink(missing_ok=True)
+
+
+def _prune_anlz_backups(anlz_dir: Path, days: int = _ANLZ_BACKUP_DAYS) -> None:
+    """Loescht ANLZ-Sicherungsordner, die aelter als 'days' Tage sind (nach dem
+    Zeitstempel im Namen, nicht nach mtime). Unbekannte Namen bleiben."""
+    if not anlz_dir.is_dir():
+        return
+    limit = time.time() - days * 86400
+    for d in anlz_dir.iterdir():
+        try:
+            ts = time.mktime(time.strptime(d.name[:15], "%Y%m%d-%H%M%S"))
+        except ValueError:
+            continue
+        if ts < limit and d.is_dir():
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def _backup_master_db(src: Path, db=None, prefix: str = _BACKUP_PREFIX,
-                      keep: int = _BACKUP_KEEP) -> Path:
+                      keep: int = _BACKUP_KEEP,
+                      keep_days: int = _BACKUP_KEEP_DAYS) -> Path:
     """
     Vollstaendige Sicherung der master.db samt dem, was nur im WAL steht. Mit
     offener Verbindung 'db' ueber VACUUM INTO (wie rbxport: eine eigenstaendige,
@@ -231,7 +259,8 @@ def _backup_master_db(src: Path, db=None, prefix: str = _BACKUP_PREFIX,
     Verbindung oder wenn VACUUM scheitert: master.db UND master.db-wal roh kopiert
     (zusammen wieder lesbar; konsistent nur, solange niemand schreibt). Frueher
     wurde nur master.db kopiert -- der Sicherung fehlte dadurch alles seit dem
-    letzten Checkpoint. Behaelt die juengsten 'keep' Stueck je Praefix.
+    letzten Checkpoint. Behaelt je Praefix die juengsten 'keep' Stueck und je
+    die letzte der juengsten 'keep_days' Tage (backup._to_keep()).
     """
     dest_dir = cfgmod.resolve("backup") / "rekordbox"
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -262,7 +291,8 @@ def _backup_master_db(src: Path, db=None, prefix: str = _BACKUP_PREFIX,
         wal = Path(f"{src}-wal")
         if wal.is_file() and wal.stat().st_size:
             shutil.copyfile(wal, Path(f"{dest}-wal"))
-    _prune_backups(dest_dir, prefix, keep)
+    _prune_backups(dest_dir, prefix, keep, keep_days)
+    _prune_anlz_backups(dest_dir / "anlz")
     return dest
 
 
@@ -497,7 +527,8 @@ def _open_cached(pyrekordbox_mod):
         # Schreibzugriff (die sonst von Lese-Sicherungen verdraengt wuerden).
         if time.time() - _last_read_backup > _READ_BACKUP_EVERY:
             try:
-                _backup_master_db(db_path, db, _READ_BACKUP_PREFIX, _READ_BACKUP_KEEP)
+                _backup_master_db(db_path, db, _READ_BACKUP_PREFIX,
+                                  _READ_BACKUP_KEEP, keep_days=0)
                 _last_read_backup = time.time()
             except Exception:                          # noqa: BLE001
                 pass

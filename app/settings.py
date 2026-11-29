@@ -754,7 +754,8 @@ GROUPS = [
             {"key": "rekordbox_backup_folder", "type": "button", "danger": False,
              "icon": "folder", "label": "Rekordbox-Backup-Ordner öffnen",
              "help": "Bevor TrackTab die Rekordbox-Datenbank öffnet, legt es dort "
-                     "eine Kopie der master.db ab (die letzten 10 bleiben). Bei "
+                     "eine Kopie der master.db ab (es bleiben die letzten 3 und je "
+                     "eine der letzten 5 Tage). Bei "
                      "Problemen mit Rekordbox lässt sich daraus der vorige Stand "
                      "zurückholen."},
         ],
@@ -1412,7 +1413,7 @@ def validate_column_views(items: list) -> list[dict]:
 # massgeblich) -- nur zum Anlegen der festen Ansichten hier dupliziert, damit
 # 'hidden' = alle minus sichtbare gebildet werden kann. Fehlt hier ein Key,
 # haengt ihn normalizeColumnStore() im Client sichtbar hinten an.
-_ALL_COLUMNS = ["v", "po", "co", "kb", "mk", "cf", "st", "lu", "tp", "du", "rb", "im",
+_ALL_COLUMNS = ["v", "po", "co", "kb", "fm", "sr", "mk", "cf", "st", "lu", "tp", "du", "sz", "rb", "im",
                 "da", "mt", "cv", "al", "tn", "aa", "cp", "ge", "yr", "bp", "ky", "eg", "mm",
                 "cm", "ta", "a", "t", "n", "ti"]
 

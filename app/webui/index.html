@@ -543,7 +543,7 @@
       </div>
       <div class="optrow">
         <div class="opttext">
-          <label for="scanModeFull" class="optlabel" data-i18n="scanopts.mode_full">Bibliothek Scan (Vollständig)</label>
+          <label for="scanModeFull" class="optlabel"><span data-i18n="scanopts.mode_full">Bibliothek Scan (Vollständig)</span> <span class="optcount" id="scanModeFullCount"></span></label>
           <div class="opthelp" data-i18n="scanopts.mode_full_help">Ignoriert den Cache und verarbeitet ausnahmslos
             alle bekannten Dateien neu — dauert entsprechend länger.</div>
         </div>
@@ -552,7 +552,7 @@
       </div>
       <div class="optrow">
         <div class="opttext">
-          <label for="scanOptLoudness" class="optlabel" data-i18n="scanopts.loudness">Lautheit Scan</label>
+          <label for="scanOptLoudness" class="optlabel"><span data-i18n="scanopts.loudness">Lautheit Scan</span> <span class="optcount" id="scanOptLoudnessCount"></span></label>
           <div class="opthelp" data-i18n="scanopts.loudness_help">Misst zusätzlich Lautheit, Spitzenpegel und
             Dynamikumfang (LUFS/dBTP/LRA) — rein informativ, ohne Einfluss auf das Verdikt.</div>
         </div>
@@ -561,7 +561,7 @@
       </div>
       <div class="optrow">
         <div class="opttext">
-          <label for="scanOptCutoff" class="optlabel" data-i18n="scanopts.cutoff">Cutoff Scan</label>
+          <label for="scanOptCutoff" class="optlabel"><span data-i18n="scanopts.cutoff">Cutoff Scan</span> <span class="optcount" id="scanOptCutoffCount"></span></label>
           <div class="opthelp" data-i18n="scanopts.cutoff_help">Ermittelt die Tiefpasskante und damit das
             Qualitäts-Verdikt. Aus → die Datei bekommt nur Metadaten, das Verdikt bleibt "unbekannt".</div>
         </div>
@@ -570,7 +570,7 @@
       </div>
       <div class="optrow" id="scanOptGenreMoodRow">
         <div class="opttext">
-          <label for="scanOptGenreMood" class="optlabel" data-i18n="scanopts.genremood">Genre, Stimmung &amp; Energie</label>
+          <label for="scanOptGenreMood" class="optlabel"><span data-i18n="scanopts.genremood">Genre, Stimmung &amp; Energie</span> <span class="optcount" id="scanOptGenreMoodCount"></span></label>
           <div class="opthelp" data-i18n="scanopts.genremood_help">Analysiert danach alle Tracks, die noch kein Ergebnis haben.</div>
         </div>
         <label class="toggle"><input id="scanOptGenreMood" type="checkbox">
@@ -931,6 +931,10 @@
         <div class="setfield full"><label for="tagsComment" data-i18n="tags.comment_label">Kommentare</label>
           <textarea id="tagsComment" rows="2"></textarea>
           <button type="button" class="tagsuggest" id="tagsSuggestComment" data-field="comment" hidden></button></div>
+        <div class="setfield full"><label for="tagsMoodAdd" data-i18n="tags.moods">Stimmung</label>
+          <div class="utagbox moodbox"><span id="tagsMoodChips"></span>
+            <select id="tagsMoodAdd"></select>
+            <button type="button" class="linkbtn" id="tagsMoodMeasured" hidden data-i18n="tags.mood_measured">Messung übernehmen</button></div></div>
         <div class="setfield full"><label for="tagsUserTagInput" data-i18n="tags.user_tags">Eigene Tags</label>
           <div class="utagbox"><span id="tagsUserTagChips"></span>
             <input type="text" id="tagsUserTagInput" autocomplete="off"></div></div>
@@ -960,7 +964,16 @@
 <div id="coverOverlay" class="overlay">
   <div class="coverbox">
     <img id="coverBig" alt="Cover">
-    <button class="act" id="coverClose" data-i18n="action.close">Schließen</button>
+    <div class="covercap" id="coverCap"></div>
+    <div class="coverfoot">
+      <div class="tagsnav" id="coverNav">
+        <button class="act iconbtn" id="coverPrev" data-i18n-title="tags.prev" title="Vorheriger"><span class="btnicon" id="coverPrevIcon"></span></button>
+        <span id="coverPos" class="tagspos"></span>
+        <button class="act iconbtn" id="coverNext" data-i18n-title="tags.next" title="Nächster"><span class="btnicon" id="coverNextIcon"></span></button>
+      </div>
+      <button class="act" id="coverEdit"><span class="btnicon" id="coverEditIcon"></span> <span data-i18n="action.edit">Bearbeiten</span></button>
+      <button class="act" id="coverClose" data-i18n="action.close">Schließen</button>
+    </div>
   </div>
 </div>
 

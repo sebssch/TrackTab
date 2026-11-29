@@ -366,20 +366,46 @@ def style_name(label: str) -> str:
     return label.split("---")[-1].strip()
 
 
-def mood_names(moods: dict) -> list[str]:
-    """Zutreffende Stimmungen als Namen: erst die Ja/Nein-Stimmungen,
-    staerkste zuerst, dann die DJ-Stimmungen (["Party", "Happy", "Energetic",
-    "Melodic"]) -- dieselbe Regel wie moodNames() in app.js. Englisch wie die
-    Klassennamen der Modelle -- ein Datei-Tag (oder Rekordbox-My-Tag) ist
-    keine Oberflaechen-Beschriftung und soll in jeder Software gleich aussehen."""
+ALL_MOODS = MOODS + THEMES
+
+
+def mood_keys(moods: dict) -> list[str]:
+    """Zutreffende Stimmungen einer Messung als Schluessel: erst die
+    Ja/Nein-Stimmungen, staerkste zuerst, dann die DJ-Stimmungen -- dieselbe
+    Regel wie measuredMoodNames() in app.js."""
     hits = sorted(((p, k) for k, p in moods.items()
                    if k in MOODS and p >= MOOD_THRESHOLD), reverse=True)
-    return [k.capitalize() for k in [k for _, k in hits] + theme_hits(moods)]
+    return [k for _, k in hits] + theme_hits(moods)
 
 
-def mood_text(moods: dict) -> str:
-    """Zutreffende Stimmungen als Tag-Text ("Party, Happy, Energetic")."""
-    return ", ".join(mood_names(moods))
+def clean_mood_keys(raw) -> list[str]:
+    """Von Hand gesetzte Stimmungen: nur bekannte Schluessel, ohne Doppelte,
+    Reihenfolge wie uebergeben."""
+    out: list[str] = []
+    for item in raw or []:
+        key = str(item).strip().lower()
+        if key in ALL_MOODS and key not in out:
+            out.append(key)
+    return out
+
+
+def effective_mood_keys(moods: dict, edited: list[str] | None = None) -> list[str]:
+    """Geltende Stimmungen: die von Hand gesetzten (Tabelle mood_edit), sonst
+    die aus der Messung -- dieselbe Regel wie moodNames() in app.js."""
+    return clean_mood_keys(edited) if edited is not None else mood_keys(moods)
+
+
+def mood_names(moods: dict, edited: list[str] | None = None) -> list[str]:
+    """Geltende Stimmungen als Namen (["Party", "Happy", "Energetic"]).
+    Englisch wie die Klassennamen der Modelle -- ein Datei-Tag (oder
+    Rekordbox-My-Tag) ist keine Oberflaechen-Beschriftung und soll in jeder
+    Software gleich aussehen."""
+    return [k.capitalize() for k in effective_mood_keys(moods, edited)]
+
+
+def mood_text(moods: dict, edited: list[str] | None = None) -> str:
+    """Geltende Stimmungen als Tag-Text ("Party, Happy, Energetic")."""
+    return ", ".join(mood_names(moods, edited))
 
 
 def restrict(result: dict, cfg: dict) -> dict:
@@ -395,11 +421,14 @@ def restrict(result: dict, cfg: dict) -> dict:
     return out
 
 
-def plan_fields(cfg: dict, result: dict, existing: dict, existing_mood: str) -> dict:
+def plan_fields(cfg: dict, result: dict, existing: dict, existing_mood: str,
+                edited: list[str] | None = None) -> dict:
     """Entscheidet, was in die Datei geschrieben wird -- im Format von
     tags.write_tags() (nur geaenderte Felder, leer = nichts zu tun).
 
-    `existing` ist tags.read_extra(path), `existing_mood` tags.read_mood(path).
+    `existing` ist tags.read_extra(path), `existing_mood` tags.read_mood(path),
+    `edited` die von Hand gesetzten Stimmungen (db.mood_edit()) -- die gelten
+    dann statt der Messung, und eine leere Liste leert auch das Mood-Feld.
     Die Energie landet im gemeinsamen Kommentar-Eintrag der Analysen
     (tags.plan_comment(), Einstellung bpmkey_comment_content) -- Tonart und
     BPM dafuer aus der Datei, damit der Eintrag gleich aussieht wie nach der
@@ -414,7 +443,7 @@ def plan_fields(cfg: dict, result: dict, existing: dict, existing_mood: str) -> 
     if comment is not None:
         fields["comment"] = comment
     if cfg.get("genremood_write_mood", "no") == "tag":
-        text = mood_text(result.get("moods") or {})
-        if text and text != (existing_mood or "").strip():
+        text = mood_text(result.get("moods") or {}, edited)
+        if (text or edited is not None) and text != (existing_mood or "").strip():
             fields["mood"] = text
     return fields

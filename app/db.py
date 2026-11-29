@@ -322,6 +322,17 @@ CREATE TABLE IF NOT EXISTS user_tags (
     PRIMARY KEY (path, tag)
 );
 
+-- Von Hand bearbeitete Stimmungen (Tags-Dialog): ersetzen die aus der
+-- Messung (genremood.moods) abgeleitete Liste, bis der Nutzer sie
+-- zuruecksetzt. moods = JSON-Liste der Schluessel aus genremood.MOODS/THEMES
+-- in Anzeige-Reihenfolge. Nutzerdaten wie user_tags: eine Neumessung
+-- (auch der vollstaendige Scan) beruehrt sie nicht.
+CREATE TABLE IF NOT EXISTS mood_edit (
+    path  TEXT PRIMARY KEY,
+    moods TEXT NOT NULL,
+    ts    REAL
+);
+
 -- Rohes Ereignisprotokoll fuer die spaetere Statistik-Ansicht (Issue #15/#16):
 -- aktuell nur qualifizierende Wiedergaben (>= 30s tatsaechliche Hoerzeit) und
 -- Neuzugaenge in die Music-Bibliothek, siehe app.js/server.py. 'kind' ist ein
@@ -932,7 +943,7 @@ def delete_cached_cover(conn: sqlite3.Connection, path: str) -> None:
 # wandert, die zweite Haelfte (playlist_id) bleibt.
 _PATH_TABLES = ("files", "ignored", "corrected", "waveform",
                 "rekordbox", "rekordbox_pending", "rekordbox_stem_pending",
-                "music_added", "cover_cache", "playlist_items", "dup_dismissed", "ignored_issues", "genremood", "user_tags",
+                "music_added", "cover_cache", "playlist_items", "dup_dismissed", "ignored_issues", "genremood", "user_tags", "mood_edit",
                 "phrases", "dj_track", "waveform_color", "grid_tempo", "rb_snapshot", "autocue_log",
                 "playlist_link_items")
 
@@ -1195,12 +1206,21 @@ def genremood_map(conn: sqlite3.Connection) -> dict[str, dict]:
 
 
 def paths_needing_genremood(conn: sqlite3.Connection, max_seconds: float,
-                            version: str) -> list[str]:
+                            version: str, force: bool = False) -> list[str]:
     """Erfolgreich gescannte Dateien ohne Genre-/Stimmungs-Analyse oder mit
     einem aelteren Analysestand (Spalte model != version, z. B. vor einem neu
     hinzugekommenen Modell), nicht laenger als max_seconds -- Kandidaten fuer
     den Scan-Schritt jobs._analyse_genremood(). Zu lange Dateien bleiben schon
-    hier draussen, sonst kaeme jede bei jedem Scan erneut als Kandidat."""
+    hier draussen, sonst kaeme jede bei jedem Scan erneut als Kandidat.
+
+    force=True (vollstaendiger Scan): alle diese Dateien, fehlende zuerst, dann
+    die am laengsten nicht gemessenen -- ein abgebrochener und neu gestarteter
+    Lauf faengt so bei dem an, was der vorige nicht mehr geschafft hat."""
+    if force:
+        return [r["path"] for r in conn.execute(
+            "SELECT f.path FROM files f LEFT JOIN genremood g ON g.path = f.path "
+            "WHERE f.status = 'ok' AND f.duration_s <= ? "
+            "ORDER BY g.ts IS NOT NULL, g.ts, f.path", (max_seconds,))]
     return [r["path"] for r in conn.execute(
         "SELECT path FROM files WHERE status = 'ok' AND duration_s <= ? "
         "AND path NOT IN (SELECT path FROM genremood WHERE model = ?) ORDER BY path",
@@ -1208,10 +1228,14 @@ def paths_needing_genremood(conn: sqlite3.Connection, max_seconds: float,
 
 
 def paths_needing_bpmkey(conn: sqlite3.Connection, max_seconds: float,
-                         need_bpm: bool, need_key: bool) -> list[str]:
+                         need_bpm: bool, need_key: bool,
+                         all_bpm: bool = False, all_key: bool = False) -> list[str]:
     """Erfolgreich gescannte Dateien, denen BPM und/oder Tonart fehlt (nicht
-    laenger als max_seconds) -- Kandidaten fuer jobs._analyse_genremood()."""
+    laenger als max_seconds) -- Kandidaten fuer jobs._analyse_genremood().
+    all_bpm/all_key (vollstaendiger Scan mit "Ueberschreiben"): alle Dateien."""
     cond = []
+    if all_bpm or all_key:
+        cond.append("1 = 1")
     if need_bpm:
         cond.append("bpm IS NULL OR bpm <= 0")
     if need_key:
@@ -1221,6 +1245,59 @@ def paths_needing_bpmkey(conn: sqlite3.Connection, max_seconds: float,
     return [r["path"] for r in conn.execute(
         "SELECT path FROM files WHERE status = 'ok' AND duration_s <= ? AND ("
         + " OR ".join(cond) + ") ORDER BY path", (max_seconds,))]
+
+
+def mood_edits_map(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    """Pfad -> von Hand gesetzte Stimmungen (Schluessel, siehe mood_edit)."""
+    out: dict[str, list[str]] = {}
+    for r in conn.execute("SELECT path, moods FROM mood_edit"):
+        try:
+            moods = json.loads(r["moods"] or "[]")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(moods, list):
+            out[r["path"]] = [str(m) for m in moods]
+    return out
+
+
+def mood_edit(conn: sqlite3.Connection, path: str) -> list[str] | None:
+    """Von Hand gesetzte Stimmungen eines Pfads, None = es gilt die Messung."""
+    row = conn.execute("SELECT moods FROM mood_edit WHERE path = ?", (path,)).fetchone()
+    if not row:
+        return None
+    try:
+        moods = json.loads(row["moods"] or "[]")
+    except (TypeError, ValueError):
+        return None
+    return [str(m) for m in moods] if isinstance(moods, list) else None
+
+
+def set_mood_edit(conn: sqlite3.Connection, path: str, moods: list[str] | None) -> None:
+    """Stimmungen von Hand setzen; None nimmt die Bearbeitung zurueck. Ohne
+    commit (der Aufrufer setzt meist mehrere Pfade)."""
+    if moods is None:
+        conn.execute("DELETE FROM mood_edit WHERE path = ?", (path,))
+    else:
+        conn.execute("INSERT OR REPLACE INTO mood_edit (path, moods, ts) VALUES (?, ?, ?)",
+                     (path, json.dumps(moods), time.time()))
+
+
+def genremood_moods(conn: sqlite3.Connection, path: str) -> dict:
+    """Gemessene Stimmungs-Wahrscheinlichkeiten eines Pfads ({} ohne Analyse)."""
+    row = conn.execute("SELECT moods FROM genremood WHERE path = ?", (path,)).fetchone()
+    if not row:
+        return {}
+    try:
+        moods = json.loads(row["moods"] or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return moods if isinstance(moods, dict) else {}
+
+
+def grid_locked_paths(conn: sqlite3.Connection) -> set[str]:
+    """Pfade mit gesperrtem Beatgrid (dj_track.grid_lock) -- deren BPM fasst
+    keine Analyse an (wie /api/bpmkey)."""
+    return {r["path"] for r in conn.execute("SELECT path FROM dj_track WHERE grid_lock = 1")}
 
 
 def user_tags_map(conn: sqlite3.Connection) -> dict[str, list[str]]:

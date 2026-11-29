@@ -127,6 +127,7 @@ def iter_payload(rows, cfg: dict, ignored: set[str] | None = None,
             "tt": int(r["track_total"] or 0),
             "cv": int(r["has_cover"] or 0),
             "ch": coverhash_mod.canonical(r["cover_hash"]),
+            "cc": coverhash_mod.placeholder(r["cover_hash"]),
             "cl": int(r["compilation"] or 0),
             "v": r["verdict"] or classify_mod.VERDICT_UNKNOWN,
             "fam": r["codec_family"] or "lossy_mp3",
@@ -238,7 +239,8 @@ def build_html(rows, cfg: dict, ignored: set[str] | None = None,
                playlist_items: dict[str, list[str]] | None = None,
                dup_dismissed: set[str] | None = None,
                genremood: dict[str, dict] | None = None,
-               user_tags: dict[str, list[str]] | None = None) -> Path:
+               user_tags: dict[str, list[str]] | None = None,
+               mood_edits: dict[str, list[str]] | None = None) -> Path:
     path = cfgmod.resolve(cfg["report_path"])
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -265,6 +267,9 @@ def build_html(rows, cfg: dict, ignored: set[str] | None = None,
         # Eigene Tags (Pfad -> [Tag]) -- wie playlistItems gebacken, damit die
         # Tag-Liste beim Laden sofort steht; danach live ueber /api/user-tags.
         "userTags": user_tags or {},
+        # Von Hand gesetzte Stimmungen (Pfad -> [Schluessel]), danach live ueber
+        # /api/mood-edit (adoptMoodEdits() in app.js).
+        "moodEdits": mood_edits or {},
         "playlistItems": playlist_items or {},
         # Tonart: Camelot -> [Camelot, Open Key, Notennamen] und
         # Schreibweise -> Camelot (Suche/Eingabe), siehe tags.KEY_TABLE.
@@ -345,6 +350,7 @@ def build_all(conn, cfg: dict, exports: bool = False) -> dict:
     dup_dismissed = db_mod.dup_dismissed_paths(conn)
     genremood = db_mod.genremood_map(conn)
     user_tags = db_mod.user_tags_map(conn)
+    mood_edits = db_mod.mood_edits_map(conn)
     # Ausgeblendete und manuell korrigierte Faelle sind abgehakt und tauchen
     # deshalb in CSV und Playlist nicht mehr auf. Merken (eine als Merkliste
     # markierte Playlist) ist bewusst unabhaengig davon und haelt Tracks
@@ -356,7 +362,7 @@ def build_all(conn, cfg: dict, exports: bool = False) -> dict:
     out = {
         "HTML": build_html(rows, cfg, ignored, corrected, rekordbox,
                            music_added, playlists, playlist_items, dup_dismissed,
-                           genremood, user_tags),
+                           genremood, user_tags, mood_edits),
     }
     if exports:
         out["CSV"] = build_csv(rows, cfg, hidden)

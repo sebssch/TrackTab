@@ -396,6 +396,295 @@ function djCreateDeck(path, duration) {
   return deck;
 }
 
+// ── Lautheits-Meter ─────────────────────────────────────
+// Zwei Anzeigen untereinander, gerechnet aus dem PCM des Decks (deck.buffer) --
+// also vor dem Lautstaerkeregler (deck.gain) und ohne einen Knoten am AudioContext
+// (siehe djCtx(): nichts dauerhaft an einen Kontext binden).
+// Oben Peak-Pegel je Kanal in dBFS (0 = Vollaussteuerung, Lampe = Sample-Peak
+// >= 0 dBFS in den letzten 1,5 s), unten Lautheit nach ITU-R BS.1770 / EBU R128
+// in LUFS (Balken = Momentary 400 ms, Linie = Integrated, Streifen = Club-Bereich
+// loudness_ref_low/high_lufs). Beide Leisten haben denselben Massstab (px je dB),
+// der Abstand zwischen Peak und Lautheit ist dadurch direkt vergleichbar.
+// Je 100-ms-Block werden der mittlere Quadratwert des K-gefilterten Signals und der
+// Sample-Peak je Kanal gemerkt; daraus liest djMeterState() an der Abspielposition.
+const DJ_LOUD_BLOCK = 0.1;               // s je Block
+const DJ_PK_HI = 0, DJ_PK_LO = -36;      // Peak-Skala in dBFS
+const DJ_LU_HI = -3, DJ_LU_LO = -27;     // Lautheits-Skala in LUFS
+const DJ_LOUD_HOLD = 15;                 // Bloecke fuer die Clip-Lampe (1,5 s)
+const DJ_LOUD_CLIP = 0.999;              // Sample-Peak ab dem die Lampe leuchtet
+const DJ_LOUD_HOLD_S = 2;                // s Peak-Hold, danach faellt der Strich
+const DJ_PEAK_FALL = 20;                 // dB/s Ruecklauf der Peak-Balken (wie ein PPM)
+const DJ_LOUD_FALL = 15;                 // LU/s Abfall der Lautheit nach dem Anhalten
+
+function djLoudRef() {
+  const lo = Number(META.loudRefLow), hi = Number(META.loudRefHigh);
+  const ok = isFinite(lo) && isFinite(hi) && hi >= lo;
+  return {lo: ok ? lo : -9, hi: ok ? hi : -6};
+}
+// Farbzone einer Lautheit in LUFS: unter dem Club-Bereich, darin, darueber.
+// Rot bleibt dem Peak (Uebersteuerung) vorbehalten.
+function djLoudZone(lufs) {
+  const {lo, hi} = djLoudRef();
+  return lufs < lo ? "low" : lufs <= hi ? "ok" : "hot";
+}
+// Farbzone eines Peaks in dBFS: ab -6 dB gelb, ab -1 dB rot (klassische Peak-Anzeige).
+function djPeakZone(db) { return db > -1 ? "over" : db > -6 ? "hot" : "ok"; }
+function djDb(x) { return x > 0 ? 20 * Math.log10(x) : -Infinity; }
+// var ohne Startwert: djDetailHTML() kann vor dem Auswerten dieser Datei laufen (TDZ).
+var _djLoudFmt, _djLoudFmtLang;
+function djFmtLu(v) {
+  if (_djLoudFmtLang !== LANG) {
+    _djLoudFmtLang = LANG;
+    _djLoudFmt = new Intl.NumberFormat(LANG, {minimumFractionDigits: 1, maximumFractionDigits: 1});
+  }
+  return _djLoudFmt.format(v).replace("-", "−");
+}
+
+// K-Filter (Hochregal + Hochpass) fuer eine beliebige Abtastrate, Formeln wie
+// libebur128. Je Stufe [b0, b1, b2, a1, a2].
+function djKWeights(fs) {
+  let K = Math.tan(Math.PI * 1681.974450955533 / fs), Q = 0.7071752369554196;
+  const Vh = Math.pow(10, 3.999843853973347 / 20), Vb = Math.pow(Vh, 0.4996667741545416);
+  let a0 = 1 + K / Q + K * K;
+  const shelf = [(Vh + Vb * K / Q + K * K) / a0, 2 * (K * K - Vh) / a0, (Vh - Vb * K / Q + K * K) / a0,
+    2 * (K * K - 1) / a0, (1 - K / Q + K * K) / a0];
+  K = Math.tan(Math.PI * 38.13547087602444 / fs); Q = 0.5003270373238773;
+  a0 = 1 + K / Q + K * K;
+  const hp = [1, -2, 1, 2 * (K * K - 1) / a0, (1 - K / Q + K * K) / a0];
+  return [shelf, hp];
+}
+
+// Rechnet in Abschnitten von 10 s Audio je Aufruf, damit die Oberflaeche nicht
+// haengt (rund 1 ms je Abschnitt). Speicher: vier Float32 je 100 ms.
+function djLoudStart(ed) {
+  const buf = ed.audio.buffer;
+  if (!buf || ed.loud) return;
+  const fs = buf.sampleRate, per = Math.max(1, Math.round(fs * DJ_LOUD_BLOCK));
+  const n = Math.max(1, Math.ceil(buf.length / per));
+  const L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
+  const loud = ed.loud = {n, msL: new Float32Array(n), msR: new Float32Array(n),
+    pkL: new Float32Array(n), pkR: new Float32Array(n), done: 0, integrated: null, peak: null};
+  const [[s0, s1, s2, sa1, sa2], [h0, h1, h2, ha1, ha2]] = djKWeights(fs);
+  // Zustaende (transponierte Direktform II): je Kanal zwei Stufen mit je zwei Werten.
+  let l1 = 0, l2 = 0, l3 = 0, l4 = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, block = 0;
+  const step = () => {
+    if (ed.closed || ed.loud !== loud || ed.audio.buffer !== buf) return;
+    const end = Math.min(n, block + 100);
+    for (; block < end; block++) {
+      const i0 = block * per, i1 = Math.min(buf.length, i0 + per);
+      let sl = 0, sr = 0, pl = 0, pr = 0;
+      for (let i = i0; i < i1; i++) {
+        const xl = L[i], xr = R[i];
+        const al = xl < 0 ? -xl : xl, ar = xr < 0 ? -xr : xr;
+        if (al > pl) pl = al;
+        if (ar > pr) pr = ar;
+        let y = s0 * xl + l1; l1 = s1 * xl - sa1 * y + l2; l2 = s2 * xl - sa2 * y;
+        let z = h0 * y + l3; l3 = h1 * y - ha1 * z + l4; l4 = h2 * y - ha2 * z;
+        sl += z * z;
+        y = s0 * xr + r1; r1 = s1 * xr - sa1 * y + r2; r2 = s2 * xr - sa2 * y;
+        z = h0 * y + r3; r3 = h1 * y - ha1 * z + r4; r4 = h2 * y - ha2 * z;
+        sr += z * z;
+      }
+      const cnt = Math.max(1, i1 - i0);
+      loud.msL[block] = sl / cnt; loud.msR[block] = sr / cnt; loud.pkL[block] = pl; loud.pkR[block] = pr;
+    }
+    loud.done = block;
+    if (block < n) { setTimeout(step, 0); return; }
+    loud.integrated = djLoudIntegrated(loud);
+    let pk = 0;
+    for (let j = 0; j < n; j++) pk = Math.max(pk, loud.pkL[j], loud.pkR[j]);
+    loud.peak = djDb(pk);
+    djMeterLabel(ed);
+    requestWavePaint();
+  };
+  setTimeout(step, 0);
+}
+
+// Mittlerer Quadratwert (Summe beider Kanaele) des 400-ms-Fensters, das mit Block k endet.
+function djLoudWindow(loud, k, ch) {
+  let s = 0;
+  const a = Math.max(0, k - 3);
+  for (let j = a; j <= k; j++) s += ch === "L" ? loud.msL[j] : ch === "R" ? loud.msR[j] : loud.msL[j] + loud.msR[j];
+  return s / (k - a + 1);
+}
+function djLufs(ms) { return ms > 0 ? -0.691 + 10 * Math.log10(ms) : -Infinity; }
+
+// Integrated nach BS.1770: 400-ms-Fenster mit 75 % Ueberlappung, absolutes Gate
+// -70 LUFS, relatives Gate 10 LU unter dem Mittel der absolut gegateten Fenster.
+function djLoudIntegrated(loud) {
+  const z = [];
+  for (let k = 3; k < loud.n; k++) {
+    const ms = djLoudWindow(loud, k);
+    if (djLufs(ms) > -70) z.push(ms);
+  }
+  if (!z.length) return null;
+  const gate = djLufs(z.reduce((a, b) => a + b, 0) / z.length) - 10;
+  let s = 0, c = 0;
+  for (const ms of z) if (djLufs(ms) > gate) { s += ms; c++; }
+  return c ? djLufs(s / c) : null;
+}
+
+function djMeterTitle(r, loud) {
+  const {lo, hi} = djLoudRef();
+  const v = x => x == null || !isFinite(x) ? "–" : djFmtLu(x);
+  return t("dj.meter_title", {
+    peak: v(loud && loud.peak), lufs: v(loud && loud.integrated), low: djFmtLu(lo), high: djFmtLu(hi),
+  });
+}
+function djMeterLabel(ed) {
+  const box = ed.root.querySelector(".dj-meter");
+  if (!box) return;
+  const loud = ed.loud;
+  box.title = djMeterTitle(ed.r, loud);
+  const set = (sel, val, zone) => {
+    const el = box.querySelector(sel);
+    if (!el) return;
+    el.firstElementChild.textContent = val == null || !isFinite(val) ? "–" : djFmtLu(val);
+    if (zone) el.dataset.zone = zone; else delete el.dataset.zone;
+  };
+  const pk = loud && loud.peak, int = loud && loud.integrated;
+  // Peak-Zahl nur einfaerben, wenn es knapp wird; rot heisst hier wirklich 0 dBFS.
+  set(".dj-meterpk", pk, pk == null || !isFinite(pk) ? null
+    : pk >= djDb(DJ_LOUD_CLIP) ? "over" : pk > -1 ? "hot" : null);
+  set(".dj-meterlu", int, int == null ? null : djLoudZone(int));
+}
+
+// Zwei getrennte Leisten (Canvas) untereinander, je mit eigener Zahl darunter:
+// oben Peak in dBFS (djPaintPeak), unten Lautheit in LUFS (djPaintLoud). Beide
+// lesen denselben Zustand aus djMeterState(), der je Bild nur einmal fortgeschrieben
+// wird. Balken nur beim Abspielen oder Ziehen der Position (danach fallen sie ab),
+// Integrated-Linie und Lampen immer.
+function djMeterState(ed) {
+  const now = performance.now();
+  // Beide Leisten zeichnen im selben Bild: die zweite uebernimmt den Stand der ersten,
+  // sonst liefe der Abfall doppelt so schnell.
+  if (ed.meterState && now - ed.meterAt < 5) return ed.meterState;
+  const dt = Math.min(0.1, (now - (ed.meterAt || now)) / 1000);
+  ed.meterAt = now;
+  const loud = ed.loud, pos = djPos(ed);
+  const live = !!loud && (!ed.audio.paused || ed.dragPos != null);
+  const f = pos / DJ_LOUD_BLOCK, k = Math.floor(f);
+  let pkNow = [-Infinity, -Infinity], luNow = [-Infinity, -Infinity], clip = false;
+  if (loud && k >= 0 && k < loud.done) {
+    if (live) {
+      pkNow = [djDb(loud.pkL[k]), djDb(loud.pkR[k])];
+      // Zwischen zwei Bloecken linear angleichen, sonst springt der Balken im 100-ms-Takt.
+      const k2 = Math.min(loud.done - 1, k + 1), fr = f - k;
+      luNow = ["L", "R"].map(ch => {
+        const a = djLoudWindow(loud, k, ch), b = djLoudWindow(loud, k2, ch);
+        // Je Kanal doppelt gezaehlt: bei Mono zeigen beide Leisten den Gesamtwert.
+        return djLufs(2 * (a + (b - a) * fr));
+      });
+    }
+    for (let j = Math.max(0, k - DJ_LOUD_HOLD); j <= k; j++) {
+      if (loud.pkL[j] >= DJ_LOUD_CLIP || loud.pkR[j] >= DJ_LOUD_CLIP) { clip = true; break; }
+    }
+  }
+  // Peak: sofort hoch, mit DJ_PEAK_FALL zurueck (auch beim Spielen, wie ein PPM).
+  // Lautheit: folgt beim Spielen direkt, faellt nach dem Anhalten mit DJ_LOUD_FALL.
+  const pk = ed.meterPk || (ed.meterPk = [-Infinity, -Infinity]);
+  const lu = ed.meterShown || (ed.meterShown = [-Infinity, -Infinity]);
+  for (let c = 0; c < 2; c++) {
+    const fallen = pk[c] > DJ_PK_LO ? pk[c] - DJ_PEAK_FALL * dt : -Infinity;
+    pk[c] = Math.max(pkNow[c], fallen);
+    if (live) lu[c] = luNow[c];
+    else lu[c] = lu[c] > DJ_LU_LO ? lu[c] - DJ_LOUD_FALL * dt : -Infinity;
+  }
+  // Peak-Hold wie in Logic: Strich am hoechsten Wert, steht DJ_LOUD_HOLD_S und
+  // faellt dann so schnell wie die Balken (nie unter sie).
+  const hold = ed.meterHold || (ed.meterHold = [-Infinity, -Infinity]);
+  const holdAt = ed.meterHoldAt || (ed.meterHoldAt = [0, 0]);
+  for (let c = 0; c < 2; c++) {
+    if (pk[c] >= hold[c]) { hold[c] = pk[c]; holdAt[c] = now; }
+    else if (now - holdAt[c] > DJ_LOUD_HOLD_S * 1000) {
+      hold[c] = Math.max(pk[c], hold[c] - DJ_PEAK_FALL * dt);
+      if (!(hold[c] > DJ_PK_LO)) hold[c] = -Infinity;
+    }
+  }
+  const moving = v => v[0] > -Infinity || v[1] > -Infinity;
+  // Die Bildschleife laeuft nur beim Abspielen weiter; waehrend des Abfallens haelt
+  // entry.loadingAnim sie am Leben (dasselbe Signal wie die Ladeanimation, siehe wavePump()).
+  const falling = !live && (moving(pk) || moving(lu) || moving(hold));
+  return ed.meterState = {live, falling, clip: clip && (live || moving(pk)), pk, lu, hold};
+}
+
+// Gemeinsamer Rahmen beider Leisten: Hintergrund, Spalten, Segmente, Teilstriche.
+// top/bottom = senkrechter Bereich der Skala, hi/lo = Werte an diesen Enden.
+function djMeterFrame(ctx, w, h, th, top, bottom, hi, lo) {
+  ctx.fillStyle = th.screen;
+  ctx.fillRect(0, 0, w, h);
+  const pad = 4, labelW = 16, barW = Math.max(4, Math.floor((w - 2 * pad - labelW) / 2));
+  const y = v => top + (hi - Math.min(hi, Math.max(lo, v))) / (hi - lo) * (bottom - top);
+  const seg = 3, gap = 1;
+  // Segmente von unten nach oben: 3 px hoch, 1 px Luecke.
+  const column = (x, val, color) => {
+    for (let yy = bottom; yy - seg >= top; yy -= seg + gap) {
+      const v = hi - (yy - seg / 2 - top) / (bottom - top) * (hi - lo);
+      ctx.fillStyle = v <= val ? color(v) : th.meterOff;
+      ctx.fillRect(x, yy - seg, barW, seg);
+    }
+  };
+  // Teilstriche nach Wichtigkeit, ein Wert entfaellt, wenn er einem schon
+  // gezeichneten zu nahe kaeme (kleine Leisten).
+  const labels = (list, color) => {
+    ctx.font = "9px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const drawn = [];
+    for (const v of list) {
+      const yy = Math.min(bottom - 4, Math.max(top + 4, Math.round(y(v))));
+      if (drawn.some(d => Math.abs(d - yy) < 10)) continue;
+      drawn.push(yy);
+      ctx.fillStyle = color(v);
+      ctx.fillText(v === 0 ? "0" : "−" + (-v), w / 2, yy);
+    }
+  };
+  return {pad, barW, xs: [pad, w - pad - barW], y, column, labels};
+}
+
+// Oben: Peak je Kanal in dBFS, Lampe = Uebersteuerung, Strich = Peak-Hold.
+// Die Leiste hat oben DJ_METER_LAMP px mehr als die Lautheits-Leiste (Lampe);
+// CSS gibt ihr genau diese Hoehe als flex-basis dazu, damit beide Skalen
+// denselben Massstab (px je dB) haben.
+const DJ_METER_LAMP = 7;
+function djPaintPeak(ctx, w, h, entry) {
+  const ed = entry.ed, th = theme().dj, st = djMeterState(ed);
+  entry.loadingAnim = st.falling;
+  const pad = 4, lamp = 4;
+  const m = djMeterFrame(ctx, w, h, th, pad + DJ_METER_LAMP, h - pad, DJ_PK_HI, DJ_PK_LO);
+  const color = db => { const z = djPeakZone(db); return z === "over" ? th.meterOver : z === "hot" ? th.meterHot : th.meterOk; };
+  m.xs.forEach((x, c) => {
+    m.column(x, st.pk[c], color);
+    ctx.fillStyle = st.clip ? th.meterOver : th.meterOff;
+    ctx.fillRect(x, pad, m.barW, lamp);
+    if (st.hold[c] > DJ_PK_LO) {
+      ctx.fillStyle = color(st.hold[c]);
+      ctx.fillRect(x, Math.round(m.y(st.hold[c])) - 1, m.barW, 2);
+    }
+  });
+  m.labels([0, -6, -12, -24, -36, -3, -9, -18, -30], v => v === 0 ? th.head : th.text);
+}
+
+// Unten: Momentary-Lautheit in LUFS, Linie = Integrated, Streifen = Club-Bereich.
+function djPaintLoud(ctx, w, h, entry) {
+  const ed = entry.ed, th = theme().dj, st = djMeterState(ed), loud = ed.loud;
+  entry.loadingAnim = st.falling;
+  const pad = 4;
+  const m = djMeterFrame(ctx, w, h, th, pad, h - pad, DJ_LU_HI, DJ_LU_LO);
+  const {lo, hi} = djLoudRef();
+  m.xs.forEach((x, c) => m.column(x, st.lu[c], v => v >= lo ? th.meterLu : th.meterLuDim));
+  ctx.fillStyle = th.meterOk;
+  const yHi = Math.round(m.y(hi)), yLo = Math.round(m.y(lo));
+  if (yLo > yHi) ctx.fillRect(1, yHi, 2, yLo - yHi);
+  m.labels([-9, -6, -15, -21, -3, -12, -18, -24, -27], v => v >= lo && v <= hi ? th.meterOk : th.text);
+  if (loud && loud.integrated != null) {
+    const yy = Math.round(m.y(loud.integrated));
+    ctx.fillStyle = th.meterInt;
+    ctx.fillRect(m.xs[0] - 2, yy - 1, m.barW + 2, 2);
+    ctx.fillRect(m.xs[1], yy - 1, m.barW + 2, 2);
+  }
+}
+
 // ── Oberflaeche ─────────────────────────────────────────
 
 function djDetailHTML(r) {
@@ -405,6 +694,12 @@ function djDetailHTML(r) {
     <div class="dj-transport">
       <button class="dj-play" data-dj="toggle" data-act="toggle" title="${esc(t("dj.play_title"))}">${ICONS.play}</button>
       <button class="dj-cuebtn" data-dj="cue" title="${esc(t("dj.cue_title"))}">CUE</button>
+      <div class="dj-meter" title="${esc(djMeterTitle(r, null))}">
+        <canvas class="dj-meterc dj-meterc-pk"></canvas>
+        <span class="dj-meterval dj-meterpk"><b>–</b> dB</span>
+        <canvas class="dj-meterc dj-meterc-lu"></canvas>
+        <span class="dj-meterval dj-meterlu"><b>–</b> LUFS</span>
+      </div>
     </div>
     <div class="dj-main">
       <div class="dj-screen">
@@ -499,12 +794,17 @@ function djMount(det, r) {
     onDispose() { djClose(ed); },
   });
   players.set(ed.path, ed.zoomEntry);
+  ed.meterEntries = [[".dj-meterc-pk", djPaintPeak], [".dj-meterc-lu", djPaintLoud]].map(([sel, paint]) =>
+    registerWaveEntry({root: det, canvas: root.querySelector(sel), ed, sync() {}, paint}));
 
   audio.onloaded = () => {
     if (isFinite(audio.duration) && Math.abs(audio.duration - ed.dur) > 0.05) {
       ed.dur = audio.duration;
       djRebuildBeats(ed);
     }
+    // Ohne PCM (Rueckfall auf <audio>) gibt es nichts zu messen.
+    if (audio.buffer) djLoudStart(ed);
+    else { const m = root.querySelector(".dj-meter"); if (m) m.hidden = true; }
     if (!ed.closed) djSyncPlayIcon(ed);
     requestWavePaint();
   };

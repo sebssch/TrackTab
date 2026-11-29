@@ -291,6 +291,21 @@ def _coreml_cache_dir() -> Path:
     return _user_model_dir() / "coreml-cache" / str(getattr(_ort(), "__version__", "x"))
 
 
+def _drop_stale_coreml_caches(current: Path) -> None:
+    """Loescht die Cache-Ordner anderer onnxruntime-Versionen (je ~600 MB).
+    Sie werden nach einem Update der Laufzeit nie wieder gelesen, blieben aber
+    liegen -- an echtem Material drei Versionen, 1,9 GB statt 0,6 GB. Jede
+    Instanz (installiert, Build, Dev) hat ihren eigenen base_dir() und damit
+    ihren eigenen Cache; eine fremde Version wird hier also nicht gebraucht."""
+    try:
+        siblings = list(current.parent.iterdir())
+    except OSError:
+        return
+    for d in siblings:
+        if d.is_dir() and d.name != current.name:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 def _session_opts(threads: int = 0):
     opts = _ort().SessionOptions()
     opts.log_severity_level = 3                        # nur Fehler
@@ -305,6 +320,7 @@ def _coreml_session():
     if "CoreMLExecutionProvider" not in ort.get_available_providers():
         return None
     cache = _coreml_cache_dir()
+    _drop_stale_coreml_caches(cache)
     try:
         cache.mkdir(parents=True, exist_ok=True)
         opts = _session_opts()
