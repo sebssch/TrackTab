@@ -406,7 +406,9 @@ It is calculated when the program starts and every time you click the list in th
 
 The playlist generator builds you a set along an **energy curve**. You create it via the curve icon at the top of the list tree (next to “New smart playlist”). It then appears like a playlist in the tree. Each generator remembers its settings and tracks, so you can create several, for example “Warm-up Friday” and “Peak”.
 
-If you select a generator, you see instead of the table:
+The generator itself is only available in the **Edit** view. In **DJ** and **Player** it shows its tracks like a regular playlist in slot order, with “Generator playlist” next to its name.
+
+If you select a generator in “Edit”, you see instead of the table:
 
 - **Settings** (collapsible):
   - **Track pool:** which tracks the generator chooses from. You write it like a search in the search bar, e.g. `/Genre House /BPM 120-128 /Add 30d` (see [Searching and filtering](#searching-and-filtering)). Via **Advanced** you unfold the same parameters as input fields. Hidden tracks stay out by default (`/No /Hidden`, under **Hidden** it says “no”) — with “any” they count too, with “yes” the generator only picks from them. Below it shows how many tracks are currently in the pool.
@@ -602,7 +604,7 @@ All actions can also be applied to a multi-selection (checkboxes on the left in 
 
 *Bulk bar with multi-selection.*
 
-A dedicated icon in the bulk bar (file with a down arrow) exports the selection as a ZIP archive. A dialog asks whether the files inside the archive should be renamed according to the name pattern from the settings (suggestion prefilled, freely editable) — this only affects the names in the ZIP, the original files in your library stay unchanged.
+A dedicated icon in the bulk bar (file with a down arrow) exports the selection as a ZIP archive. The same is available as “ZIP export” in the **Export** menu of the header: without a selection it takes, like CSV and playlist, all tracks of the currently filtered view (the dialog shows the number and total size). The download starts right away; a notice at the bottom shows how many files have been packed and tells you when the export is finished. A dialog asks whether the files inside the archive should be renamed according to the name pattern from the settings (suggestion prefilled, freely editable) — this only affects the names in the ZIP, the original files in your library stay unchanged.
 
 ## Listening with the waveform
 
@@ -1090,6 +1092,8 @@ The “Statistics” button in the header shows a year/month evaluation: how man
 *Statistics, “Library” tab: formats, tag completeness, vintages and BPM distribution.*
 
 The “Library” tab in the statistics window shows instead a snapshot of the holdings: track count, playing time, storage size and average length, formats, tag completeness (how many tracks have cover, genre, BPM, key, year and album artist), vintages, BPM and key distribution as well as additions per month and year according to Music.app. In addition come the coverage (in Rekordbox, in playlists, in favorite lists, hidden, confirmed as correct) and maintenance hints (tag issues, duplicate groups). Tracks without an added date from Music.app are missing from the additions and are explicitly mentioned there. The same numbers are output by `./run.command stats` in the terminal.
+
+Clicking a bar in any chart (on both tabs) shows its exact values: period or range, count and share of the total, and for “Actions per month” also the month’s most frequent actions. Clicking the same bar again or anywhere else closes it.
 
 If Rekordbox is chosen in the settings, the history is loaded from Rekordbox and you also get statistics.
 

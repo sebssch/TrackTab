@@ -1516,11 +1516,19 @@ const I18N_EN = {
   "convert.group_rekordbox_pending": "{count} converted, Rekordbox path queued – write it via “Sync Rekordbox”",
 
   // ── ZIP export (multi-selection) ────────────────────────────────────
-  "export_zip.title": "Export as ZIP",
+  "export_zip.title": "ZIP export",
   "export_zip.rename_toggle_label": "Rename files in the export",
   "export_zip.rename_toggle_help": "Only the names inside the ZIP archive follow the pattern – the original files in the library stay unchanged.",
   "export_zip.pattern_label": "Filename pattern",
   "export_zip.confirm": "Export",
+  "export_zip.view_tracks": "{count} tracks in the current view",
+  "export_zip.none": "No exportable files in the view.",
+  "export_zip.toast_preparing": "ZIP export: preparing {count} tracks …",
+  "export_zip.toast_running": "ZIP export: {done} of {total} files · {size} …",
+  "export_zip.toast_done": "ZIP export finished: {count} files · {size}",
+  "export_zip.toast_aborted": "ZIP export cancelled.",
+  "export_zip.toast_failed": "ZIP export failed: {error}",
+  "export_zip.toast_no_status": "ZIP export: no status from the server – check the download in the browser.",
 
   // ── Statistics ───────────────────────────────────────────────────────
   "stats.title": "Statistics",
@@ -1554,6 +1562,15 @@ const I18N_EN = {
   "stats.lib_care_title": "Maintenance",
   "stats.lib_care_issues": "Tracks with tag issues",
   "stats.lib_care_dupes": "Duplicate groups (tracks)",
+  "stats.tip_share": "{pct}% of total",
+  "stats.tip_tracks": "{count} tracks",
+  "stats.tip_share_tiny": "less than 0.1% of total",
+  "stats.tip_track_one": "1 track",
+  "stats.tip_action_one": "1 action",
+  "stats.tip_actions": "{count} actions",
+  "stats.tip_bpm_range": "{from}–{to} BPM",
+  "stats.tip_bpm_under": "below {to} BPM",
+  "stats.tip_bpm_over": "{from} BPM and up",
   "stats.year_label": "Year",
   "stats.rebuild_button": "Recalculate",
   "stats.rebuild_running": "Recalculating …",
@@ -1691,6 +1708,8 @@ const I18N_EN = {
 
   // Playlist-Generator (generator.js)
   "gen.new": "New playlist generator",
+  "gen.header_badge": "Generator playlist",
+  "gen.header_badge_title": "Created by the playlist generator — edit it in the Edit view",
   "gen.dialog_new": "New playlist generator",
   "gen.settings": "Settings",
   "gen.fill": "Fill",

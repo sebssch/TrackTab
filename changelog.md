@@ -5,7 +5,7 @@
 All notable changes to TrackTab are recorded here.
 Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) (Added/Changed/Fixed).
 
-## [2.2.0] - 2026-11-22
+## [2.2.0] - 2026-11-30
 
 ### Added
 - DJ view: level and loudness meter below Play and Cue, measured before the volume control. At the top the classic peak level per channel in dBFS (0 = full scale, yellow from −6 dB, red from −1 dB, peak hold, lamp on clipping), below it the loudness in LUFS (bars with the last 400 ms according to EBU R128, a line with the overall loudness, a strip with the club range from the settings). Both scales share the same dB scale. Two separate meters, each with its key figure below: the track's highest peak and its overall loudness.
@@ -15,8 +15,11 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - A “Full” scan with “Genre, mood, energy, BPM & key” now measures all tracks again (previously only missing ones). BPM and key are written according to the settings (with “Yes” also overwritten, except for a locked beat grid). If genre or mood is switched off in the settings, its previous result is kept.
 - Edit moods by hand: the tags dialog has a “Mood” field above “Own tags” (for one or several tracks). The choice replaces the detected moods everywhere, including the file’s mood field and Rekordbox My Tags, and stays after a new analysis; “Use measured” resets it.
 - Sync Rekordbox: “Write metadata to Rekordbox” and “Load beat grid, phrases and cues” now show in brackets how many tracks are affected (differing metadata, or new or changed in Rekordbox since the last load). If no metadata differs, the switch is locked.
+- Statistics: clicking a bar shows its exact values in a tooltip – period or range (e.g. “March 2026”, “120–129 BPM”), count and share of the total, and for “Actions per month” also the month’s most frequent actions.
 
 ### Changed
+- Playlist generator only in “Edit”: in the DJ and Player views a generator appears like a regular playlist with its tracks in slot order (numbered “#” in DJ). Next to the list name it says “Generator playlist”.
+- ZIP export is also in the Export menu of the header: without a selection it exports all tracks of the currently filtered view (like CSV and playlist), the dialog shows the number and total size. The paths now go to the server in the request body instead of the address — previously the export failed from a few hundred tracks on because of the URL length limit. The ZIP is now sent while it is being packed: the download starts immediately and no additional temporary copy is created on the system disk. A toast shows the progress (“x of y files”) and reports when it is finished or failed; the interface stays usable meanwhile.
 - Covers load faster and no longer flicker: the table, statistics, queue and player bar get a downscaled version (on real material e.g. 1.2 MB → 31 KB). While a cover loads, the cell shows a gradient made from the cover's colours, then the image fades in; covers already loaded appear instantly when the table is redrawn. Tracks of an album with the same cover load the image only once. The large view and the tags dialog still show the original.
 - Lower memory use: stem separation now runs in its own process that exits five minutes after the last separation. Previously the model stayed loaded until the app quit (up to 4 GB with CoreML, about 760 MB on the CPU). The spectral analysis during a scan needs about half as much memory per file (results unchanged), and rebuilding the interface takes about 60 MB instead of roughly 210 MB. The first rebuild after start is a little faster.
 - Single checks: the button “Apply rules” is now “Rules & issues”. Its preview shows, besides the replace rules, the issues that make sense before an import (all automatically fixable ones and the title clean-ups switched on in the settings, without cover checks and manual-only checks); the tags dialog offers them as suggestions. Files can be renamed afterwards on request.

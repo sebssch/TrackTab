@@ -186,6 +186,97 @@ def _sniff_image_mime(data: bytes) -> str:
 MAX_UPLOAD = 400 * 1024 * 1024      # Obergrenze fuer per Drag & Drop gepruefte Dateien
 _CHUNK = 256 * 1024
 
+
+class _ZipStream:
+    """Nicht spulbarer Schreibstrom fuer zipfile (direkt in die Antwort).
+
+    tell()/seek() fehlen absichtlich: zipfile erkennt daran den
+    Strom-Modus und schreibt Datenbeschreiber statt nachtraeglich die
+    Kopfzeilen zu flicken. Zaehlt die geschriebenen Bytes fuer den
+    Fortschritt.
+    """
+
+    def __init__(self, raw):
+        self._raw = raw
+        self.written = 0
+
+    def write(self, data) -> int:
+        self._raw.write(data)
+        self.written += len(data)
+        return len(data)
+
+    def flush(self) -> None:
+        self._raw.flush()
+
+    def tell(self) -> int:
+        raise OSError("nicht spulbar")
+
+    def seek(self, *_args) -> int:
+        raise OSError("nicht spulbar")
+
+
+class _ZipProgress:
+    """Fortschritt laufender ZIP-Exporte je Kennung des Clients.
+
+    Der Download selbst ist eine Formular-Navigation, der Client sieht davon
+    nichts -- er fragt den Stand ueber /api/download-zip-progress ab. Nur im
+    Speicher, Eintraege verfallen 10 min nach der letzten Aenderung.
+    """
+
+    TTL = 600
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[str, dict] = {}
+
+    @staticmethod
+    def clean_token(token: str) -> str:
+        token = str(token or "")
+        return token if re.fullmatch(r"[A-Za-z0-9_-]{8,64}", token) else ""
+
+    def _purge(self, now: float) -> None:
+        for k in [k for k, v in self._jobs.items() if now - v["ts"] > self.TTL]:
+            del self._jobs[k]
+
+    def start(self, token: str, total: int) -> None:
+        if not token:
+            return
+        now = time.time()
+        with self._lock:
+            self._purge(now)
+            self._jobs[token] = {"state": "running", "done": 0, "total": total,
+                                 "bytes": 0, "error": "", "ts": now}
+
+    def step(self, token: str, done: int, written: int) -> None:
+        if not token:
+            return
+        with self._lock:
+            job = self._jobs.get(token)
+            if job:
+                job.update(done=done, bytes=written, ts=time.time())
+
+    def finish(self, token: str, written: int, error: str = "") -> None:
+        if not token:
+            return
+        with self._lock:
+            job = self._jobs.get(token)
+            if job:
+                job.update(state="error" if error else "done", error=error,
+                           bytes=written, ts=time.time())
+
+    def fail(self, token: str, error: str) -> None:
+        """Abgewiesen, bevor etwas gepackt wurde (keine Dateien, Muster)."""
+        self.start(token, 0)
+        self.finish(token, 0, error)
+
+    def get(self, token: str) -> dict | None:
+        with self._lock:
+            job = self._jobs.get(token)
+            return dict(job) if job else None
+
+
+ZIP_PROGRESS = _ZipProgress()
+
 # Ab welcher Groesse eine Antwort gepackt wird und welche Inhaltstypen davon
 # profitieren. Der gebackene Report sind rund 10 MB Text, der auf etwa ein
 # Fuenftel zusammenfaellt; die Markierungslisten (/api/music-added,
@@ -2178,6 +2269,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._get_audio()
         elif route == "/api/download-zip":
             self._get_download_zip()
+        elif route == "/api/download-zip-progress":
+            self._get_download_zip_progress()
         elif route == "/api/waveform":
             self._get_waveform()
         elif route == "/api/spectrogram":
@@ -3024,16 +3117,34 @@ class _Handler(BaseHTTPRequestHandler):
                 # "no supported sources". Also zumachen.
                 self.close_connection = True
 
-    def _get_download_zip(self) -> None:
+    def _post_download_zip(self) -> None:
+        """
+        Wie _get_download_zip(), aber mit den Parametern als Formular im
+        Koerper (Export-Dialog, Formular-POST). Eine GET-URL traegt nur
+        ~65 KB (BaseHTTPRequestHandler antwortet darueber mit 414) -- das
+        reicht fuer einige hundert Pfade, nicht fuer eine ganze Liste.
+        """
+        try:
+            raw = self._body(32 * 1024 * 1024)
+        except ValueError as exc:
+            self._fail(str(exc), 400)
+            return
+        q = {k: v[0] for k, v in parse_qs(raw.decode("utf-8", "replace")).items()}
+        self._get_download_zip(q)
+
+    def _get_download_zip(self, q: dict | None = None) -> None:
         """
         Buendelt mehrere Tracks als ein ZIP fuer den DownloadURL-Mechanismus
         beim Ziehen aus dem Browser hinaus (z.B. auf den Finder) -- der kann
         pro Zug nur eine Datei liefern, ein Buendel ist die einzige
         Moeglichkeit, eine Mehrfachauswahl in einem Rutsch zu kopieren. Auch
-        Ziel des Export-Knopfs der Mehrfachauswahl-Leiste (optional mit
-        Umbenennen nur innerhalb des Archivs, siehe unten).
+        Ziel des Export-Dialogs (Sammelleiste und Export-Menue, dort per POST
+        ueber _post_download_zip(); optional mit Umbenennen nur innerhalb des
+        Archivs, siehe unten).
         """
-        q = self._query()
+        if q is None:
+            q = self._query()
+        token = ZIP_PROGRESS.clean_token(q.get("token", ""))
         try:
             paths = json.loads(q.get("paths", "[]"))
         except (json.JSONDecodeError, TypeError, ValueError):
@@ -3043,9 +3154,18 @@ class _Handler(BaseHTTPRequestHandler):
 
         known = [p for p in paths if isinstance(p, str)
                  and self._authorize_fast(p) and os.path.isfile(p)]
+        def reject(code: int, msg: str) -> None:
+            # Mit Kennung kommt die Anfrage aus dem Export-Dialog (Formular-
+            # Navigation): 204 laesst die Oberflaeche stehen, den Grund zeigt
+            # der Toast ueber den Fortschritt. Ohne (Drag-out) wie bisher.
+            if token:
+                ZIP_PROGRESS.fail(token, "no_files" if code == 404 else msg)
+                self._send(204, b"", "text/plain; charset=utf-8")
+            else:
+                self._send(code, msg.encode("utf-8"), "text/plain; charset=utf-8")
+
         if not known:
-            self._send(404, "Keine gueltigen Dateien".encode("utf-8"),
-                       "text/plain; charset=utf-8")
+            reject(404, "Keine gueltigen Dateien")
             return
 
         # Dateiname aus der Query kommt vom Client (t()-generiert) -- gegen
@@ -3067,15 +3187,29 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 rename_pattern = rename_mod.validate_pattern(rename_pattern)
             except ValueError as exc:
-                self._send(400, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
+                reject(400, str(exc))
                 return
 
-        fd, tmp_path = tempfile.mkstemp(suffix=".zip")
-        os.close(fd)
+        # Direkt in die Antwort schreiben statt erst als Temp-Datei: der
+        # Download startet sofort, und ein grosser Export (ganze Ansicht,
+        # zig GB) belegt nicht zusaetzlich denselben Platz auf der
+        # Systemplatte. Die Groesse steht vorher nicht fest -> keine
+        # Content-Length, Ende = Verbindung schliessen. zipfile schreibt
+        # auf einen nicht spulbaren Strom mit Datenbeschreibern (Zip64 bei
+        # Bedarf automatisch).
+        ZIP_PROGRESS.start(token, len(known))
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.send_header("Connection", "close")
+        self._security_headers()
+        self.end_headers()
+        out = _ZipStream(self.wfile)
         try:
             used_names: set[str] = set()
-            with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED) as zf:
-                for p in known:
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as zf:
+                for i, p in enumerate(known):
                     arcname = os.path.basename(p)
                     if rename_pattern is not None:
                         try:
@@ -3093,29 +3227,26 @@ class _Handler(BaseHTTPRequestHandler):
                             n += 1
                         arcname = f"{stem} ({n}){ext}"
                     used_names.add(arcname)
-                    zf.write(p, arcname)
-
-            size = os.path.getsize(tmp_path)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Length", str(size))
-            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
-            self._security_headers()
-            self.end_headers()
-            with open(tmp_path, "rb") as fh:
-                while True:
-                    chunk = fh.read(_CHUNK)
-                    if not chunk:
-                        break
                     try:
-                        self.wfile.write(chunk)
-                    except (BrokenPipeError, ConnectionResetError):
-                        return                       # Browser hat abgebrochen — normal
-        finally:
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+                        zf.write(p, arcname)
+                    except FileNotFoundError:
+                        pass                              # zwischendurch verschwunden
+                    ZIP_PROGRESS.step(token, i + 1, out.written)
+            ZIP_PROGRESS.finish(token, out.written)
+        except (BrokenPipeError, ConnectionResetError):
+            ZIP_PROGRESS.finish(token, out.written, "aborted")   # Browser hat abgebrochen
+        except Exception as exc:                          # noqa: BLE001
+            # Kopfzeilen sind schon raus -- ein 500 geht nicht mehr. Die
+            # Verbindung bricht ab (Browser meldet den Download als
+            # fehlgeschlagen), der Grund steht im Fortschritt und im Log.
+            ZIP_PROGRESS.finish(token, out.written, str(exc) or exc.__class__.__name__)
+            errlog.log("download-zip", exc)
+
+    def _get_download_zip_progress(self) -> None:
+        """Stand eines laufenden ZIP-Exports (Toast im Client), je Kennung."""
+        token = ZIP_PROGRESS.clean_token(self._query().get("token", ""))
+        state = ZIP_PROGRESS.get(token) if token else None
+        self._json(state or {"state": "unknown"})
 
     def _get_waveform(self) -> None:
         path = self._query().get("path", "")
@@ -3230,6 +3361,8 @@ class _Handler(BaseHTTPRequestHandler):
         route = urlparse(self.path).path
         if route == "/api/ignore":
             self._post_ignore()
+        elif route == "/api/download-zip":
+            self._post_download_zip()
         elif route == "/api/play":
             self._post_play()
         elif route == "/api/correct":

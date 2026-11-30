@@ -719,6 +719,9 @@
   .plhead-icon .tsym.tsvg svg { width:13px; height:13px; }
   .plhead-name { font-weight:600; overflow:hidden; text-overflow:ellipsis;
        white-space:nowrap; }
+  .plhead-kind { font-size:11px; font-weight:600; color:var(--dim); padding:1px 7px;
+       border:1px solid var(--line); border-radius:4px; white-space:nowrap; }
+  .plhead-kind[hidden] { display:none; }
   .plhead-link { display:inline-flex; align-items:center; gap:6px; color:var(--dim); font-size:12px; }
   .plhead-link svg { width:13px; height:13px; }
   .plhead-link .warn { color:var(--fake); }
@@ -1110,6 +1113,11 @@ button.act.small { padding:3px 9px; font-size:12px; }
 .statschart-axis { display:flex; margin-top:4px; }
 .statschart-axis span { flex:1 1 0; min-width:0; text-align:center; font-size:11px; color:var(--dim); white-space:nowrap; overflow:visible; }
 .statschart-bar { fill:var(--accent); }
+.statschart-col { cursor:pointer; }
+.statschart-hit { fill:transparent; }
+.statschart-bar { transition:opacity .12s ease; }
+.statschart-col:hover .statschart-bar { opacity:.8; }
+.statschart-svg.has-active .statschart-col:not(.active) .statschart-bar { opacity:.4; }
 .statschart-label { fill:var(--dim); font-size:9px; }
 
 .stats-section { margin-bottom:22px; }
@@ -2308,6 +2316,8 @@ button.view.on span { color:var(--accent); }
 /* Erklaertext (? der Einstellungen): normale Schrift, etwas breiter. */
 .tiptip.plain { max-width:320px; padding:7px 10px; }
 .tiptip p { margin:0; }
+/* Statistik-Balken: mehrere Zeilen "Aktion: Anzahl". */
+.tiptip.wide { max-width:380px; }
 .tiptip.below::after { top:auto; bottom:100%; border-top-color:transparent; border-bottom-color:var(--fg); }
 
 /* ── Tracklisten als Karten-Zeilen (Vorbild: Playlist-Generator, .genslot) ──

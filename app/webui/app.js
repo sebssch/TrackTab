@@ -589,7 +589,14 @@ const DJ_COLUMNS = ["po", "cv", "ta", "du", "ky", "bp", "eg", "mm", "da", "rb"];
 // "#" nur in einer Liste mit Reihenfolge: eigene Playlist oder Fremdliste
 // (Music.app/Rekordbox, siehe listPositionMap()). Feste Listen, Smart-Listen und
 // Merklisten haben keine.
-const djListOpen = () => String(state.view || "").startsWith("pl:") || !!extSourceOfView(state.view);
+const djListOpen = () => !!orderedListId(state.view) || !!extSourceOfView(state.view);
+// Listen-ID einer eigenen Liste mit fester Reihenfolge: normale Playlist
+// ("pl:<id>") oder Generator ("gen:<id>", in DJ/Player als normale Trackliste,
+// siehe syncGeneratorPane()). Sonst null.
+function orderedListId(view) {
+  const m = /^(pl|gen):(.+)$/.exec(String(view || ""));
+  return m ? m[2] : null;
+}
 // Name der eingestellten Rekordbox-App, leer = keine. Steht hier oben, weil die feste
 // DJ-Liste schon beim ersten Zeichnen danach fragt.
 let REKORDBOX_NAME = "";
@@ -996,6 +1003,7 @@ function applyLayout(next) {
   renderTree();
   updateCards();
   render();
+  renderPlaylistHeader();
   saveFilters();
   renderPlayerBar();
   revealSelectedRow();
@@ -3744,6 +3752,15 @@ function renderPlaylistHeader() {
     ? `<span class="tbadge tcircle" style="background:var(--dim)"><span class="tsym tsvg">${node.icon || ""}</span></span>`
     : playlistBadgeHtml(node);
   document.getElementById("plHeadName").textContent = node.name;
+  // Generator ausserhalb von Bearbeiten: normale Trackliste, der Hinweis sagt,
+  // woher sie kommt und wo sie sich bearbeiten laesst (syncGeneratorPane()).
+  const kindTag = document.getElementById("plHeadKind");
+  if (kindTag) {
+    const genOutside = node.kind === "generator" && state.layout !== "edit";
+    kindTag.hidden = !genOutside;
+    kindTag.textContent = genOutside ? t("gen.header_badge") : "";
+    kindTag.title = genOutside ? t("gen.header_badge_title") : "";
+  }
   const n = String(node.kind).startsWith("ext_")
     ? (EXT_CONTENTS.get(`${node.kind.slice(4)}:${node.id.slice(3)}`) || {paths: []}).paths.length
     : node.kind === "view" ? node.count : playlistCount(node.id);
@@ -4030,8 +4047,8 @@ function selectView(id) {
   if (openedId !== String(id) && linksFor(openedId)) scheduleLinkSync(openedId, 0);
   const wasRecent = state.view === "recent";
   if (wasRecent && id !== "recent") leaveRecentSort();
-  const wasPl = String(state.view).startsWith("pl:");
-  const isPl = String(id).startsWith("pl:");
+  const wasPl = !!orderedListId(state.view);
+  const isPl = !!orderedListId(id);
   if (isPl && !wasPl) {
     state.sortBeforePlaylist = state.sort;
     state.sort = null;
@@ -4077,7 +4094,7 @@ async function openExtPlaylist(viewId) {
     ensureExtView(viewId);
     rebuildPlaylistIndex();          // neue Ersatzzeilen in ROW_BY_PATH
     if (state.view === "recent") leaveRecentSort();
-    if (!String(state.view).startsWith("pl:") && !extSourceOfView(state.view)) {
+    if (!orderedListId(state.view) && !extSourceOfView(state.view)) {
       state.sortBeforePlaylist = state.sort;
     }
     state.sort = null;
@@ -8082,7 +8099,10 @@ function syncAdvSearch() {
     openContextMenu([
       {label: t("export.csv_button"), action: () => document.getElementById("csvsel").click()},
       {label: t("export.m3u_button"), action: () => document.getElementById("m3usel").click()},
-    ], btn);
+      // ZIP braucht den Server (/api/download-zip), ohne ihn kein Eintrag.
+      apiMode && {label: t("export_zip.title"),
+        action: () => openExportZipPopup(exportRows(), {fromView: !state.selected.size})},
+    ].filter(Boolean), btn);
   };
 })();
 (function initAdvSearch() {
@@ -8503,7 +8523,7 @@ function listPositionMap(view) {
   if (!view) return null;
   let order = null;
   if (view.ext) order = (EXT_CONTENTS.get(view.extKey) || {}).paths || null;
-  else if (String(view.id).startsWith("pl:")) order = PLAYLIST_ITEMS[view.id.slice(3)] || null;
+  else if (orderedListId(view.id)) order = PLAYLIST_ITEMS[orderedListId(view.id)] || null;
   if (!order) return null;
   const map = new Map();
   order.forEach((key, i) => { if (!map.has(key)) map.set(key, i); });
@@ -8697,15 +8717,15 @@ function sortTrackOrder(rows, view) {
       return at === undefined ? order.length : at;
     });
     rows.sort((a, b) => rank.get(a) - rank.get(b));
-  } else if (view.id.startsWith("pl:")) {
-    // Manuelle Reihenfolge einer eigenen Playlist -- die einzige benutzer-
+  } else if (orderedListId(view.id)) {
+    // Manuelle Reihenfolge einer eigenen Playlist (oder Belegung eines Generators) -- die einzige benutzer-
     // definierte Ordnung im Tool ausser der Warteschlange. Greift nur ohne
     // aktive Spaltensortierung: selectView() legt state.sort beim Wechsel in
     // eine Playlist beiseite, ein Klick auf einen Spaltenkopf holt sie
     // zurueck und hat dann Vorrang (wie in Music.app). Pfade ohne Position
     // (koennen bei einem Wettlauf mit /api/playlists kurz auftreten) wandern
     // ans Ende statt an den Anfang.
-    const order = PLAYLIST_ITEMS[view.id.slice(3)] || [];
+    const order = PLAYLIST_ITEMS[orderedListId(view.id)] || [];
     const pos = new Map(order.map((path, i) => [path, i]));
     const rank = sortKeys(rows, r => {
       const at = pos.get(r.p);
@@ -9436,6 +9456,28 @@ function hideTip() {
   if (TIP.el) TIP.el.classList.remove("show");
   tipRelease(TIP.target);
   TIP.target = null;
+  // Aufraeumen fuer Tooltips, die nicht an einem title haengen (Statistik-Balken).
+  if (TIP.onHide) { const fn = TIP.onHide; TIP.onHide = null; fn(); }
+}
+
+// Tooltip mit fertigem Inhalt (bereits escaptes HTML) ueber el zeigen.
+// Gemeinsamer Teil von showTip() und den Statistik-Balken.
+function placeTip(el, html, plain, wide) {
+  const tip = tipElement();
+  tip.innerHTML = html;
+  tip.classList.toggle("plain", !!plain);
+  tip.classList.toggle("wide", !!wide);
+  tip.classList.remove("below");
+  const r = el.getBoundingClientRect();
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let top = r.top - h - 8;
+  if (top < 4) { top = r.bottom + 8; tip.classList.add("below"); }
+  const center = r.left + r.width / 2;
+  const left = Math.max(4, Math.min(center - w / 2, window.innerWidth - w - 4));
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+  tip.style.setProperty("--tip-arrow", `${center - left}px`);
+  tip.classList.add("show");
 }
 
 function showTip(el) {
@@ -9448,20 +9490,7 @@ function showTip(el) {
   const plain = el.dataset.tipPlain !== undefined;
   const dash = text.indexOf(" — ");
   if (!plain && !hint && dash > 0) { hint = text.slice(dash + 3); text = text.slice(0, dash); }
-  const tip = tipElement();
-  tip.innerHTML = plain ? `<p>${esc(text)}</p>` : `<b>${esc(text)}</b>${hint ? `<span>${esc(hint)}</span>` : ""}`;
-  tip.classList.toggle("plain", plain);
-  tip.classList.remove("below");
-  const r = el.getBoundingClientRect();
-  const w = tip.offsetWidth, h = tip.offsetHeight;
-  let top = r.top - h - 8;
-  if (top < 4) { top = r.bottom + 8; tip.classList.add("below"); }
-  const center = r.left + r.width / 2;
-  const left = Math.max(4, Math.min(center - w / 2, window.innerWidth - w - 4));
-  tip.style.left = `${left}px`;
-  tip.style.top = `${top}px`;
-  tip.style.setProperty("--tip-arrow", `${center - left}px`);
-  tip.classList.add("show");
+  placeTip(el, plain ? `<p>${esc(text)}</p>` : `<b>${esc(text)}</b>${hint ? `<span>${esc(hint)}</span>` : ""}`, plain);
 }
 
 // Tooltip fuer el vorbereiten und nach delay zeigen (false = gar nicht, dann
@@ -11754,16 +11783,22 @@ function openConvertPopup(rows, isDrop) {
   });
 }
 
-// ZIP-Export der Mehrfachauswahl (Bibliothek) mit optionalem Umbenennen NUR
-// innerhalb des Archivs -- die Originaldateien werden dabei nie angefasst
+// ZIP-Export (Sammelleiste: Auswahl; Export-Menue: exportRows(), also Auswahl
+// oder sonst die ganze gefilterte Ansicht -> fromView) mit optionalem Umbenennen
+// NUR innerhalb des Archivs -- die Originaldateien werden dabei nie angefasst
 // (kein /api/rename, siehe app/server.py::_get_download_zip()). Startet den
-// Download per Navigation statt fetch+Blob, weil /api/download-zip schon
-// als Attachment-Stream antwortet.
-function openExportZipPopup(rows) {
-  if (!rows.length) return;
+// Download per Formular-POST statt fetch+Blob, weil /api/download-zip schon
+// als Attachment-Stream antwortet; POST statt GET-Link, weil eine URL nur
+// ~65 KB traegt (ein paar hundert Pfade).
+function openExportZipPopup(rows, opts = {}) {
+  rows = rows.filter(r => !r.gone && !r.ext && r.p);
+  if (!rows.length) { note(t("export_zip.none"), "soft"); return; }
   const ov = document.getElementById("exportZipOverlay");
+  const size = rows.reduce((s, r) => s + (r.sz || 0), 0);
+  const count = rows.length.toLocaleString("de-DE");
   document.getElementById("exportZipFile").textContent =
-    t("confirm.selected_tracks", {count: rows.length});
+    (opts.fromView ? t("export_zip.view_tracks", {count}) : t("confirm.selected_tracks", {count}))
+    + (size ? ` · ${statsFmtBytes(size)}` : "");
   const renameInput = document.getElementById("exportZipRename");
   const patternField = document.getElementById("exportZipPatternField");
   const patternInput = document.getElementById("exportZipPattern");
@@ -11786,15 +11821,69 @@ function openExportZipPopup(rows) {
       params.set("rename", "1");
       params.set("pattern", patternInput.value || RENAME_PATTERN);
     }
-    // Ueber einen download-Link statt location.href.
-    const a = document.createElement("a");
-    a.href = `/api/download-zip?${params.toString()}`;
-    a.download = "";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    // Formular-POST: die Antwort ist ein Attachment, die Seite bleibt stehen;
+    // eine Abweisung kommt mit Kennung als 204 (keine Navigation), den Grund
+    // und den Fortschritt liefert /api/download-zip-progress. Kein iframe als
+    // Ziel -- jede Antwort traegt X-Frame-Options: DENY.
+    const token = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now())
+      .replace(/[^A-Za-z0-9_-]/g, "");
+    params.set("token", token);
+    const form = document.createElement("form");
+    form.method = "POST";
+    form.action = "/api/download-zip";
+    form.style.display = "none";
+    for (const [k, v] of params) {
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = k;
+      input.value = v;
+      form.appendChild(input);
+    }
+    document.body.appendChild(form);
+    form.submit();
+    form.remove();
+    watchZipExport(token, rows.length);
     close();
   };
+}
+
+// Fortschritts-Toast eines ZIP-Exports: fragt den Stand je Kennung ab, bis der
+// Server fertig ist, abbricht oder sich nie meldet (ZIP_WATCH_START_MS). Der
+// Download selbst laeuft im Browser weiter -- "fertig" heisst: alles gepackt
+// und geschickt, die Datei kann noch einen Moment schreiben.
+var ZIP_WATCH_START_MS = 120000;
+function watchZipExport(token, count) {
+  const pt = progressToast(t("export_zip.toast_preparing", {count: count.toLocaleString("de-DE")}),
+    {indeterminate: true});
+  const started = Date.now();
+  const tick = async () => {
+    let st = null;
+    try {
+      const res = await fetch(`/api/download-zip-progress?token=${encodeURIComponent(token)}`);
+      if (res.ok) st = await res.json();
+    } catch (_) { /* naechster Versuch */ }
+    const state = st && st.state;
+    if (state === "running") {
+      const total = st.total || count;
+      pt.update(total ? st.done / total * 100 : 0, t("export_zip.toast_running", {
+        done: st.done.toLocaleString("de-DE"), total: total.toLocaleString("de-DE"),
+        size: statsFmtBytes(st.bytes || 0)}));
+    } else if (state === "done") {
+      pt.done(t("export_zip.toast_done", {count: (st.total || count).toLocaleString("de-DE"),
+        size: statsFmtBytes(st.bytes || 0)}));
+      return;
+    } else if (state === "error") {
+      if (st.error === "aborted") pt.done(t("export_zip.toast_aborted"), "soft");
+      else if (st.error === "no_files") pt.done(t("export_zip.none"), "soft");
+      else pt.fail(t("export_zip.toast_failed", {error: st.error}));
+      return;
+    } else if (Date.now() - started > ZIP_WATCH_START_MS) {
+      pt.done(t("export_zip.toast_no_status"), "soft");
+      return;
+    }
+    setTimeout(tick, 800);
+  };
+  setTimeout(tick, 400);
 }
 
 // Fuehrt die Konvertierung fuer alle vorgefilterten Zeilen aus (chunked --
@@ -20590,6 +20679,15 @@ function statsActionKey(action) {
   return "stats.action." + String(action).replace(/[-\s]+/g, "_");
 }
 
+// Monatsname mit Jahr in der Oberflaechensprache ("März 2026").
+function statsMonthName(year, month) {
+  return new Date(+year, month - 1, 1).toLocaleDateString(LANG, {month: "long", year: "numeric"});
+}
+
+// Balkendiagramm. Ein Klick auf eine Spalte zeigt die genauen Werte im
+// Tooltip (onStatsBarClick()); der Inhalt steht als data-Attribute an der
+// Spalte. opts.tipLabels = Ueberschrift je Balken (sonst labels),
+// opts.tipLines(v, i) = Zeilen darunter (sonst Wert + Anteil am Gesamt).
 function statsBarChartSVG(values, opts) {
   opts = opts || {};
   // Nur die Balken liegen im gestreckten SVG (preserveAspectRatio="none");
@@ -20600,15 +20698,28 @@ function statsBarChartSVG(values, opts) {
   const col = w / n;
   const barW = Math.max(1, col - barGap);
   const max = Math.max(1, ...values);
+  const total = values.reduce((a, b) => a + b, 0);
   const labels = opts.labels || [...Array(12)].map((_, i) =>
-    new Date(2000, i, 1).toLocaleDateString("de-DE", {month: "short"}));
+    new Date(2000, i, 1).toLocaleDateString(LANG, {month: "short"}));
   const skip = opts.skip || 1;
+  const fmt = v => opts.fmt ? opts.fmt(v) : Math.round(v).toLocaleString(LANG);
+  const lines = (v, i) => {
+    if (opts.tipLines) return opts.tipLines(v, i);
+    const out = [fmt(v)];
+    if (total > 0) {
+      const share = Math.round(v / total * 1000) / 10;
+      out.push(v > 0 && share === 0 ? t("stats.tip_share_tiny")
+        : t("stats.tip_share", {pct: share.toLocaleString(LANG)}));
+    }
+    return out;
+  };
   const bars = values.map((v, i) => {
     const barH = v > 0 ? Math.max(2, Math.round((v / max) * (h - 4))) : 0;
     const x = i * col + barGap / 2;
-    const label = opts.fmt ? opts.fmt(v) : Math.round(v).toLocaleString("de-DE");
     const fill = opts.colors && opts.colors[i] ? ` style="fill:${opts.colors[i]}"` : "";
-    return `<g><title>${esc(labels[i])}: ${esc(label)}</title>` +
+    const head = (opts.tipLabels && opts.tipLabels[i]) || labels[i];
+    return `<g class="statschart-col" data-tip-head="${esc(head)}" data-tip-lines="${esc(lines(v, i).join("\n"))}">` +
+      `<rect class="statschart-hit" x="${(i * col).toFixed(1)}" y="0" width="${col.toFixed(1)}" height="${h}"></rect>` +
       `<rect x="${x.toFixed(1)}" y="${h - barH}" width="${barW.toFixed(1)}" height="${barH}" rx="2" ` +
       `class="statschart-bar"${fill}></rect></g>`;
   }).join("");
@@ -20617,6 +20728,32 @@ function statsBarChartSVG(values, opts) {
   return `<svg class="statschart-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${bars}</svg>` +
     `<div class="statschart-axis">${axis}</div>`;
 }
+
+// Klick auf einen Balken: Tooltip mit den genauen Werten, bis zum naechsten
+// Klick, Tastendruck oder Scrollen (hideTip()). Ein zweiter Klick auf
+// denselben Balken schliesst ihn wieder.
+let STATS_TIP_CLOSED = null;
+function onStatsBarClick(ev) {
+  const g = ev.target.closest ? ev.target.closest(".statschart-col") : null;
+  if (!g) return;
+  if (STATS_TIP_CLOSED && STATS_TIP_CLOSED.g === g && Date.now() - STATS_TIP_CLOSED.at < 600) {
+    STATS_TIP_CLOSED = null;
+    return;
+  }
+  const svg = g.ownerSVGElement;
+  const html = `<b>${esc(g.dataset.tipHead || "")}</b>` +
+    (g.dataset.tipLines || "").split("\n").filter(Boolean).map(l => `<span>${esc(l)}</span>`).join("");
+  hideTip();
+  g.classList.add("active");
+  svg.classList.add("has-active");
+  placeTip(g.querySelector(".statschart-bar"), html, false, true);
+  TIP.onHide = () => {
+    g.classList.remove("active");
+    svg.classList.remove("has-active");
+    STATS_TIP_CLOSED = {g, at: Date.now()};
+  };
+}
+document.addEventListener("click", onStatsBarClick);
 
 // Gruppierung der Aktionen nach Bereich; Reihenfolge = Anzeigereihenfolge.
 // Unbekannte Aktionen landen in "other" und zeigen den rohen Namen.
@@ -20803,6 +20940,7 @@ function renderStatsLibrary() {
     ["stats.lib_cov_ignored", cov.ignored, true],
   ].filter(c => c[2]).map(([label, count]) => ({name: t(label), count, pct: pct(count, L.total)}));
 
+  const tracksFmt = v => v === 1 ? t("stats.tip_track_one") : t("stats.tip_tracks", {count: n(v)});
   const added = L.added;
   const addedLabels = added.months.map(m => m.month.slice(5) + "/" + m.month.slice(2, 4));
   const yearsLabels = L.years.map(y => String(y.year));
@@ -20829,20 +20967,25 @@ function renderStatsLibrary() {
     <div class="stats-charts">
       <div class="stats-chartbox">
         <h4>${esc(t("stats.lib_years_title"))}</h4>
-        ${L.years.length ? statsBarChartSVG(L.years.map(y => y.tracks), {labels: yearsLabels, skip: Math.ceil(L.years.length / 12), barGap: 2})
+        ${L.years.length ? statsBarChartSVG(L.years.map(y => y.tracks), {labels: yearsLabels, skip: Math.ceil(L.years.length / 12), barGap: 2, fmt: tracksFmt})
                          : `<div class="stats-empty">${esc(t("stats.no_data"))}</div>`}
       </div>
       <div class="stats-chartbox">
         <h4>${esc(t("stats.lib_bpm_title"))}</h4>
-        ${statsBarChartSVG(L.bpm.map(b => b.tracks), {labels: L.bpm.map(b => String(b.from)), barGap: 2})}
+        ${statsBarChartSVG(L.bpm.map(b => b.tracks), {labels: L.bpm.map(b => String(b.from)), barGap: 2, fmt: tracksFmt,
+          tipLabels: L.bpm.map((b, i) => i === 0 ? t("stats.tip_bpm_under", {to: L.bpm[1] ? L.bpm[1].from : b.from + 10})
+            : i === L.bpm.length - 1 ? t("stats.tip_bpm_over", {from: b.from})
+            : t("stats.tip_bpm_range", {from: b.from, to: L.bpm[i + 1].from - 1}))})}
       </div>
       <div class="stats-chartbox">
         <h4>${esc(t("stats.lib_keys_title"))}</h4>
-        ${statsBarChartSVG(keyVals, {labels: keyOrder.map(k => keyLabel(k)), colors: keyColors, skip: 2, barGap: 2})}
+        ${statsBarChartSVG(keyVals, {labels: keyOrder.map(k => keyLabel(k)), colors: keyColors, skip: 2, barGap: 2, fmt: tracksFmt,
+          tipLabels: keyOrder.map(k => keyLabel(k) === k ? k : `${keyLabel(k)} (${k})`)})}
       </div>
       <div class="stats-chartbox">
         <h4>${esc(t("stats.lib_added_title"))}</h4>
-        ${statsBarChartSVG(added.months.map(m => m.tracks), {labels: addedLabels, skip: 3, barGap: 2})}
+        ${statsBarChartSVG(added.months.map(m => m.tracks), {labels: addedLabels, skip: 3, barGap: 2, fmt: tracksFmt,
+          tipLabels: added.months.map(m => statsMonthName(m.month.slice(0, 4), +m.month.slice(5, 7)))})}
       </div>
     </div>
     <div class="stats-section">
@@ -20877,6 +21020,7 @@ function renderStatsUsage() {
     Object.values(m.actions).reduce((a, b) => a + b, 0));
   const monthListen = year.months.map(m => m.listen_seconds);
   const actionsTotal = Object.values(year.actions).reduce((a, b) => a + b, 0);
+  const monthNames = year.months.map((_, i) => statsMonthName(statsYear, i + 1));
   body.innerHTML = `
     <div class="stats-kpis">
       <div class="stats-kpi"><div class="stats-kpi-value">${actionsTotal.toLocaleString("de-DE")}</div>
@@ -20887,11 +21031,14 @@ function renderStatsUsage() {
     <div class="stats-charts">
       <div class="stats-chartbox">
         <h4>${esc(t("stats.chart_actions_title"))}</h4>
-        ${statsBarChartSVG(monthActions)}
+        ${statsBarChartSVG(monthActions, {tipLabels: monthNames, tipLines: (v, i) => [
+          v === 1 ? t("stats.tip_action_one") : t("stats.tip_actions", {count: v.toLocaleString(LANG)}),
+          ...Object.entries(year.months[i].actions).sort((a, b) => b[1] - a[1]).slice(0, 5)
+            .map(([a, c]) => `${statsActionLabel(a)}: ${c.toLocaleString(LANG)}`)]})}
       </div>
       <div class="stats-chartbox">
         <h4>${esc(t("stats.chart_listen_title"))}</h4>
-        ${statsBarChartSVG(monthListen, {fmt: statsFmtDuration})}
+        ${statsBarChartSVG(monthListen, {fmt: statsFmtDuration, tipLabels: monthNames})}
       </div>
     </div>
     <div class="stats-section">

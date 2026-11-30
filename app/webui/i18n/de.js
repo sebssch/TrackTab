@@ -1535,11 +1535,19 @@ const I18N_DE = {
   "convert.group_rekordbox_pending": "{count} konvertiert, Rekordbox-Pfad vorgemerkt – über „Rekordbox abgleichen“ schreiben",
 
   // ── ZIP-Export (Mehrfachauswahl) ─────────────────────────────────────
-  "export_zip.title": "Als ZIP exportieren",
+  "export_zip.title": "ZIP-Export",
   "export_zip.rename_toggle_label": "Dateien im Export umbenennen",
   "export_zip.rename_toggle_help": "Nur die Namen im ZIP-Archiv folgen dem Muster – die Originaldateien in der Bibliothek bleiben unverändert.",
   "export_zip.pattern_label": "Namensmuster",
   "export_zip.confirm": "Exportieren",
+  "export_zip.view_tracks": "{count} Tracks der aktuellen Ansicht",
+  "export_zip.none": "Keine exportierbaren Dateien in der Ansicht.",
+  "export_zip.toast_preparing": "ZIP-Export: {count} Tracks werden vorbereitet …",
+  "export_zip.toast_running": "ZIP-Export: {done} von {total} Dateien · {size} …",
+  "export_zip.toast_done": "ZIP-Export fertig: {count} Dateien · {size}",
+  "export_zip.toast_aborted": "ZIP-Export abgebrochen.",
+  "export_zip.toast_failed": "ZIP-Export fehlgeschlagen: {error}",
+  "export_zip.toast_no_status": "ZIP-Export: kein Stand vom Server – den Download im Browser prüfen.",
 
   // ── Statistik ────────────────────────────────────────────────────────
   "stats.title": "Statistik",
@@ -1573,6 +1581,15 @@ const I18N_DE = {
   "stats.lib_care_title": "Pflege",
   "stats.lib_care_issues": "Tracks mit Tag-Auffälligkeiten",
   "stats.lib_care_dupes": "Duplikat-Gruppen (Tracks)",
+  "stats.tip_share": "{pct} % vom Gesamt",
+  "stats.tip_tracks": "{count} Tracks",
+  "stats.tip_share_tiny": "unter 0,1 % vom Gesamt",
+  "stats.tip_track_one": "1 Track",
+  "stats.tip_action_one": "1 Aktion",
+  "stats.tip_actions": "{count} Aktionen",
+  "stats.tip_bpm_range": "{from}–{to} BPM",
+  "stats.tip_bpm_under": "unter {to} BPM",
+  "stats.tip_bpm_over": "ab {from} BPM",
   "stats.year_label": "Jahr",
   "stats.rebuild_button": "Neu berechnen",
   "stats.rebuild_running": "Wird neu berechnet …",
@@ -1710,6 +1727,8 @@ const I18N_DE = {
 
   // Playlist-Generator (generator.js)
   "gen.new": "Neuer Playlist-Generator",
+  "gen.header_badge": "Generator-Playlist",
+  "gen.header_badge_title": "Vom Playlist-Generator erstellt — bearbeiten lässt sie sich in der Ansicht „Bearbeiten“",
   "gen.dialog_new": "Neuer Playlist-Generator",
   "gen.settings": "Einstellungen",
   "gen.fill": "Füllen",

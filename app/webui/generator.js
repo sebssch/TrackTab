@@ -183,7 +183,10 @@ function syncGeneratorPane() {
   const pane = document.getElementById("generatorPane");
   const view = String(state.view || "");
   const node = view.startsWith("gen:") ? PLAYLISTS.find(n => n.id === view.slice(4)) : null;
-  if (!node || !pane) {
+  // Den Generator gibt es nur in Bearbeiten (Nutzervorgabe). In DJ und Player
+  // zeigt render() die Belegung wie eine normale Playlist (listPositionMap(),
+  // Kopfzeile mit Hinweis "Generator-Playlist", siehe renderPlaylistHeader()).
+  if (!node || !pane || state.layout !== "edit") {
     if (GEN) genFlushSave();
     GEN = null;
     delete document.body.dataset.gen;

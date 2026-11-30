@@ -400,7 +400,9 @@ Berechnet wird beim Start des Programms und jedes Mal, wenn du die Liste im Baum
 
 Der Playlist-Generator baut dir ein Set entlang einer **Energiekurve**. Du legst ihn über das Kurven-Symbol oben im Listenbaum an (neben „Neue Smart Playlist“). Er erscheint dann wie eine Playlist im Baum. Jeder Generator merkt sich seine Einstellungen und Tracks, du kannst also mehrere anlegen, zum Beispiel „Warm-up Freitag“ und „Peak“.
 
-Wählst du einen Generator aus, siehst du statt der Tabelle:
+Den Generator selbst gibt es nur in der Ansicht **Bearbeiten**. In **DJ** und **Player** zeigt er seine Tracks wie eine normale Playlist in Slot-Reihenfolge, neben dem Namen steht „Generator-Playlist“.
+
+Wählst du in „Bearbeiten“ einen Generator aus, siehst du statt der Tabelle:
 
 - **Einstellungen** (einklappbar):
   - **Liederpool:** aus welchen Tracks der Generator wählt. Du schreibst ihn wie eine Suche in der Suchleiste, z. B. `/Genre House /BPM 120-128 /Add 30d` (siehe [Suchen und filtern](#suchen-und-filtern)). Über **Erweitert** klappst du dieselben Parameter als Eingabefelder auf. Ausgeblendete Tracks bleiben standardmäßig draußen (`/No /Ausgeblendet`, unter **Ausgeblendet** steht „nein“) — mit „egal“ zählen sie mit, mit „ja“ wählt der Generator nur aus ihnen. Darunter steht, wie viele Tracks gerade im Pool sind.
@@ -596,7 +598,7 @@ Alle Aktionen lassen sich auch auf eine Mehrfachauswahl anwenden (Checkboxen lin
 
 *Sammelleiste bei Mehrfachauswahl.*
 
-Ein eigenes Symbol in der Sammelleiste (Datei mit Pfeil nach unten) exportiert die Auswahl als ZIP-Archiv. Ein Dialog fragt dabei, ob die Dateien innerhalb des Archivs nach dem Namensmuster aus den Einstellungen umbenannt werden sollen (Vorschlag vorausgefüllt, frei editierbar) — betrifft nur die Namen im ZIP, die Originaldateien in deiner Bibliothek bleiben unverändert.
+Ein eigenes Symbol in der Sammelleiste (Datei mit Pfeil nach unten) exportiert die Auswahl als ZIP-Archiv. Dasselbe steht als „ZIP-Export“ im Menü **Export** der Kopfzeile: ohne Auswahl nimmt es wie CSV und Playlist alle Tracks der aktuell gefilterten Ansicht (der Dialog nennt Anzahl und Gesamtgröße). Der Download startet sofort; ein Hinweis unten zeigt, wie viele Dateien schon gepackt sind, und meldet, wenn der Export fertig ist. Ein Dialog fragt dabei, ob die Dateien innerhalb des Archivs nach dem Namensmuster aus den Einstellungen umbenannt werden sollen (Vorschlag vorausgefüllt, frei editierbar) — betrifft nur die Namen im ZIP, die Originaldateien in deiner Bibliothek bleiben unverändert.
 
 ## Anhören mit Wellenform
 
@@ -1083,6 +1085,8 @@ Der Button „Statistik" in der Kopfzeile zeigt eine Jahres-/Monats-Auswertung: 
 *Statistik, Reiter „Bibliothek“: Formate, Tag-Vollständigkeit, Jahrgänge und BPM-Verteilung.*
 
 Der Reiter „Bibliothek" im Statistik-Fenster zeigt stattdessen eine Momentaufnahme des Bestands: Trackzahl, Spielzeit, Speicherbedarf und durchschnittliche Länge, Formate, Tag-Vollständigkeit (wie viele Tracks Cover, Genre, BPM, Tonart, Jahr und Albuminterpret haben), Jahrgänge, BPM- und Tonart-Verteilung sowie die Zugänge pro Monat und Jahr laut Music.app. Dazu kommen die Abdeckung (in Rekordbox, in Playlisten, in Merklisten, ausgeblendet, als korrekt bestätigt) und Pflegehinweise (Tag-Auffälligkeiten, Duplikat-Gruppen). Tracks ohne Hinzufüge-Datum aus Music.app fehlen bei den Zugängen und werden dort ausdrücklich genannt. Dieselben Zahlen gibt `./run.command stats` im Terminal aus.
+
+Ein Klick auf einen Balken eines Diagramms (in beiden Reitern) zeigt die genauen Werte: Zeitraum bzw. Bereich, Anzahl und Anteil am Gesamt, bei „Aktionen pro Monat“ zusätzlich die häufigsten Aktionen des Monats. Ein zweiter Klick auf denselben Balken oder ein Klick daneben schließt den Hinweis.
 
 Ist Rekordbox in den Einstellungen ausgewählt, wird die Historie aus Rekordbox geladen und man erhält ebenfalls eine Statistik.
 
