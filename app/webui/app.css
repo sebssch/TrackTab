@@ -413,6 +413,14 @@
      frueheren Statuszeile ueber der Einzelprüfungen-Tabelle. */
   .toast.progress { padding-bottom:10px; }
   .toast.progress.closable { padding-right:40px; position:relative; }
+  /* Zeitleiste am unteren Rand: zeigt, wann ein Toast von selbst verschwindet
+     (startToastTimer(), Dauer kommt von dort). Sticky/warn/error haben keine. */
+  .toast.timed { position:relative; overflow:hidden; }
+  .toast.progress.timed { padding-bottom:13px; }
+  .toast-timer { position:absolute; left:0; right:0; bottom:0; height:3px;
+                 background:rgba(255,255,255,.6); transform-origin:left;
+                 animation:toastTimer linear forwards; }
+  @keyframes toastTimer { to { transform:scaleX(0); } }
   .toast-bar { margin-top:9px; height:4px; border-radius:2px;
                background:rgba(255,255,255,.3); overflow:hidden; }
   .toast-bar i { display:block; height:100%; width:0%; background:#3ecf6e;
@@ -2834,6 +2842,11 @@ select.geninput { appearance:none; -webkit-appearance:none; background-image:var
            border-top:1px solid var(--line); }
 .genfill { margin-left:auto; color:var(--dim); font-variant-numeric:tabular-nums; }
 .genfill b { color:var(--accent); font-size:15px; }
+.genplaytime { display:inline-flex; align-items:center; gap:6px; color:var(--dim);
+               font-variant-numeric:tabular-nums; white-space:nowrap; }
+.genplaytime svg { width:15px; height:15px; }
+.genplaytime span:last-child { color:var(--fg); }
+.genplaytime.loading { opacity:.55; }
 /* Uebergaenge: neutral wie die uebrigen Abschnitte, nur durch eine Linie
    abgesetzt -- keine eigene Signalfarbe mehr. */
 /* Uebergaenge und Stimmung als eigene Abschnitte: Titel links oben, darunter
@@ -3015,7 +3028,7 @@ canvas.wave.genwave { flex:1 1 220px; min-width:120px; height:40px; border-radiu
 :root { --dj-light:0; --dj-screen:#0d0f13; --dj-beat:rgba(255,255,255,.28); --dj-beat-edit:rgba(255,255,255,.55);
         --dj-bar:rgba(255,77,79,.8); --dj-bar-edit:#ff4d4f; --dj-text:rgba(255,255,255,.65); --dj-head:#fff;
         --dj-shade:rgba(13,15,19,.55); --dj-label-bg:rgba(13,15,19,.72); --dj-label-fg:#8cc4ff;
-        --dj-tempo:#c8f03c; --dj-tempo-bg:#33400c; --dj-tempo-fg:#dcff6a; --dj-ramp:rgba(200,240,60,.09); --dj-anchor:#c8f03c; --dj-loop:rgba(255,190,60,.22); --dj-loop-faint:rgba(255,190,60,.1); --dj-loop-line:#ffbe3c;
+        --dj-tempo:#c8f03c; --dj-tempo-bg:#33400c; --dj-tempo-fg:#dcff6a; --dj-ramp:rgba(200,240,60,.09); --dj-anchor:#c8f03c; --dj-loop:rgba(255,190,60,.22); --dj-loop-faint:rgba(255,190,60,.1); --dj-loop-line:#ffbe3c; --dj-vocal:#38bdf8;
         --dj-window:rgba(255,255,255,.5); --dj-selected:#fff;
         --dj-meter-low:#4a8cf0; --dj-meter-ok:#3ecf6a; --dj-meter-hot:#f0b030; --dj-meter-over:#ff4d4f;
         --dj-meter-off:rgba(255,255,255,.08); --dj-meter-int:#e2d8ff;
@@ -3024,7 +3037,7 @@ canvas.wave.genwave { flex:1 1 220px; min-width:120px; height:40px; border-radiu
         --dj-light:1; --dj-screen:#eef1f5; --dj-beat:rgba(20,24,32,.22); --dj-beat-edit:rgba(20,24,32,.5);
         --dj-bar:rgba(210,40,45,.75); --dj-bar-edit:#d0282d; --dj-text:rgba(20,24,32,.72); --dj-head:#14181f;
         --dj-shade:rgba(238,241,245,.62); --dj-label-bg:rgba(238,241,245,.88); --dj-label-fg:#1d5fa8;
-        --dj-tempo:#5f7d00; --dj-tempo-bg:#e6f4bd; --dj-tempo-fg:#3d5200; --dj-ramp:rgba(110,150,0,.1); --dj-anchor:#5f7d00; --dj-loop:rgba(217,130,0,.2); --dj-loop-faint:rgba(217,130,0,.1); --dj-loop-line:#c97a00;
+        --dj-tempo:#5f7d00; --dj-tempo-bg:#e6f4bd; --dj-tempo-fg:#3d5200; --dj-ramp:rgba(110,150,0,.1); --dj-anchor:#5f7d00; --dj-loop:rgba(217,130,0,.2); --dj-loop-faint:rgba(217,130,0,.1); --dj-loop-line:#c97a00; --dj-vocal:#0a7fc2;
         --dj-window:rgba(20,24,32,.45); --dj-selected:#14181f;
         --dj-meter-low:#1d64c8; --dj-meter-ok:#1f9d45; --dj-meter-hot:#c98a00; --dj-meter-over:#d0282d;
         --dj-meter-off:rgba(20,24,32,.09); --dj-meter-int:#3b1d99;
@@ -3034,7 +3047,7 @@ canvas.wave.genwave { flex:1 1 220px; min-width:120px; height:40px; border-radiu
         --dj-light:1; --dj-screen:#eef1f5; --dj-beat:rgba(20,24,32,.22); --dj-beat-edit:rgba(20,24,32,.5);
         --dj-bar:rgba(210,40,45,.75); --dj-bar-edit:#d0282d; --dj-text:rgba(20,24,32,.72); --dj-head:#14181f;
         --dj-shade:rgba(238,241,245,.62); --dj-label-bg:rgba(238,241,245,.88); --dj-label-fg:#1d5fa8;
-        --dj-tempo:#5f7d00; --dj-tempo-bg:#e6f4bd; --dj-tempo-fg:#3d5200; --dj-ramp:rgba(110,150,0,.1); --dj-anchor:#5f7d00; --dj-loop:rgba(217,130,0,.2); --dj-loop-faint:rgba(217,130,0,.1); --dj-loop-line:#c97a00;
+        --dj-tempo:#5f7d00; --dj-tempo-bg:#e6f4bd; --dj-tempo-fg:#3d5200; --dj-ramp:rgba(110,150,0,.1); --dj-anchor:#5f7d00; --dj-loop:rgba(217,130,0,.2); --dj-loop-faint:rgba(217,130,0,.1); --dj-loop-line:#c97a00; --dj-vocal:#0a7fc2;
         --dj-window:rgba(20,24,32,.45); --dj-selected:#14181f;
         --dj-meter-low:#1d64c8; --dj-meter-ok:#1f9d45; --dj-meter-hot:#c98a00; --dj-meter-over:#d0282d;
         --dj-meter-off:rgba(20,24,32,.09); --dj-meter-int:#3b1d99;
@@ -3138,6 +3151,14 @@ canvas.dj-zoom { height:220px; cursor:grab; }
 .dj-wavesrc { position:absolute; right:6px; top:63px; display:flex; padding:1px; border-radius:6px; background:var(--dj-label-bg); color:var(--dj-text); cursor:help; }
 .dj-wavesrc[hidden] { display:none; }
 .dj-wavesrc img { width:26px; height:26px; display:block; border-radius:5px; }
+/* Vocal-Leiste: Herkunft bzw. Zustand, links neben der Waveform-Quelle; Klick = Reiter Info. */
+.dj-vocalsrc { position:absolute; right:40px; top:63px; width:28px; height:28px; display:flex; align-items:center; justify-content:center;
+  border-radius:6px; background:var(--dj-label-bg); color:var(--dj-vocal); cursor:pointer; }
+.dj-vocalsrc[hidden] { display:none; }
+.dj-vocalsrc svg { width:16px; height:16px; }
+.dj-vocalsrc.empty { color:var(--dj-text); opacity:.6; }
+.dj-vocalsrc.busy svg { animation:djVocalPulse 1.2s ease-in-out infinite; }
+@keyframes djVocalPulse { 50% { opacity:.3; } }
 .dj-zoombtns { position:absolute; left:6px; bottom:30px; display:flex; flex-direction:column; gap:3px; }
 .dj-zoombtns .dj-btn { min-width:26px; height:26px; padding:0; opacity:.9; }
 .dj-banner { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:7px 10px; border-radius:8px; font-size:13px;

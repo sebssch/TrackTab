@@ -162,6 +162,24 @@ CREATE TABLE IF NOT EXISTS waveform_color (
     ts    REAL
 );
 
+-- Vocal-Leiste der DJ-Ansicht: Stufe 0-4 je Abschnitt (1 Byte je Wert, rate =
+-- Werte je Sekunde). origin 'rekordbox' = PVDI aus Rekordbox' .2EX, auf
+-- Rekordbox' Zeitachse (Versatz zieht erst _dj_track_payload() ab), stamp =
+-- rekordbox.track_stamps()-Wert. origin 'tracktab' = eigene Acapella-Analyse
+-- (vocals.py), auf TrackTabs Zeitachse, stamp = vocals.stamp() (Regel +
+-- Trennmodell); pushed = "<Pruefsumme eigene>|<Pruefsumme in Rekordbox>" beim
+-- letzten Schreiben dorthin (vocals.pending()). Beide Zeilen bleiben stehen.
+CREATE TABLE IF NOT EXISTS vocals (
+    path   TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    rate   REAL,
+    levels BLOB,
+    stamp  TEXT,
+    pushed TEXT,
+    ts     REAL,
+    PRIMARY KEY (path, origin)
+);
+
 -- Bulk-Cache: welche Pfade zuletzt in der Rekordbox-Sammlung gefunden
 -- wurden. Kein Nutzer-Toggle wie ignored/favorites/corrected, sondern ein
 -- Abgleichsergebnis -- wird bei jedem vollen Abgleich komplett ersetzt
@@ -687,7 +705,7 @@ def is_current(cache: dict, path: str, size: int, mtime: float) -> bool:
 # wurde. Bewusst NICHT dabei: dj_track und autocue_log (Nutzerdaten),
 # rb_snapshot (Rekordbox' Stand, nicht unserer) und alles, was am Pfad statt
 # am Inhalt haengt (rekordbox, music_added, Playlisten, Markierungen).
-_AUDIO_TABLES = ("genremood", "phrases", "waveform", "waveform_color", "grid_tempo")
+_AUDIO_TABLES = ("genremood", "phrases", "waveform", "waveform_color", "grid_tempo", "vocals")
 
 
 def drop_replaced_measurements(conn: sqlite3.Connection, rows: list[dict]) -> list[str]:
@@ -945,7 +963,7 @@ _PATH_TABLES = ("files", "ignored", "corrected", "waveform",
                 "rekordbox", "rekordbox_pending", "rekordbox_stem_pending",
                 "music_added", "cover_cache", "playlist_items", "dup_dismissed", "ignored_issues", "genremood", "user_tags", "mood_edit",
                 "phrases", "dj_track", "waveform_color", "grid_tempo", "rb_snapshot", "autocue_log",
-                "playlist_link_items")
+                "playlist_link_items", "vocals")
 
 
 def move_path(conn: sqlite3.Connection, old_path: str, new_path: str) -> bool:
@@ -1102,7 +1120,8 @@ def reconcile_case_renames(conn: sqlite3.Connection,
 # Daten. Ohne 'files'-Zeile sind sie unerreichbarer Ballast, und sie lassen
 # sich jederzeit neu berechnen bzw. abgleichen.
 _PRUNE_TABLES = ("files", "waveform", "rekordbox", "rekordbox_pending",
-                  "rekordbox_stem_pending", "music_added", "genremood", "phrases", "waveform_color", "grid_tempo", "rb_snapshot")
+                  "rekordbox_stem_pending", "music_added", "genremood", "phrases", "waveform_color", "grid_tempo", "rb_snapshot",
+                  "vocals")
 
 
 def prune_missing(conn: sqlite3.Connection, existing: set[str]) -> list[str]:
@@ -2237,6 +2256,49 @@ def waveform_color_get(conn: sqlite3.Connection, path: str, mtime: float, style:
 def waveform_color_put(conn: sqlite3.Connection, path: str, mtime: float, style: str, data: bytes) -> None:
     conn.execute("INSERT OR REPLACE INTO waveform_color (path, mtime, style, data, ts) VALUES (?, ?, ?, ?, ?)",
                  (path, mtime, style, data, time.time()))
+    conn.commit()
+
+
+def vocals_get(conn: sqlite3.Connection, path: str) -> dict:
+    """Alle Vocal-Zeilen eines Pfads, {origin: {rate, levels, stamp, ts}}."""
+    return {r["origin"]: {"rate": r["rate"], "levels": r["levels"] or b"",
+                          "stamp": r["stamp"] or "", "pushed": r["pushed"] or "", "ts": r["ts"]}
+            for r in conn.execute("SELECT origin, rate, levels, stamp, pushed, ts FROM vocals "
+                                  "WHERE path = ?", (path,))}
+
+
+def vocals_all(conn: sqlite3.Connection, origin: str) -> dict[str, dict]:
+    """{pfad: {levels, stamp, pushed}} aller Zeilen einer Herkunft."""
+    return {r["path"]: {"levels": r["levels"] or b"", "stamp": r["stamp"] or "",
+                        "pushed": r["pushed"] or ""}
+            for r in conn.execute("SELECT path, levels, stamp, pushed FROM vocals WHERE origin = ?",
+                                  (origin,))}
+
+
+def vocals_set_pushed(conn: sqlite3.Connection, path: str, pushed: str) -> None:
+    conn.execute("UPDATE vocals SET pushed = ? WHERE path = ? AND origin = 'tracktab'",
+                 (pushed, path))
+    conn.commit()
+
+
+def vocals_stamps(conn: sqlite3.Connection, origin: str) -> dict[str, str]:
+    """{pfad: stamp} aller Zeilen einer Herkunft -- fuer den Abgleich."""
+    return {r[0]: r[1] or "" for r in conn.execute(
+        "SELECT path, stamp FROM vocals WHERE origin = ?", (origin,))}
+
+
+def vocals_put(conn: sqlite3.Connection, path: str, origin: str, rate: float,
+               levels: bytes, stamp: str, *, commit: bool = True) -> None:
+    # Neue Messung: was nach Rekordbox ging, gilt fuer sie nicht mehr (pushed leer).
+    conn.execute("INSERT OR REPLACE INTO vocals (path, origin, rate, levels, stamp, pushed, ts) "
+                 "VALUES (?, ?, ?, ?, ?, '', ?)", (path, origin, float(rate), bytes(levels),
+                                                   stamp or "", time.time()))
+    if commit:
+        conn.commit()
+
+
+def vocals_delete(conn: sqlite3.Connection, path: str, origin: str) -> None:
+    conn.execute("DELETE FROM vocals WHERE path = ? AND origin = ?", (path, origin))
     conn.commit()
 
 

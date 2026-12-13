@@ -43,6 +43,12 @@ var GEN_PEAKS;
 // geleert beim Oeffnen eines Generators (neuer Stand aus der DJ-Ansicht) und
 // von refreshWaveColors() (anderer Wellenform-Stil).
 var GEN_EXTRAS;
+// Je Pfad TrackTabs Phrasen fuer die Set-Spielzeit (genPlaytime()), in EINER
+// Anfrage fuer alle belegten Slots (/api/wave-phrases-batch). genSlotExtras()
+// nimmt sie von hier, statt je Slot neu zu fragen. Geleert beim Oeffnen eines
+// Generators wie GEN_EXTRAS. GEN_PHRASES_LOADING = laufende Sammelanfrage.
+var GEN_PHRASES;
+var GEN_PHRASES_LOADING;
 // Slot-Nummer, die gerade gezogen wird (undefined/-1 = keiner).
 var GEN_DRAG_FROM;
 
@@ -201,6 +207,7 @@ function syncGeneratorPane() {
   if (!GEN || GEN.id !== node.id) {
     if (GEN) genFlushSave();
     GEN_EXTRAS = null;   // Cues/Phrasen koennen sich in der DJ-Ansicht geaendert haben
+    GEN_PHRASES = null;
     const cfg = genParseConfig(node);
     GEN = {id: node.id, cfg, tracks: genTracksFromItems(node.id, cfg),
            seed: (Math.random() * 2 ** 31) >>> 0, saveTimer: null};
@@ -495,6 +502,7 @@ function genRender() {
     <div class="genslots" id="genSlots">${genSlotsHtml()}</div>
     <button type="button" class="act small genaddslot" data-act="addslot">${genIcon("plus")}<span>${esc(t("gen.add_slot"))}</span></button>`;
   genBindPool();
+  genLoadPlaytimePhrases();
   genMountSlotWaves();
 }
 
@@ -529,7 +537,105 @@ function genPlanHeadHtml() {
         <button type="button" data-act="count-inc" title="${esc(t("gen.slot_more"))}"${cfg.slots.length >= 200 ? " disabled" : ""}>+</button>
       </span>
       <span class="genfill"><b>${filled}</b>/${cfg.slots.length}</span>
+      ${genPlaytimeHtml()}
     </div>`;
+}
+
+// ── Set-Spielzeit ─────────────────────────────────────────────────────────
+// Einzige Stelle mit der Regel. Je Track, aus TrackTabs Phrasen (Drop =
+// chorus, Breakdown = down bzw. bridge):
+//   voll = Ende Intro -> Anfang Outro (Intro/Outro liegen beim Mixen ueber
+//          dem Nachbartrack und zaehlen deshalb nicht),
+//   a    = Ende Intro -> Anfang des ersten Breakdowns nach Drop 1,
+//   b    = Anfang dieses Breakdowns -> Anfang Outro,
+//   halb = Mittel aus a und b (Nutzervorgabe; rechnerisch = voll / 2, a und b
+//          stehen zur Info im Tooltip).
+// Ohne Phrasen zaehlt die volle Laenge (Nutzervorgabe), halb = Haelfte davon.
+function genPlaytime(r, phrases) {
+  const du = Number(r.du) || 0;
+  const plain = {full: du, half: du / 2, a: du / 2, b: du / 2, measured: false};
+  const ph = (phrases || []).filter(p => isFinite(p.start) && isFinite(p.end) && p.end > p.start)
+    .sort((x, y) => x.start - y.start);
+  if (!ph.length) return plain;
+  let i = 0;
+  while (i < ph.length && ph[i].kind === "intro") i++;
+  const start = i > 0 ? ph[i - 1].end : ph[0].start;
+  let j = ph.length;
+  while (j > i && ph[j - 1].kind === "outro") j--;
+  const end = j < ph.length ? ph[j].start : Math.min(ph[ph.length - 1].end, du || Infinity);
+  const full = end - start;
+  if (!(full > 0)) return plain;
+  const drop = ph.findIndex(p => p.kind === "chorus");
+  const brk = drop < 0 ? null : ph.slice(drop + 1).find(p => p.kind === "down" || p.kind === "bridge");
+  const bd = brk && brk.start > start && brk.start < end ? brk.start : start + full / 2;
+  const a = bd - start, b = end - bd;
+  return {full, half: (a + b) / 2, a, b, measured: true};
+}
+
+function genPlaytimeSum() {
+  const sum = {full: 0, half: 0, a: 0, b: 0, total: 0, missing: 0};
+  for (const r of GEN.tracks) {
+    if (!r) continue;
+    const pt = genPlaytime(r, GEN_PHRASES && GEN_PHRASES.get(r.p));
+    sum.full += pt.full; sum.half += pt.half; sum.a += pt.a; sum.b += pt.b;
+    sum.total++;
+    if (!pt.measured) sum.missing++;
+  }
+  return sum;
+}
+
+function genPlaytimeInner(sum) {
+  return `${genIcon("clock")}<span class="genlbl">${esc(t("gen.playtime_label"))}</span>` +
+    `<span>${esc(t("gen.playtime", {full: statsFmtDuration(sum.full), half: statsFmtDuration(sum.half)}))}</span>`;
+}
+
+function genPlaytimeTitle(sum) {
+  let title = t("gen.playtime_title", {a: statsFmtDuration(sum.a), b: statsFmtDuration(sum.b)});
+  if (sum.missing) title += " " + t("gen.playtime_missing", {missing: sum.missing, total: sum.total});
+  return title;
+}
+
+function genPlaytimeHtml() {
+  const sum = genPlaytimeSum();
+  return `<span class="genplaytime${GEN_PHRASES_LOADING ? " loading" : ""}" title="${esc(genPlaytimeTitle(sum))}">` +
+    genPlaytimeInner(sum) + `</span>`;
+}
+
+// Nur den Wert neu setzen, ohne Kopf oder Liste neu zu bauen.
+function genUpdatePlaytime() {
+  const el = document.querySelector("#generatorPane .genplaytime");
+  if (!el || !GEN) return;
+  const sum = genPlaytimeSum();
+  el.innerHTML = genPlaytimeInner(sum);
+  el.title = genPlaytimeTitle(sum);
+  el.classList.toggle("loading", !!GEN_PHRASES_LOADING);
+}
+
+// Phrasen der belegten Slots nachladen, die noch fehlen -- eine Anfrage.
+function genLoadPlaytimePhrases() {
+  if (!GEN || !apiMode) return;
+  if (!GEN_PHRASES) GEN_PHRASES = new Map();
+  const paths = [...new Set(GEN.tracks.filter(Boolean).map(r => r.p))]
+    .filter(p => !GEN_PHRASES.has(p));
+  if (!paths.length || GEN_PHRASES_LOADING) return;
+  const cache = GEN_PHRASES;
+  const run = GEN_PHRASES_LOADING = fetch("/api/wave-phrases-batch", {method: "POST",
+    headers: {"Content-Type": "application/json"}, body: JSON.stringify({paths})})
+    .then(res => res.ok ? res.json() : null)
+    .then(data => {
+      // Auch Pfade ohne Antwort merken (unbekannt/fehlend), sonst fragt jeder
+      // Neuaufbau erneut.
+      const got = (data && data.phrases) || {};
+      for (const p of paths) cache.set(p, got[p] || []);
+    })
+    .catch(() => { /* ohne Phrasen zaehlt die volle Laenge */ })
+    .finally(() => {
+      if (GEN_PHRASES_LOADING === run) GEN_PHRASES_LOADING = null;
+      genUpdatePlaytime();
+      // Inzwischen neu belegte Slots nachholen.
+      if (GEN && GEN.tracks.some(r => r && GEN_PHRASES && !GEN_PHRASES.has(r.p))) genLoadPlaytimePhrases();
+    });
+  genUpdatePlaytime();
 }
 
 // ── Eigene Kurven ─────────────────────────────────────────────────────────
@@ -823,6 +929,8 @@ function genRenderBody() {
   genMountSlotWaves();
   const fill = document.querySelector("#generatorPane .genfill");
   if (fill) fill.innerHTML = `<b>${GEN.tracks.filter(Boolean).length}</b>/${GEN.cfg.slots.length}`;
+  genUpdatePlaytime();
+  genLoadPlaytimePhrases();
 }
 
 // ── Bedienung ─────────────────────────────────────────────────────────────
@@ -942,15 +1050,20 @@ function genMountSlotWaves() {
 async function genSlotExtras(path) {
   const q = encodeURIComponent(path);
   const json = url => fetch(url).then(res => res.ok ? res.json() : null).catch(() => null);
+  // Phrasen kommen meist schon aus der Sammelanfrage der Set-Spielzeit.
+  if (GEN_PHRASES_LOADING) await GEN_PHRASES_LOADING;
+  const known = GEN_PHRASES && GEN_PHRASES.get(path);
   const [color, extras, phr] = await Promise.all([
     json("/api/wave-color?path=" + q),
     rekordboxExtrasFor(path).catch(() => null),
-    json("/api/wave-phrases?path=" + q),
+    known ? {phrases: known} : json("/api/wave-phrases?path=" + q),
   ]);
+  const phrases = (phr && phr.phrases) || [];
+  if (!known && GEN_PHRASES) GEN_PHRASES.set(path, phrases);
   return {
     waveform: (color && color.waveform) || null,
     cues: extras && extras.available ? extras.cues || [] : [],
-    phrases: (phr && phr.phrases) || [],
+    phrases,
   };
 }
 

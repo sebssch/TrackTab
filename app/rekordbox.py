@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import struct
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -719,6 +720,111 @@ def track_wave_detail(path: str, style: str) -> bytes | None:
         return None
 
 
+# --- Vocal-Erkennung (PVDI in ANLZ0000.2EX) --------------------------------------
+# pyrekordbox kennt den Tag nicht, er wird roh gelesen und geschrieben. Aufbau (an 5.907
+# Dateien abgelesen): Abschnittskopf 24 Byte = Tag, Kopflaenge (24), Gesamtlaenge, dann
+# u32 1024 (Samples je Wert), u16 22050 (Abtastrate), u16 1, u32 Anzahl; danach 1 Byte je
+# Wert, Stufe 0-4. Zwei Dateien trugen einen anderen Kopf (80 00 ...) mit Werten bis 255
+# -- unbekannte Kodierung, die werden uebersprungen statt geraten.
+PVDI_HOP = 1024
+PVDI_SR = 22050
+PVDI_RATE = PVDI_SR / PVDI_HOP                      # ~21,53 Werte je Sekunde
+_PVDI_HEAD = struct.pack(">IHH", PVDI_HOP, PVDI_SR, 1)
+_PVDI_LEVEL_MAX = 4
+# djmdContent.ContentLink-Bit fuer vorhandene Vocal-Daten (siehe _CONTENT_LINK_PSSI).
+_CONTENT_LINK_PVDI = 0x100000
+
+
+def _anlz_sections(data: bytes):
+    """(Tag, Start, Kopflaenge, Gesamtlaenge) aller Abschnitte einer ANLZ-Datei."""
+    if len(data) < 12 or data[:4] != b"PMAI":
+        return
+    pos = struct.unpack(">I", data[4:8])[0]
+    while pos + 12 <= len(data):
+        tag = data[pos:pos + 4]
+        lh, lt = struct.unpack(">II", data[pos + 4:pos + 12])
+        if lt < 12 or pos + lt > len(data):
+            return
+        yield tag.decode("latin-1"), pos, lh, lt
+        pos += lt
+
+
+def pvdi_parse(data: bytes) -> bytes | None:
+    """Stufen (0-4, 1 Byte je Wert) aus dem Inhalt einer .2EX. None = kein PVDI oder
+    unbekannte Kodierung."""
+    for tag, pos, lh, lt in _anlz_sections(data):
+        if tag != "PVDI":
+            continue
+        if lh != 24 or data[pos + 12:pos + 20] != _PVDI_HEAD:
+            return None
+        count = struct.unpack(">I", data[pos + 20:pos + 24])[0]
+        body = data[pos + 24:pos + lt]
+        if count != len(body) or (body and max(body) > _PVDI_LEVEL_MAX):
+            return None
+        return bytes(body)
+    return None
+
+
+def pvdi_section(levels: bytes) -> bytes:
+    """Ein fertiger PVDI-Abschnitt (Standardkopf) aus Stufen 0-4."""
+    body = bytes(min(_PVDI_LEVEL_MAX, max(0, int(v))) for v in levels)
+    return (b"PVDI" + struct.pack(">II", 24, 24 + len(body)) + _PVDI_HEAD
+            + struct.pack(">I", len(body)) + body)
+
+
+def pvdi_replace(data: bytes, levels: bytes) -> bytes:
+    """.2EX-Inhalt mit neuem PVDI-Abschnitt (ersetzt einen vorhandenen, sonst hinten
+    angehaengt). Dateilaenge im PMAI-Kopf wird nachgezogen."""
+    section = pvdi_section(levels)
+    found = next(((pos, lt) for tag, pos, _lh, lt in _anlz_sections(data) if tag == "PVDI"), None)
+    if found:
+        out = data[:found[0]] + section + data[found[0] + found[1]:]
+    else:
+        out = data + section
+    return out[:8] + struct.pack(">I", len(out)) + out[12:]
+
+
+def _content_vocals(db, content) -> bytes | None:
+    if content is None or not content.Analysed or not content.AnalysisDataPath:
+        return None
+    try:
+        data = (db.get_anlz_dir(content) / "ANLZ0000.2EX").read_bytes()
+    except OSError:
+        return None
+    return pvdi_parse(data)
+
+
+def track_vocals(path: str) -> bytes | None:
+    """Rekordbox' Vocal-Stufen eines Tracks auf SEINER Zeitachse (PVDI_RATE Werte/s).
+    None = nicht in der Sammlung, nicht analysiert oder ohne lesbares PVDI."""
+    try:
+        return _query_cached(_import_pyrekordbox(), lambda db: _content_vocals(db, _live_content(db, path)))
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+def tracks_vocals(paths) -> dict:
+    """{pfad: Stufen} fuer viele Tracks in einer Sitzung (ein Durchlauf ueber die
+    Sammlung statt je Pfad eine Abfrage). Fehlende/unlesbare fehlen im Ergebnis."""
+    want = set(paths)
+    if not want:
+        return {}
+
+    def _query(db):
+        out: dict = {}
+        for c in db.get_content():
+            p = c.FolderPath or ""
+            if p in want and p not in out and _live(c):
+                levels = _content_vocals(db, c)
+                if levels is not None:
+                    out[p] = levels
+        return out
+    try:
+        return _query_cached(_import_pyrekordbox(), _query)
+    except Exception:                                   # noqa: BLE001
+        return {}
+
+
 def _phrase_kind(mood: int, kind: int, k1: int, k2: int, k3: int) -> tuple | None:
     """Rekordbox' PSSI-Eintrag als (Art, Nummer); 0 = ohne Nummer. Stimmung
     1 = hoch (Up/Down), 2 = mittel, 3 = niedrig (beide Verse/Bridge)."""
@@ -1194,6 +1300,14 @@ def _write_analysis(db, content, beats: list[list] | None, phrases: list[dict] |
         data = anlz.build()
         AnlzFile.parse(data)               # was nicht lesbar ist, geht nicht auf die Platte
         built.append((name, data))
+    return _replace_anlz_files(db, content, anlz_dir, built, now)
+
+
+def _replace_anlz_files(db, content, anlz_dir: Path, built: list[tuple[str, bytes]], now) -> list[str]:
+    """Fertige ANLZ-Dateien ablegen: Kopie der alten nach backup/rekordbox/anlz/, dann
+    ueber eine Temp-Datei ersetzen und MD5/Groesse in contentFile nachziehen."""
+    import hashlib
+    from pyrekordbox.masterdb import models as tables
 
     backup_dir = cfgmod.resolve("backup") / "rekordbox" / "anlz" / time.strftime("%Y%m%d-%H%M%S") / content.UUID
     backup_dir.mkdir(parents=True, exist_ok=True)
@@ -1213,6 +1327,30 @@ def _write_analysis(db, content, beats: list[list] | None, phrases: list[dict] |
             if row is not None:
                 _touch(db, [row], now, Hash=hashlib.md5(data).hexdigest(), Size=len(data))
     return [name for name, _data in built]
+
+
+def _fit_vocals(levels: bytes, count: int) -> bytes:
+    """Stufen auf die Laenge bringen, die Rekordbox fuer den Track fuehrt."""
+    levels = bytes(levels)[:count]
+    return levels + bytes(count - len(levels))
+
+
+def _write_vocals(db, content, levels: bytes, now) -> list[str]:
+    """Vocal-Stufen (vocals.py, schon auf Rekordbox' Zeitachse) als PVDI in die .2EX
+    schreiben. Laenge wie Rekordbox' eigenes PVDI, sonst aus der Tracklaenge."""
+    from pyrekordbox.anlz import AnlzFile
+
+    anlz_dir = db.get_anlz_dir(content)
+    two_path = anlz_dir / "ANLZ0000.2EX"
+    if not two_path.is_file():
+        raise RuntimeError("Rekordbox hat für diesen Track keine 2EX-Datei (Vocals)")
+    data = two_path.read_bytes()
+    old = next((data[pos + 20:pos + 24] for tag, pos, lh, _lt in _anlz_sections(data)
+                if tag == "PVDI" and lh == 24), None)
+    count = struct.unpack(">I", old)[0] if old else int(round((content.Length or 0) * PVDI_RATE)) or len(levels)
+    new = pvdi_replace(data, _fit_vocals(levels, count))
+    AnlzFile.parse(new)                    # was nicht lesbar ist, geht nicht auf die Platte
+    return _replace_anlz_files(db, content, anlz_dir, [("ANLZ0000.2EX", new)], now)
 
 
 # djmdContent.ContentLink merkt sich, welche Analysedaten es gibt (an 5.884 Tracks abgelesen):
@@ -1270,9 +1408,11 @@ def _update_in(db, path: str, cues, beats, phrases, now, tags=None,
         written.append("tags")
     wants_analysis = beats is not None or phrases is not None
     was_analysed = bool(content.Analysed and content.AnalysisDataPath)
+    vocals = (authored or {}).get("vocals")
     if wants_analysis and not was_analysed and authored and authored.get("authored"):
         written += _attach_authored(db, content, row, authored, made if made is not None else [])
         skipped += [f for f, v in (("grid", beats), ("phrases", phrases)) if v and f not in written]
+        vocals = None                      # steckt schon in den eigenen Analysedateien
     elif wants_analysis and not was_analysed:
         skipped += [f for f, v in (("grid", beats), ("phrases", phrases)) if v is not None]
     elif wants_analysis:
@@ -1286,6 +1426,14 @@ def _update_in(db, path: str, cues, beats, phrases, now, tags=None,
             fields["BPM"] = int(round(Counter(round(b[2], 2) for b in beats).most_common(1)[0][0] * 100))
         _touch(db, [content], now, **fields)
         written += [f for f, v in (("grid", beats), ("phrases", phrases)) if v is not None]
+    if vocals is not None:
+        if was_analysed:
+            _write_vocals(db, content, vocals, now)
+            extra = {} if wants_analysis else {"AnalysisUpdated": str(_int_or_zero(content.AnalysisUpdated) + 1)}
+            _touch(db, [content], now, ContentLink=int(content.ContentLink or 0) | _CONTENT_LINK_PVDI, **extra)
+            written.append("vocals")
+        else:
+            skipped.append("vocals")
     # Sperren, damit Rekordbox das Geschriebene nicht neu analysiert. Noch nicht
     # analysierte Tracks nicht: das braeuchten sie erst noch. Eigene Analysedateien
     # bekommen wie bei add_track() keine Sperre.
@@ -1295,20 +1443,22 @@ def _update_in(db, path: str, cues, beats, phrases, now, tags=None,
     return {"written": written, "skipped": skipped}
 
 
-def _prepare_update(path: str, beats, phrases, lead: int | None, audio_start_ms: int) -> dict:
+def _prepare_update(path: str, beats, phrases, lead: int | None, audio_start_ms: int,
+                    vocals: bytes | None = None) -> dict:
     """Vor dem Oeffnen der master.db: Grid auf Rekordbox' Achse und, mit lead, eigene
     Analysedateien fuer den Fall, dass Rekordbox den Track noch nicht analysiert hat
     (der Server gibt lead nur dann mit, siehe _dj_rb_prepare())."""
     if lead is not None and beats:
         return _prepare_new_track(path, beats=beats, phrases=phrases, lead=lead,
-                                  audio_start_ms=audio_start_ms)
+                                  audio_start_ms=audio_start_ms, vocals=vocals)
     return {"beats": _grid_from_start(beats, audio_start_ms) if beats else beats,
-            "phrases": phrases, "authored": None, "cover": {}}
+            "phrases": phrases, "authored": None, "cover": {}, "vocals": vocals}
 
 
 def update_track(path: str, *, cues: list[dict] | None = None,
                  beats: list[list] | None = None, phrases: list[dict] | None = None,
-                 audio_start_ms: int = 0, tags=None, lead: int | None = None, row=None) -> dict:
+                 audio_start_ms: int = 0, tags=None, lead: int | None = None, row=None,
+                 vocals: bytes | None = None) -> dict:
     """
     Schreibt Bearbeitungen aus der DJ-Ansicht nach Rekordbox. Alle Zeiten schon auf
     Rekordbox' Achse; None = Feld nicht anfassen. beats: [[ms, Nummer, BPM], ...].
@@ -1318,11 +1468,12 @@ def update_track(path: str, *, cues: list[dict] | None = None,
     (wie add_track()), sofern lead (Samples, anlzwrite.lead_samples()) bekannt ist --
     sonst stehen Grid und Phrasen in "skipped".
     audio_start_ms: wo der Ton auf Rekordbox' Achse beginnt, siehe _grid_from_start().
+    vocals: Vocal-Stufen (PVDI, vocals.py) auf Rekordbox' Achse.
     Viele Tracks auf einmal: update_tracks().
     """
     _check_writable()
     pyrekordbox_mod = _import_pyrekordbox()
-    prep = _prepare_update(path, beats, phrases, lead, audio_start_ms)
+    prep = _prepare_update(path, beats, phrases, lead, audio_start_ms, vocals)
     beats = prep["beats"]
 
     def _run(db):
@@ -1355,7 +1506,7 @@ def update_tracks(items: list[dict]) -> dict:
     prepared = []
     for item in items:
         prep = _prepare_update(item["path"], item.get("beats"), item.get("phrases"),
-                               item.get("lead"), item.get("audio_start_ms") or 0)
+                               item.get("lead"), item.get("audio_start_ms") or 0, item.get("vocals"))
         prepared.append((item["path"], item.get("cues"), prep["beats"], item.get("phrases"),
                          item.get("tags"), prep, item.get("row")))
 
@@ -1441,8 +1592,9 @@ def _cover_files(path: str) -> dict[str, bytes]:
         return {}
 
 
-def _authored_analysis(path: str, beats: list[list], phrases: list[dict] | None, lead: int) -> dict:
-    """Analysedateien samt Datei-Index und Phrasen, siehe anlzwrite.build()."""
+def _authored_analysis(path: str, beats: list[list], phrases: list[dict] | None, lead: int,
+                       vocals: bytes | None = None) -> dict:
+    """Analysedateien samt Datei-Index, Phrasen und Vocals, siehe anlzwrite.build()."""
     from pyrekordbox.anlz import AnlzFile
     from . import anlzwrite
 
@@ -1455,6 +1607,9 @@ def _authored_analysis(path: str, beats: list[list], phrases: list[dict] | None,
         ext = AnlzFile.parse(files["ANLZ0000.EXT"])
         _set_pssi(ext, phrases, [int(b[0]) for b in beats])
         files["ANLZ0000.EXT"] = bytes(ext.build())
+    if vocals:
+        files["ANLZ0000.2EX"] = pvdi_replace(files["ANLZ0000.2EX"], _fit_vocals(
+            vocals, int(round(built["seconds"] * PVDI_RATE))))
     for data in files.values():
         AnlzFile.parse(data)               # was nicht lesbar ist, geht nicht auf die Platte
     return built
@@ -1462,16 +1617,17 @@ def _authored_analysis(path: str, beats: list[list], phrases: list[dict] | None,
 
 def _prepare_new_track(path: str, *, beats: list[list] | None = None,
                        phrases: list[dict] | None = None, lead: int | None = None,
-                       audio_start_ms: int = 0) -> dict:
+                       audio_start_ms: int = 0, vocals: bytes | None = None) -> dict:
     """Schwerer Teil vor dem Oeffnen der master.db: eigene Analysedateien und Cover,
     nur mit beats und bekanntem lead (Samples, anlzwrite.lead_samples()). Ergebnis
     geht an _insert_track()."""
     authored = None
     if beats and lead is not None:
         beats = _grid_from_start(beats, audio_start_ms)
-        authored = _authored_analysis(path, beats, phrases, lead)
+        authored = _authored_analysis(path, beats, phrases, lead, vocals)
     return {"beats": beats, "phrases": phrases, "authored": authored,
-            "cover": _cover_files(path) if authored else {}}
+            "cover": _cover_files(path) if authored else {},
+            "vocals": vocals if authored else None}
 
 
 def _attach_authored(db, content, row, prep: dict, made: list[Path]) -> list[str]:
@@ -1495,6 +1651,8 @@ def _attach_authored(db, content, row, prep: dict, made: list[Path]) -> list[str
     content.Analysed = 105     # Rekordbox' Wert fuer vollstaendig analysiert
     if phrases:
         content.ContentLink = int(content.ContentLink or 0) | _CONTENT_LINK_PSSI
+    if prep.get("vocals"):
+        content.ContentLink = int(content.ContentLink or 0) | _CONTENT_LINK_PVDI
     db.flush()
     anlz_dir = Path(db.get_anlz_dir(content))
     if anlz_dir.exists() and any(anlz_dir.iterdir()):
@@ -1517,7 +1675,7 @@ def _attach_authored(db, content, row, prep: dict, made: list[Path]) -> list[str
     template = _template_for_content_files(db)
     if template is not None:
         _add_content_files(db, template, content, files)
-    return ["grid", "phrases"] if phrases else ["grid"]
+    return (["grid", "phrases"] if phrases else ["grid"]) + (["vocals"] if prep.get("vocals") else [])
 
 
 def _insert_track(db, path: str, row, cues: list[dict] | None, prep: dict, made: list[Path]):
@@ -1550,7 +1708,7 @@ def _new_track_skipped(prep: dict, written: list[str]) -> list[str]:
 
 def add_track(path: str, row, cues: list[dict] | None, *, beats: list[list] | None = None,
               phrases: list[dict] | None = None, lead: int | None = None,
-              audio_start_ms: int = 0) -> dict:
+              audio_start_ms: int = 0, vocals: bytes | None = None) -> dict:
     """Nimmt einen Track in die Rekordbox-Sammlung auf (keine Playlist), mit Tags aus
     unserer DB-Zeile und unseren Cues. Mit beats und bekanntem lead (Samples,
     anlzwrite.lead_samples()) auch mit eigenen Analysedateien und Cover, Rekordbox muss
@@ -1560,7 +1718,7 @@ def add_track(path: str, row, cues: list[dict] | None, *, beats: list[list] | No
     _check_writable()
     pyrekordbox_mod = _import_pyrekordbox()
     prep = _prepare_new_track(path, beats=beats, phrases=phrases, lead=lead,
-                              audio_start_ms=audio_start_ms)
+                              audio_start_ms=audio_start_ms, vocals=vocals)
 
     def _run(db):
         if _live_content(db, path) is not None:
@@ -2325,7 +2483,8 @@ def add_tracks_to_playlist(paths: list[str], playlist_name: str,
         try:
             preps[path] = {**_prepare_new_track(
                 path, beats=item.get("beats"), phrases=item.get("phrases"),
-                lead=item.get("lead"), audio_start_ms=item.get("audio_start_ms") or 0),
+                lead=item.get("lead"), audio_start_ms=item.get("audio_start_ms") or 0,
+                vocals=item.get("vocals")),
                 "cues": item.get("cues")}
         except Exception:                                # noqa: BLE001
             # Ohne eigene Analyse: nur Tags und Cues, Grid/Phrasen nach Rekordbox' Analyse.
@@ -3045,7 +3204,7 @@ def _uuid_dir(uid: str) -> str:
 
 
 def _clone_analysis(db, source, content, stem_path: str,
-                    cues: bool = True) -> list[tuple[str, Path]]:
+                    cues: bool = True, kind: str | None = None) -> list[tuple[str, Path]]:
     """Kopiert die ANLZ-Dateien (DAT/EXT/2EX) des Haupttracks in den Ordner
     des Stems (`_uuid_dir()` seiner Content-UUID) und biegt den Pfad (PPTH)
     auf den Stem um; setzt AnalysisDataPath. Liefert (Rekordbox-Pfad,
@@ -3080,6 +3239,13 @@ def _clone_analysis(db, source, content, stem_path: str,
             if not cues:
                 _empty_cue_tags(anlz)
             anlz.save(dest_dir / src_file.name)
+            if src_file.suffix == ".2EX" and kind == "instrumental":
+                # Vocal-Erkennung des Haupttracks gilt nicht fuer das Instrumental: leeren
+                # (gleiche Laenge, alles Stufe 0). Das Acapella behaelt sie.
+                data = (dest_dir / src_file.name).read_bytes()
+                levels = pvdi_parse(data)
+                if levels is not None:
+                    (dest_dir / src_file.name).write_bytes(pvdi_replace(data, bytes(len(levels))))
             written.append((str(rel_dir / src_file.name), dest_dir / src_file.name))
     except Exception:
         shutil.rmtree(dest_dir, ignore_errors=True)
@@ -3202,7 +3368,8 @@ def add_stems(items: list[dict], metadata: dict, cues: bool = True) -> dict:
     contentFile-Eintraege und DjmdCue-Zeilen des Haupttracks, und der Stem
     landet in denselben Playlists wie der Haupttrack.
 
-    'items': [{"path": Stem-Datei, "source": Haupttrack}, ...]. 'metadata':
+    'items': [{"path": Stem-Datei, "source": Haupttrack, "kind": "acapella"/
+    "instrumental" (optional, leert beim Instrumental die Vocal-Daten)}, ...]. 'metadata':
     Stem-Pfad -> unsere DB-Zeile (wie bei add_tracks_to_playlist()).
     'cues': Hot/Memory Cues und Loops mit uebernehmen (Einstellung
     stems_rekordbox); ohne bleiben die Cue-Listen der ANLZ-Dateien leer.
@@ -3244,7 +3411,7 @@ def add_stems(items: list[dict], metadata: dict, cues: bool = True) -> dict:
                             setattr(content, col, value)
                     problems: list[str] = []
                     try:
-                        analysis = _clone_analysis(db, source, content, path, cues)
+                        analysis = _clone_analysis(db, source, content, path, cues, item.get("kind"))
                         if int(source.ContentLink or 0) & _CONTENT_LINK_PSSI:
                             content.ContentLink = int(content.ContentLink or 0) | _CONTENT_LINK_PSSI
                     except Exception as exc:               # noqa: BLE001

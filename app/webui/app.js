@@ -1003,6 +1003,7 @@ function applyLayout(next) {
   renderTree();
   updateCards();
   render();
+  renderDropBulkBar();
   renderPlaylistHeader();
   saveFilters();
   renderPlayerBar();
@@ -1538,6 +1539,7 @@ const ICONS = {
   // geschieht so nur hier, nicht an jeder Verwendungsstelle.
   analyseBpmKey: SVG(LUCIDE_ICONS["clef-treble"]),
   analyseGenreMood: SVG(LUCIDE_ICONS["party-popper"]),
+  analyseVocals: SVG(LUCIDE_ICONS["mic-vocal"]),
   // Beatgrid / Phrasen / beides (Nutzervorgabe): columns-2, rows-2, grid-2x2.
   analysePhrases: SVG(LUCIDE_ICONS["rows-2"]),
   analyseBoth: SVG(LUCIDE_ICONS["grid-2x2"]),
@@ -4140,12 +4142,55 @@ function skelRowsHtml(n) {
 // (Zyklusprüfung beim Verschieben, Kaskade beim Loeschen, unbekannte Pfade),
 // und ein zweiter, halb gepflegter Zustand im Client waere die sichere
 // Quelle fuer Abweichungen.
+// Laufende eigene Schreibvorgaenge auf Playlist-Inhalte (/api/playlist-items).
+// Ein gleichzeitig laufendes GET /api/playlists (syncMarks() nach einer
+// DJ-/Rekordbox-Aktion, reloadPlaylists() eines anderen Wegs) kann einen
+// Zwischenstand liefern, in dem ein Teil der Aenderung noch fehlt -- uebernommen
+// tauchten gerade entfernte Tracks wieder auf bzw. neu gemerkte verschwanden.
+// adoptPlaylistItems() behaelt deshalb fuer jede Liste, an der seit Beginn des
+// Abrufs geschrieben wurde oder noch geschrieben wird, den lokalen Stand.
+var PL_WRITE_SEQ = 0;
+var PL_WRITE_INFLIGHT = new Map();   // Listen-ID -> Zahl laufender Aufrufe
+var PL_WRITE_LAST = new Map();       // Listen-ID -> PL_WRITE_SEQ beim letzten Ende
+function playlistWriteBegin(id) {
+  PL_WRITE_SEQ++;
+  PL_WRITE_INFLIGHT.set(id, (PL_WRITE_INFLIGHT.get(id) || 0) + 1);
+}
+function playlistWriteEnd(id) {
+  PL_WRITE_SEQ++;
+  const n = (PL_WRITE_INFLIGHT.get(id) || 1) - 1;
+  n > 0 ? PL_WRITE_INFLIGHT.set(id, n) : PL_WRITE_INFLIGHT.delete(id);
+  PL_WRITE_LAST.set(id, PL_WRITE_SEQ);
+}
+// Vor dem Abruf merken, danach mit dem Ergebnis an adoptPlaylistItems().
+function playlistReadMark() { return {seq: PL_WRITE_SEQ, busy: new Set(PL_WRITE_INFLIGHT.keys())}; }
+function adoptPlaylistItems(items, mark) {
+  const next = {...(items || {})};
+  const keep = new Set(PL_WRITE_INFLIGHT.keys());
+  if (mark) {
+    mark.busy.forEach(id => keep.add(id));
+    for (const [id, seq] of PL_WRITE_LAST) if (seq > mark.seq) keep.add(id);
+  }
+  for (const id of keep) {
+    if (PLAYLIST_ITEMS[id]) next[id] = PLAYLIST_ITEMS[id];
+    else if (PLAYLIST_SETS[id]) next[id] = [...PLAYLIST_SETS[id]];
+  }
+  PLAYLIST_ITEMS = next;
+}
+
 async function playlistApi(path, payload) {
-  const res = await fetch(path, {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify(payload),
-  });
+  const tracked = path === "/api/playlist-items" && payload && payload.id;
+  if (tracked) playlistWriteBegin(payload.id);
+  let res;
+  try {
+    res = await fetch(path, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload),
+    });
+  } finally {
+    if (tracked) playlistWriteEnd(payload.id);
+  }
   // Der Server legt seine Begruendung auch bei 400 in den Rumpf (_fail() in
   // server.py). Erst lesen, dann urteilen -- sonst bekaeme der Nutzer statt
   // „Ein Ordner kann nicht in sich selbst liegen" nur „Server meldet 400".
@@ -4160,11 +4205,12 @@ async function playlistApi(path, payload) {
 }
 
 async function reloadPlaylists() {
-  const res = await fetch("/api/playlists");
+  const mark = playlistReadMark();
+  const res = await fetch("/api/playlists", {cache: "no-store"});
   if (!res.ok) throw new Error(t("error.server_status", {status: res.status}));
   const data = await res.json();
   PLAYLISTS = data.playlists || [];
-  PLAYLIST_ITEMS = data.items || {};
+  adoptPlaylistItems(data.items, mark);
   rebuildPlaylistIndex();
   rebuildPlaylistViews();
   rebuildMerkViews();
@@ -5623,10 +5669,21 @@ function toast(text, warn, sticky) {
   // bleibt stehen (kein Prozess-Handle -- der Nutzer schliesst ihn), warn und
   // error muessen von Hand weggeklickt werden.
   if (!sticky && toastLevel(text, warn) === "ok") {
+    startToastTimer(el, TOAST_OK_MS);
     setTimeout(dismiss, TOAST_OK_MS);
   }
 }
 var TOAST_OK_MS = 10000;
+
+// Ablaufende Linie am unteren Rand -- reine Anzeige, das Schliessen macht
+// weiter der Timer des Aufrufers (auch wenn keine Animation laeuft).
+function startToastTimer(el, ms) {
+  const line = document.createElement("i");
+  line.className = "toast-timer";
+  line.style.animationDuration = ms + "ms";
+  el.classList.add("timed");
+  el.appendChild(line);
+}
 
 function note(text, warn, sticky) { toast(text, warn, sticky); }
 
@@ -5707,6 +5764,9 @@ function progressToast(text, opts) {
       }
       // warn/error: bleibt, bis man ihn wegklickt; sonst wie ein ok-Toast 10 s.
       if (text2 != null && toastLevel(text2, warn) !== "ok" && toastLevel(text2, warn) !== "info") { manualClose(); return; }
+      // Der volle Fortschrittsbalken weicht der Zeitleiste (sonst zwei Balken).
+      barWrap.remove();
+      startToastTimer(el, TOAST_OK_MS);
       close(TOAST_OK_MS);
     },
     fail(text2) {
@@ -5773,6 +5833,7 @@ async function syncMarks(opts) {
     }).catch(err => note(t("toast.marks_load_failed", {error: err.message}), true));
   }
   try {
+    const plMark = playlistReadMark();
     const [ign, cor, ddm, rbx, mad, pls, mgd, djb, igi] = await Promise.all([
       fetch("/api/ignored", {cache: "no-store"}).then(r => r.json()),
       fetch("/api/corrected", {cache: "no-store"}).then(r => r.json()),
@@ -5793,7 +5854,7 @@ async function syncMarks(opts) {
         (mgd.dismissed && mgd.dismissed[field] || []).map(p => mergePairKey(p.a, p.b)));
     }
     PLAYLISTS = pls.playlists || [];
-    PLAYLIST_ITEMS = pls.items || {};
+    adoptPlaylistItems(pls.items, plMark);
     rebuildPlaylistIndex();
     rebuildPlaylistViews();
     rebuildMerkViews();
@@ -5834,6 +5895,8 @@ async function initStorage() {
       document.getElementById("btnReplace").hidden = false;
       await syncMarks({djLater: true});
       loadPlaylistLinks().then(() => setTimeout(syncAllLinks, 3000));
+      // Laeuft noch eine Vocal-Analyse (vor dem Neuladen gestartet), ihren Fortschritt zeigen.
+      djResumeVocals();
       fetch("/api/settings").then(r => r.json()).then(s => {
         // Vor dem Fetch stand hier schon die Browsersprache (siehe
         // resolveLang()) -- eine explizite Wahl in den Einstellungen
@@ -5921,6 +5984,7 @@ async function initStorage() {
         applyAccentColor(s.values.accent_color);
         applyDjSurface(s.values.dj_waveform_surface);
         DJ_METRO_SOUND = s.values.dj_metronome_sound || "beep";
+        DJ_VOCALS_SOURCE = s.values.dj_vocals_source || "rekordbox";
         DJ_KEY_LAYOUT = s.values.keyboard_layout || "auto";
         setKeyNotation(s.values.key_notation);
         state.infiniteScroll = !!s.values.infinite_scroll;
@@ -9271,14 +9335,17 @@ function rowMoreMenuItems(r) {
         label: t("rowmenu.bpmkey"), action: () => analyseBpmKey([r])},
       live && GENREMOOD_AVAILABLE && {icon: ICONS.analyseGenreMood, title: t("action.genremood_title"),
         label: t("rowmenu.genremood"), action: () => analyseGenreMood([r])},
-      live && PHRASES_AVAILABLE && {icon: ICONS.analyseGrid, title: t("bulk.dj_analyse_title"),
+      // Beatgrid/Phrasen und Vocals nur in der DJ-Ansicht (Nutzervorgabe).
+      live && layout === "dj" && PHRASES_AVAILABLE && {icon: ICONS.analyseGrid, title: t("bulk.dj_analyse_title"),
         label: t("rowmenu.grid"), action: () => analysePhrases([r], false, "grid")},
-      live && PHRASES_AVAILABLE && {icon: ICONS.analysePhrases, title: t("bulk.dj_analyse_title"),
+      live && layout === "dj" && PHRASES_AVAILABLE && {icon: ICONS.analysePhrases, title: t("bulk.dj_analyse_title"),
         label: t("rowmenu.phrases_only"), action: () => analysePhrases([r], false, "phrases")},
-      live && PHRASES_AVAILABLE && {icon: ICONS.analyseBoth, title: t("action.phrases_title"),
+      live && layout === "dj" && PHRASES_AVAILABLE && {icon: ICONS.analyseBoth, title: t("action.phrases_title"),
         label: t("rowmenu.phrases"), action: () => analysePhrases([r], false, "both")},
       live && STEMS_AVAILABLE && {icon: ICONS.splitStems, title: t("action.stems_title"),
         label: t("rowmenu.stems"), action: () => openStemsDialog(r)},
+      live && !r.ext && layout === "dj" && djVocalsMeasurable() && {icon: ICONS.analyseVocals,
+        title: t("vocals.analyse_title"), label: t("rowmenu.vocals"), action: () => djAnalyseVocals([r], {ask: false})},
     ]});
     groups.push({head: t("bulk.group_check"), items: [
       !r.gone && {icon: r.mc ? ICONS.uncorrect : ICONS.correct, cls: "corr",
@@ -10375,8 +10442,10 @@ function bulkRekordboxGroup(rows) {
 // Analyse-Gruppe: Beatgrid, Phrasen und beides als drei eigene Knoepfe.
 // rescan: eigener Ablauf je Liste (Haupttabelle bulkApply, Einzelpruefungen
 // reanalyseDrops()), deshalb als Funktion uebergeben.
-function bulkAnalysisGroup(rows, {rescan = null, autocue = false, isDrop = false} = {}) {
-  const phrases = bulkPhrasesShown(rows, isDrop), anaHint = t("bulk.dj_analyse_title");
+function bulkAnalysisGroup(rows, {rescan = null, autocue = false, vocals = false, isDrop = false} = {}) {
+  // Beatgrid/Phrasen wie Vocals nur in der DJ-Ansicht (Nutzervorgabe), auch bei
+  // den Einzelpruefungen -- applyLayout() baut deren Leiste deshalb neu.
+  const phrases = state.layout === "dj" && bulkPhrasesShown(rows, isDrop), anaHint = t("bulk.dj_analyse_title");
   // Reihenfolge wie im Zeilenmenue: "Track neu analysieren" zuerst.
   return {label: t("bulk.group_analysis"), items: [
     rescan && {icon: ICONS.rescan, title: t("action.rescan"), run: rescan},
@@ -10388,6 +10457,9 @@ function bulkAnalysisGroup(rows, {rescan = null, autocue = false, isDrop = false
       run: () => analysePhrases(rows, isDrop, "both")},
     autocue && apiMode && AUTOCUE_AVAILABLE && {icon: SVG(LUCIDE_ICONS["square-sparkles"] || ""), title: t("bulk.dj_autocue"),
       hint: t("bulk.dj_autocue_title"), run: () => djBulkAutoCue(rows)},
+    // Nur DJ-Leiste: Vocal-Leiste gibt es (vorerst) nur in der DJ-Ansicht.
+    vocals && djVocalsMeasurable() && rows.some(r => !r.gone && !r.ext) && {icon: ICONS.analyseVocals,
+      title: t("vocals.analyse_bulk"), hint: t("vocals.analyse_title"), run: () => djAnalyseVocals(rows)},
   ]};
 }
 
@@ -10453,7 +10525,7 @@ function renderBulkBar() {
       bulkKeySyncShown(rows, false) && {icon: ICONS.keySync, title: t("action.write_key_title", {example: keyNotationExample()}),
         run: () => writeKeyToFiles(rows, false)},
     ]},
-    bulkAnalysisGroup(rows, {rescan: () => bulkApply("rescan"), autocue: isDj && apiMode}),
+    bulkAnalysisGroup(rows, {rescan: () => bulkApply("rescan"), autocue: isDj && apiMode, vocals: isDj}),
     {label: t("bulk.group_check"), items: [
       anyNonGone && {icon: ICONS.correct, title: t("bulk.correct_title"), run: () => bulkApply("correct")},
       anyNonGone && {icon: ICONS.uncorrect, title: t("bulk.uncorrect_title"), run: () => bulkApply("uncorrect")},
@@ -11260,8 +11332,8 @@ async function bulkApply(kind) {
     : null;
 
   // Merken: Aenderung sofort fuer die ganze Auswahl anwenden (Zaehler im Baum,
-  // Badges, Sammelleiste), die Serveraufrufe laufen danach nur noch nach. Ein
-  // fehlgeschlagener Aufruf nimmt seine Zeile im Worker wieder zurueck.
+  // Badges, Sammelleiste), der Serveraufruf laeuft danach nur noch nach und
+  // nimmt bei einem Fehler die ganze Auswahl wieder zurueck (siehe unten).
   const flId = kind.startsWith("fl:") ? kind.slice(3) : null;
   if (flId) {
     if (!PLAYLIST_SETS[flId]) PLAYLIST_SETS[flId] = new Set();
@@ -11269,6 +11341,32 @@ async function bulkApply(kind) {
     PLAYLIST_ITEMS[flId] = [...PLAYLIST_SETS[flId]];
     refreshSmartAfterListChange();
     updateCards(); render();
+  }
+
+  // Merken in EINEM Aufruf fuer die ganze Auswahl (der Server nimmt Listen):
+  // vorher lief je Track eine eigene Anfrage, bei grosser Auswahl Hunderte
+  // hintereinander am Server-Lock -- wer zwischendurch neu lud oder die Seite
+  // verliess, verlor den Rest, und ein parallel laufender Abgleich (syncMarks()
+  // nach einer DJ-Aktion) sah einen halben Stand.
+  if (flId) {
+    const paths = rows.map(r => r.p);
+    try {
+      const data = await playlistApi("/api/playlist-items",
+        {op: flTarget ? "add" : "remove", id: flId, paths});
+      // Serverstand uebernehmen (Pfade ohne DB-Zeile fallen dort heraus),
+      // solange kein weiterer Aufruf auf dieselbe Liste unterwegs ist.
+      if (!PL_WRITE_INFLIGHT.has(flId)) {
+        PLAYLIST_ITEMS[flId] = data.items || [];
+        PLAYLIST_SETS[flId] = new Set(PLAYLIST_ITEMS[flId]);
+      }
+    } catch (err) {
+      paths.forEach(p => flTarget ? PLAYLIST_SETS[flId].delete(p) : PLAYLIST_SETS[flId].add(p));
+      PLAYLIST_ITEMS[flId] = [...PLAYLIST_SETS[flId]];
+      note(t("toast.save_failed", {error: err.message}), true);
+    }
+    refreshSmartAfterListChange();
+    updateCards(); render();
+    return;
   }
 
   let musicErrors = 0;
@@ -11287,18 +11385,6 @@ async function bulkApply(kind) {
           // eingeblendet) sonst uneindeutig, was ein Klick bewirkt.
           r.ig = 0;
           await persistIgnored(r.p, false);
-        } else if (kind.startsWith("fl:")) {
-          // Zielrichtung einheitlich fuer ALLE Ausgewaehlten (kein Toggle je
-          // Zeile) -- sonst uneindeutig, was ein Klick bewirkt. flTarget ist
-          // vor der Warteschlange bestimmt (siehe oben).
-          // Schon oben angewendet -- bei einem Fehler wieder zuruecknehmen.
-          try {
-            await playlistApi("/api/playlist-items",
-              {op: flTarget ? "add" : "remove", id: flId, paths: [r.p]});
-          } catch (err) {
-            flTarget ? PLAYLIST_SETS[flId].delete(r.p) : PLAYLIST_SETS[flId].add(r.p);
-            throw err;
-          }
         } else if (kind === "correct") {
           r.mc = 1; r.ig = 0;
           await persistCorrected(r.p, true);
@@ -11322,16 +11408,10 @@ async function bulkApply(kind) {
     }
   };
   await Promise.all([worker(), worker(), worker()]);
-  // PLAYLIST_ITEMS erst hier EINMAL aus dem Set nachziehen, nicht je Zeile im
-  // Worker -- die Playlist-eigene Ansicht (playlistRows()) braucht sie, aber
-  // ein Neuaufbau des Arrays bei jeder einzelnen Zeile waere bei grosser
-  // Auswahl unnoetig teuer.
-  if (flId) { PLAYLIST_ITEMS[flId] = [...(PLAYLIST_SETS[flId] || [])]; refreshSmartAfterListChange(); }
-  // Merken raeumt die Auswahl bewusst nicht ab -- anders als die uebrigen
-  // Sammelaktionen ist das Hinzufuegen zu einer Liste kein Abschluss der
-  // Bearbeitung: derselbe Satz Tracks soll sich direkt danach noch einer
-  // weiteren Merkliste zuordnen lassen, ohne neu auszuwaehlen.
-  if (!kind.startsWith("fl:")) state.selected.clear();
+  // Merken (oben, eigener Rueckweg) raeumt die Auswahl bewusst nicht ab --
+  // derselbe Satz Tracks soll sich direkt danach noch einer weiteren
+  // Merkliste zuordnen lassen, ohne neu auszuwaehlen.
+  state.selected.clear();
   updateCards(); render();
   if (kind === "fix" && skipped) {
     note(t("toast.bulk_fixed", {count: rows.length, skipped}));
@@ -11361,11 +11441,38 @@ function stopPlayerFor(path) {
 }
 
 function applyRowUpdate(i, row) {
+  const oldPath = DATA[i].p;
   Object.assign(DATA[i], row, {i});
+  if (oldPath && DATA[i].p && DATA[i].p !== oldPath) moveClientPath(oldPath, DATA[i].p);
   invalidateFieldValueCache();
   // Interpret/Titel/Album/Pfad koennen sich hier geaendert haben -- der gemerkte
   // Suchbereich der Zeile ist damit hinfaellig (siehe scopeEntry()).
   dropScopeCache(DATA[i]);
+}
+
+// Eine Bibliothekszeile hat einen neuen Pfad (Music.app hat nach einem
+// Tag-Edit umsortiert, Umbenennen, Auto-Relocate). Der Server zieht
+// playlist_items/user_tags per db.move_path() nach -- der Client muss seine
+// pfadverschluesselten Spiegel ebenso umschreiben, sonst verschwindet der
+// Track bis zum Neuladen aus Merklisten und Playlisten, und ein spaeteres
+// 'set' (Umsortieren, Rueckgaengig) schickte den alten Pfad, den der Server
+// als unbekannt verwirft -- der Track waere dann wirklich aus der Liste.
+function moveClientPath(oldPath, newPath) {
+  for (const id of Object.keys(PLAYLIST_ITEMS)) {
+    const items = PLAYLIST_ITEMS[id];
+    const at = items.indexOf(oldPath);
+    if (at < 0) continue;
+    const next = items.filter(p => p !== newPath);
+    next.splice(next.indexOf(oldPath), 1, newPath);
+    PLAYLIST_ITEMS[id] = next;
+    PLAYLIST_SETS[id] = new Set(next);
+  }
+  if (USER_TAGS.has(oldPath)) {
+    USER_TAGS.set(newPath, USER_TAGS.get(oldPath));
+    USER_TAGS.delete(oldPath);
+  }
+  const row = ROW_BY_PATH.get(oldPath);
+  if (row) { ROW_BY_PATH.delete(oldPath); ROW_BY_PATH.set(newPath, row); }
 }
 
 // Misst die angegebenen Tracks neu und schreibt das Ergebnis in DATA zurueck.
@@ -14900,18 +15007,22 @@ function showUpdateOverlay(ignoreVersion) {
 // Fehlschlag (offline, GitHub nicht erreichbar): dann erscheint nichts. Der
 // Hinweis kommt nicht mehr, wenn "Diese Version ignorieren" gesetzt wurde,
 // bis es eine noch hoehere gibt (Entscheidung faellt im Server, show_on_start).
+// Ob ueberhaupt gefragt wird (Schalter update_check_on_start) und wie oft
+// (einmal je App-Start, Zwischenspeicher im Server) entscheidet `auto=1`.
 async function checkUpdateOnStart() {
   if (!apiMode) return;
   let data;
   try {
-    data = await (await fetch("/api/check-update?lang=" + encodeURIComponent(LANG))).json();
+    data = await (await fetch("/api/check-update?auto=1&lang=" + encodeURIComponent(LANG))).json();
   } catch (err) { return; }
   if (!data || !data.ok || !data.show_on_start) return;
   document.getElementById("updateCheckTitle").textContent = t("settings.update_available_title");
   let body = esc(t("settings.update_available_body", {version: data.latest_version}));
-  const url = data.release_url && /^https?:\/\//i.test(data.release_url) ? data.release_url : data.repo_url;
+  const hasRelease = data.release_url && /^https?:\/\//i.test(data.release_url);
+  const url = hasRelease ? data.release_url : data.repo_url;
   if (url) {
-    body += ` <a href="${esc(url)}" target="_blank" rel="noopener">${esc(t("update.repo_link"))}</a>`;
+    const label = t(hasRelease ? "settings.update_release_link" : "update.repo_link");
+    body += ` <a href="${esc(url)}" target="_blank" rel="noopener">${esc(label)}</a>`;
   }
   document.getElementById("updateCheckBody").innerHTML = body;
   renderUpdateChanges(data.changes);
@@ -16782,6 +16893,8 @@ const SETTING_REQUIREMENTS = {
   phrases: {ok: () => PHRASES_AVAILABLE},
   autocue: {ok: () => AUTOCUE_AVAILABLE},
   analysis: {ok: () => BPMKEY_INSTALLED || GENREMOOD_INSTALLED},
+  // Vocal-Leiste der DJ-Ansicht: Rekordbox ODER Stem-Modell.
+  vocals: {ok: () => SETTING_REQUIREMENTS.rekordbox.ok() || STEMS_AVAILABLE, page: "stems"},
 };
 
 // Abhaengigkeit von einem SCHALTER im selben Dialog: "on:<key>" (muss an sein)
@@ -16839,8 +16952,9 @@ function applyRequires() {
     el.querySelectorAll("option[data-requires]").forEach(o => {
       const miss = off ? null : firstUnmetRequirement(o.dataset.requires);
       o.disabled = !!miss;
-      if (miss && o.selected) optText = t("settings.requires_option", {
-        name: (settingRequirement(miss).names?.() || [miss])[0]});
+      // Eigener Text je Grund, wo der allgemeine ("ausgeschaltet") nicht passt.
+      if (miss && o.selected) optText = STRINGS["settings.requires_option_" + miss]
+        || t("settings.requires_option", {name: (settingRequirement(miss).names?.() || [miss])[0]});
     });
     if (!off && optText) {
       hint.innerHTML = `<span class="hinticon">${SVG(LUCIDE_ICONS["info"])}</span><span>${esc(optText)}</span>`;
@@ -17183,9 +17297,10 @@ async function postSettings(url, body) {
     applyAccentColor(data.values.accent_color);
     applyDjSurface(data.values.dj_waveform_surface);
     DJ_METRO_SOUND = data.values.dj_metronome_sound || "beep";
+    DJ_VOCALS_SOURCE = data.values.dj_vocals_source || "rekordbox";
     DJ_KEY_LAYOUT = data.values.keyboard_layout || "auto";
     refreshWaveColors();
-    if (DJ) djLoadDetail(DJ);
+    if (DJ) { djLoadDetail(DJ); djLoadVocals(DJ); }
     setKeyNotation(data.values.key_notation);
     state.infiniteScroll = !!data.values.infinite_scroll;
     state.searchTolerance = typeof data.values.search_typo_tolerance === "number"
@@ -17406,7 +17521,7 @@ function readThemeTokens() {
       shade: v("--dj-shade"), labelBg: v("--dj-label-bg"), labelFg: v("--dj-label-fg"), tempo: v("--dj-tempo"),
       tempoBg: v("--dj-tempo-bg"), tempoFg: v("--dj-tempo-fg"), ramp: v("--dj-ramp"), anchor: v("--dj-anchor"),
       loop: v("--dj-loop"), loopFaint: v("--dj-loop-faint"), loopLine: v("--dj-loop-line"),
-      window: v("--dj-window"), selected: v("--dj-selected"),
+      window: v("--dj-window"), selected: v("--dj-selected"), vocal: v("--dj-vocal"),
       meterLow: v("--dj-meter-low"), meterOk: v("--dj-meter-ok"), meterHot: v("--dj-meter-hot"),
       meterOver: v("--dj-meter-over"), meterOff: v("--dj-meter-off"), meterInt: v("--dj-meter-int"),
       meterLu: v("--dj-meter-lu"), meterLuDim: v("--dj-meter-lu-dim"),
@@ -22125,7 +22240,14 @@ async function loadRekordboxSyncCounts(tagsEl) {
   } catch { /* ohne Zaehler weiter */ }
   if (seq !== RB_SYNC_COUNT_SEQ) return;
   for (const [key, el] of Object.entries(els)) {
-    el.textContent = typeof d[key] === "number" ? t("rbsync.count", {count: d[key]}) : "";
+    el.textContent = typeof d[key] === "number" ? t("rbsync.count", {count: d[key].toLocaleString("de-DE")}) : "";
+  }
+  // Vocal-Leiste: liest derselbe Schritt mit (nur bei Quelle Rekordbox, sonst null).
+  if (typeof d.vocals === "number") {
+    const vocals = d.vocals.toLocaleString("de-DE");
+    els.load.textContent = typeof d.load === "number"
+      ? t("rbsync.count_load_vocals", {count: d.load.toLocaleString("de-DE"), vocals})
+      : t("rbsync.count_vocals", {vocals});
   }
   // Nichts abweichend: der Schritt haette nichts zu tun (wie "Vorgemerkte Tags").
   // "Laden" bleibt frei, danach laeuft noch die Grid-Uebernahme (runGridSeed()).
@@ -22144,6 +22266,10 @@ function askRekordboxSyncOptions() {
     // Nutzervorgabe: jeder Abgleich beginnt mit allen Schaltern aus, auch beim
     // zweiten Oeffnen in derselben Sitzung (das DOM behaelt sonst den letzten Stand).
     for (const el of [pendEl, presenceEl, tagsEl, loadEl, fixEl]) el.checked = false;
+    // Mit Vocal-Quelle Rekordbox laedt "Laden" auch die Vocal-Daten (gridstore.SeedJob).
+    const withVocals = typeof djVocalsSource === "function" && djVocalsSource() === "rekordbox";
+    document.getElementById("rbSyncLoadLabel").textContent = t(withVocals ? "rbsync.load_label_vocals" : "rbsync.load_label");
+    document.getElementById("rbSyncLoadHelp").textContent = t(withVocals ? "rbsync.load_help_vocals" : "rbsync.load_help");
     pendEl.disabled = RB_PENDING === 0;
     loadRekordboxSyncCounts(tagsEl);
     ov.style.display = "flex";

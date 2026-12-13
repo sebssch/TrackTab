@@ -3,6 +3,25 @@
 Alle nennenswerten Änderungen an TrackTab werden hier festgehalten.
 Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) (Added/Changed/Fixed).
 
+## [2.3.0] - 2026-12-01
+
+### Added
+- DJ-Ansicht: Hinter dem Namen einer Phrase steht ihre Länge in Schlägen, etwa „INTRO [32]“, sofern die Phrase breit genug dafür ist. Nur in TrackTab, Rekordbox kennt für Phrasen keine eigenen Texte.
+- DJ-Ansicht: Vocal-Leiste über beiden Wellenformen – zeigt wie in Rekordbox, wo im Track gesungen wird. Quelle unter Einstellungen → DJ-Ansicht → „Vocals anzeigen“: Rekordbox' eigene Erkennung (nur mit hinterlegtem Rekordbox, übernommen beim Rekordbox-Abgleich) oder TrackTabs eigene Acapella-Analyse (nur mit Stem-Modell, auch ohne Rekordbox, rund 10–25 Sekunden je Track). Die eigene Analyse gibt es einzeln (Reiter Info, Zeilenmenü) und für mehrere Tracks (Sammelleiste der DJ-Ansicht, läuft im Hintergrund weiter), sie hat Vorrang vor Rekordbox' Daten, lässt sich verwerfen und wird per „Rekordbox Update“ bzw. beim Hinzufügen zu Rekordbox übertragen. Stems in Rekordbox: das Instrumental bekommt eine leere Vocal-Leiste. Ein anderes Trennmodell wird automatisch genutzt.
+- Playlist-Generator: Im Verlauf-Panel steht die geschätzte Set-Spielzeit mit zwei Werten. „Voll“ zählt jeden Track von Ende Intro bis Anfang Outro, „halb“ das Mittel aus Ende Intro bis Breakdown nach dem ersten Drop und Breakdown bis Anfang Outro. Grundlage sind die Phrasen; Tracks ohne Phrasen zählen mit voller Länge, der Tooltip nennt ihre Anzahl.
+
+- Einstellungen → Darstellung: Schalter „Beim Start nach Updates suchen“. Die Prüfung beim Start lässt sich damit abschalten, „Auf Updates prüfen“ funktioniert weiterhin.
+
+### Changed
+- Meldungen, die von selbst verschwinden, zeigen am unteren Rand eine ablaufende Zeitleiste. Bei abgeschlossenen Vorgängen ersetzt sie den vollen Fortschrittsbalken.
+- Update-Hinweis: TrackTab fragt GitHub nur noch einmal je App-Start (bei längerer Laufzeit höchstens einmal am Tag), nicht mehr bei jedem Neuladen der Seite.
+
+### Fixed
+- Merklisten und Playlisten: Ein Track bleibt nach dem Bearbeiten der Tags in seiner Liste, auch wenn Music.app die Datei daraufhin umbenennt oder umsortiert (bisher verschwand er bis zum Neuladen, ein späteres Umsortieren konnte ihn ganz entfernen). Dasselbe gilt für Umbenennen und Auto-Relocate.
+- Merklisten: Hinzufügen und Entfernen für mehrere Tracks läuft in einem einzigen Schritt statt Track für Track. Große Auswahlen werden dadurch vollständig gespeichert, und eine gleichzeitig laufende Aktion (z. B. „Zu Rekordbox hinzufügen“ in der DJ-Ansicht) holt gerade entfernte Tracks nicht mehr zurück.
+- Verknüpfte Playlisten: Ein Abgleich überschreibt keine Änderung mehr, die während des Abgleichs an der TrackTab-Liste gemacht wurde; er läuft danach neu.
+- BPM-/Tonart-Analyse: Die Tonart-Erkennung versteht beide Schreibweisen des Tongeschlechts, die libsonare liefern kann (Zahl oder Name). Andere Tonarten als Dur/Moll bleiben ohne Tonart statt einen Fehler auszulösen.
+
 ## [2.2.0] - 2026-11-30
 
 ### Added

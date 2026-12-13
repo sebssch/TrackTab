@@ -30,6 +30,22 @@ _SAMPLE_RATE = 22050
 
 _MODE_MINOR = 1
 
+# Tongeschlecht der Tonart-Erkennung: libsonare 1.x liefert eine Zahl
+# (0 Dur, 1 Moll), ab 2.0 einen Namen ("major"/"minor", dazu Kirchentonarten).
+# Nur Dur/Moll haben einen Camelot-Wert, alles andere bleibt ohne Tonart.
+_MODE_NAMES = {0: "major", _MODE_MINOR: "minor",
+               "major": "major", "minor": "minor"}
+
+
+def _mode_name(mode) -> str:
+    """"major" | "minor" | "" -- nimmt beide Schreibweisen von libsonare an."""
+    if isinstance(mode, str):
+        return _MODE_NAMES.get(mode.strip().lower(), "")
+    try:
+        return _MODE_NAMES.get(int(mode), "")
+    except (TypeError, ValueError):
+        return ""
+
 # Ob die native Bibliothek parallele Aufrufe aus mehreren Threads vertraegt, ist
 # nicht zugesichert -- der Server bedient Anfragen in eigenen Threads. Das
 # Messen selbst ist ohnehin CPU-gebunden; nur das Dekodieren laeuft parallel.
@@ -117,9 +133,9 @@ def analyse(path: str, max_seconds: float = 600.0,
     camelot = ""
     confidence = 0.0
     if key is not None:
-        mode = int(key.mode)
-        if mode in (0, _MODE_MINOR):                   # Dur / Moll
-            camelot = tags._pc_to_camelot(int(key.root), mode == _MODE_MINOR)
+        mode = _mode_name(key.mode)
+        if mode:                                       # Dur / Moll
+            camelot = tags._pc_to_camelot(int(key.root), mode == "minor")
         confidence = float(key.confidence)
     return {"bpm": int(round(bpm)) if bpm > 0 else 0,
             "camelot": camelot,

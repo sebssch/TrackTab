@@ -5,6 +5,25 @@
 All notable changes to TrackTab are recorded here.
 Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) (Added/Changed/Fixed).
 
+## [2.3.0] - 2026-12-01
+
+### Added
+- DJ view: a phrase's name is followed by its length in beats, e.g. “INTRO [32]”, as long as the phrase is wide enough. TrackTab only, Rekordbox has no texts of its own for phrases.
+- DJ view: vocal bar above both waveforms – shows where in the track there are vocals, as in Rekordbox. Source under Settings → DJ view → “Show vocals”: Rekordbox' own detection (only with Rekordbox set up, taken over when syncing Rekordbox) or TrackTab's own acapella analysis (only with the stem model, works without Rekordbox too, about 10–25 seconds per track). The own analysis is available for single tracks (Info tab, row menu) and for several tracks (bar of the DJ view, keeps running in the background); it takes priority over Rekordbox' data, can be discarded and is transferred with “Update rekordbox” or when adding to Rekordbox. Stems in Rekordbox: the instrumental gets an empty vocal bar. A different separation model is used automatically.
+- Playlist generator: the progression panel shows the estimated set play time with two values. “Full” counts each track from the end of the intro to the start of the outro, “half” the average of intro end to the breakdown after the first drop and that breakdown to the outro start. Based on the phrases; tracks without phrases count with their full length, the tooltip says how many.
+
+- Settings → Appearance: switch “Check for updates at startup”. It turns off the check at startup; “Check for updates” keeps working.
+
+### Changed
+- Notifications that disappear on their own show a shrinking time line along the bottom edge. For finished operations it replaces the full progress bar.
+- Update notice: TrackTab asks GitHub only once per app start (at most once a day if the app keeps running), no longer every time the page is reloaded.
+
+### Fixed
+- Bookmark lists and playlists: a track stays in its list after editing its tags, even when Music.app then renames or re-sorts the file (previously it disappeared until reload, and a later reorder could remove it for good). The same applies to renaming and Auto-Relocate.
+- Bookmark lists: adding and removing multiple tracks now happens in a single step instead of track by track. Large selections are saved completely, and an action running at the same time (e.g. "Add to Rekordbox" in the DJ view) no longer brings back tracks you just removed.
+- Linked playlists: a sync no longer overwrites a change made to the TrackTab list while the sync was running; it runs again afterwards.
+- BPM/key analysis: key detection understands both ways libsonare can report the mode (number or name). Modes other than major/minor are left without a key instead of causing an error.
+
 ## [2.2.0] - 2026-11-30
 
 ### Added

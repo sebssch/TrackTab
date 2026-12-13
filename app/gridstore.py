@@ -350,6 +350,13 @@ class SeedJob:
 
     def _run(self, cfg: dict, server_lock) -> None:
         try:
+            # Vocal-Leiste der DJ-Ansicht: Rekordbox' Daten mit abgleichen (ein Durchlauf,
+            # rund 2 s fuer ~6.000 Tracks, nur Fehlendes und Geaendertes).
+            try:
+                from . import vocals as vocals_mod
+                vocals_mod.sync_rekordbox(cfg, server_lock, self._cancel.is_set)
+            except Exception:                      # noqa: BLE001
+                pass
             conn = db_mod.connect(cfg)
             try:
                 with self._lock:

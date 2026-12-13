@@ -247,6 +247,35 @@ def _meta() -> dict:
     return json.loads((model_dir() / f"{MODEL_NAME}.json").read_text("utf-8"))
 
 
+def samplerate() -> int:
+    """Abtastrate der Ergebnisse von separate() (die des Modells)."""
+    return int(_meta()["samplerate"])
+
+
+def model_id() -> str:
+    """Kennung des geladenen Trennmodells: Name, Groesse der Gewichte und Pruefsumme
+    der Beschreibung. Wer eine Messung am Trennergebnis festhaelt (vocals.py), merkt
+    sie sich -- nach einem Modellwechsel gilt die Messung als veraltet."""
+    import hashlib
+    weights, meta = _model_files()
+    try:
+        size = weights.stat().st_size
+        digest = hashlib.sha256(meta.read_bytes()).hexdigest()[:12]
+    except OSError:
+        return MODEL_NAME
+    return f"{MODEL_NAME}:{size}:{digest}"
+
+
+def vocal_gate_db() -> float | None:
+    """Optionale Schwelle der Vocal-Erkennung aus der Modellbeschreibung (dB unter dem
+    lautesten Gesang), sonst None = Vorgabe von vocals.py."""
+    try:
+        v = _meta().get("vocal_gate_db")
+        return float(v) if v is not None else None
+    except Exception:                                  # noqa: BLE001
+        return None
+
+
 def _perf_cores() -> int:
     """Leistungskerne (Apple Silicon: hw.perflevel0); sonst Haelfte der Kerne.
     Effizienzkerne bremsen ONNX Runtime aus, weil sie auf den langsamsten
@@ -640,7 +669,7 @@ def load(path: str, max_seconds: float = 900.0) -> np.ndarray:
     if dur > max_seconds:
         raise TooLongError(f"{dur:.0f} s > {max_seconds:.0f} s")
     mix = _decode(path, max_seconds)
-    if mix.shape[-1] / int(_meta()["samplerate"]) > max_seconds:
+    if mix.shape[-1] / samplerate() > max_seconds:
         raise TooLongError(f"> {max_seconds:.0f} s")
     if mix.shape[-1] == 0:
         raise RuntimeError("keine Audiodaten")

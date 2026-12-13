@@ -15,6 +15,7 @@ neuer Auftrag geschickt wird.
 
 Protokoll (Pipe, pickle):
   Eltern -> Kind  ("job", auftrag) | ("quit",)
+  (auftrag["kind"] == "vocals" -> stemjob.vocal_activity(), sonst render_previews())
   Kind -> Eltern  ("phase", "prepare") | ("backend", name) |
                   ("progress", 0..1) | ("done", previews, cpu_forced) |
                   ("cancelled",) | ("error", text)
@@ -56,9 +57,10 @@ def _child_main(conn, cancel, base_override, cpu_forced: bool) -> None:
             if not stems.is_prepared():
                 conn.send(("phase", "prepare"))
             conn.send(("backend", stems.prepare()))
-            previews = stemjob.render_previews(
-                job, progress=lambda f: conn.send(("progress", f)),
-                cancel=cancel.is_set)
+            # Auftragsart: Stem-Vorschau (Vorgabe) oder Vocal-Leiste (vocals.measure()).
+            run = stemjob.vocal_activity if job.get("kind") == "vocals" else stemjob.render_previews
+            previews = run(job, progress=lambda f: conn.send(("progress", f)),
+                           cancel=cancel.is_set)
             conn.send(("done", previews, bool(stems._POOL["cpu_forced"])))
         except stems.Cancelled:
             conn.send(("cancelled",))
@@ -219,7 +221,8 @@ def _run_inline(job: dict, progress, cancel, on_phase, on_backend) -> dict:
     backend = stems.prepare()
     if on_backend:
         on_backend(backend)
-    return stemjob.render_previews(job, progress=progress, cancel=cancel)
+    run = stemjob.vocal_activity if job.get("kind") == "vocals" else stemjob.render_previews
+    return run(job, progress=progress, cancel=cancel)
 
 
 WORKER = _StemWorker()

@@ -20,6 +20,7 @@ exclude_dirs:                  # Verzeichnisnamen, die uebersprungen werden
 min_duration_s: 30.0           # Kuerzere Dateien (Jingles, Effekte) ignorieren
 
 update_ignore_version: ""      # Vom Update-Hinweis beim Start gesetzt ("Diese Version ignorieren"), leer = nichts ignoriert
+update_check_on_start: true    # Beim App-Start bei GitHub nach einer neueren Version fragen (Ergebnis 24 h zwischengespeichert)
 
 cover_auto_fill: true          # Beim Scan Cover aus Music.app uebernehmen (nur neue Dateien + DB-Cache-Abgleich, nie beim Import)
 
@@ -193,6 +194,11 @@ dj_waveform_style: "rgb"
 dj_waveform_surface: "dark"
 # Klang des Metronoms im DJ-Editor: beep, click, wood, rim, cowbell oder hihat.
 dj_metronome_sound: "beep"
+# Vocal-Leiste ueber der Waveform der DJ-Ansicht: rekordbox (Rekordbox' Daten,
+# eine eigene Acapella-Analyse hat Vorrang), tracktab (nur die eigene
+# Acapella-Analyse, braucht das Stem-Modell) oder off. Ist die gewaehlte Quelle
+# nicht verfuegbar, gilt tracktab (mit Stem-Modell), sonst off.
+dj_vocals_source: "rekordbox"
 # Stimmungen + eigene Tags beim Playlist-Push als Rekordbox-"My Tag" setzen.
 # Die Spalte muss in Rekordbox existieren (vier feste Spalten, eine davon
 # umbenennen) -- sie gehoert dann TrackTab: nicht mehr zutreffende Tags darin

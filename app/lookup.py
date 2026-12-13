@@ -25,6 +25,8 @@ import ipaddress
 import json
 import re
 import socket
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -244,11 +246,13 @@ REPO_URL = f"https://github.com/{_UPDATE_REPO}"
 def check_update(current_version: str) -> dict | None:
     """Vergleicht die laufende Version gegen den neuesten GitHub-Release.
 
-    Manuell angestossen ueber den Link im Einstellungen-Dialog, nie
-    automatisch. Liefert None bei jedem Fehler (Repo privat/nicht
-    erreichbar, kein Release, unerwartete Antwort) -- derselbe stille
-    Fallback wie bei den anderen Quellen in dieser Datei, der Aufrufer
-    zeigt dafuer nur "nicht erreichbar" statt einer Fehlermeldung."""
+    Angestossen ueber den Link im Einstellungen-Dialog und (Schalter
+    update_check_on_start) beim App-Start -- der Start-Weg geht ueber
+    check_update_cached(), damit nicht jedes Neuladen der Seite GitHub
+    fragt. Liefert None bei jedem Fehler (Repo privat/nicht erreichbar,
+    kein Release, unerwartete Antwort) -- derselbe stille Fallback wie bei
+    den anderen Quellen in dieser Datei, der Aufrufer zeigt dafuer nur
+    "nicht erreichbar" statt einer Fehlermeldung."""
     data = _get_json(f"https://api.github.com/repos/{_UPDATE_REPO}/releases/latest")
     if not isinstance(data, dict):
         return None
@@ -264,6 +268,50 @@ def check_update(current_version: str) -> dict | None:
         "update_available": latest_parts > current_parts,
         "release_url": data.get("html_url") or "",
     }
+
+
+# Prozesslokaler Zwischenspeicher fuer den Start-Hinweis: app.js fragt bei
+# jedem Laden der Seite, "beim Start" soll aber heissen: einmal je App-Start
+# (danach hoechstens alle 24 h, falls die App tagelang laeuft). Ein
+# Fehlschlag (offline) wird nur kurz gehalten. Die manuelle Pruefung fragt
+# immer frisch und frischt den Speicher dabei mit auf.
+UPDATE_CACHE_S = 24 * 3600
+UPDATE_FAIL_CACHE_S = 15 * 60
+_update_lock = threading.Lock()
+_update_check: tuple[float, dict | None] | None = None
+_update_changes: dict[tuple[str, str, str], list[dict]] = {}
+
+
+def check_update_cached(current_version: str, fresh: bool = False) -> dict | None:
+    """check_update() mit Zwischenspeicher (siehe UPDATE_CACHE_S)."""
+    global _update_check
+    now = time.monotonic()
+    with _update_lock:
+        hit = _update_check
+    if hit is not None and not fresh:
+        ts, result = hit
+        if now - ts < (UPDATE_CACHE_S if result is not None else UPDATE_FAIL_CACHE_S):
+            return result
+    result = check_update(current_version)
+    with _update_lock:
+        _update_check = (time.monotonic(), result)
+    return result
+
+
+def fetch_changes_cached(current_version: str, latest_version: str,
+                         lang: str = "en") -> list[dict]:
+    """fetch_changes() mit Zwischenspeicher je (laufende, neueste, Sprache).
+    Leere Ergebnisse (Abruf gescheitert) werden nicht gemerkt."""
+    key = (current_version, latest_version, lang)
+    with _update_lock:
+        hit = _update_changes.get(key)
+    if hit is not None:
+        return hit
+    changes = fetch_changes(current_version, latest_version, lang)
+    if changes:
+        with _update_lock:
+            _update_changes[key] = changes
+    return changes
 
 
 _RAW_BASE = f"https://raw.githubusercontent.com/{_UPDATE_REPO}"

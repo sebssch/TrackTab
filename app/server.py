@@ -48,6 +48,7 @@ from . import beatgrid as beatgrid_mod
 from . import bpmkey as bpmkey_mod
 from . import genremood as genremood_mod
 from . import gridstore
+from . import vocals as vocals_mod
 from .gridstore import (beats_with_tempo as _dj_beats_with_tempo, dj_hash as _dj_hash,
                         phrases_from_first_beat as _phrases_from_first_beat,
                         segment_tempo as _dj_segment_tempo, snap_phrases as _snap_phrases)
@@ -2251,6 +2252,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._get_rekordbox_extras()
         elif route == "/api/dj-track":
             self._get_dj_track()
+        elif route == "/api/dj-vocals":
+            self._get_dj_vocals()
+        elif route == "/api/vocals/status":
+            self._json({"ok": True, **vocals_mod.JOB.status(),
+                        "seconds_per_track": vocals_mod.JOB.seconds_per_track()})
         elif route == "/api/dj-bpms":
             self._get_dj_bpms()
         elif route == "/api/dj-pcm":
@@ -2781,7 +2787,7 @@ class _Handler(BaseHTTPRequestHandler):
         cfg = cfgmod.load()
         stamps = rekordbox_mod.track_stamps()
         if not stamps:
-            self._json({"ok": True, "tags": None, "load": None})
+            self._json({"ok": True, "tags": None, "load": None, "vocals": None})
             return
         tags = sum(1 for fields in rekordbox_mod.tag_diff_map(_tag_rows(cfg)).values()
                    if _tag_update_needed(fields))
@@ -2791,7 +2797,10 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         load = sum(1 for p in paths if p in stamps and snaps.get(p) != _rb_stamp(stamps[p]))
-        self._json({"ok": True, "tags": tags, "load": load})
+        # Vocal-Leiste: liest derselbe Schritt mit (gridstore.SeedJob), None = Quelle nicht Rekordbox.
+        vocal_todo = vocals_mod.rekordbox_todo(cfg, stamps)
+        self._json({"ok": True, "tags": tags, "load": load,
+                    "vocals": None if vocal_todo is None else len(vocal_todo)})
 
     def _get_rekordbox_status(self) -> None:
         """
@@ -2919,9 +2928,19 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, **data})
 
     def _get_check_update(self) -> None:
-        """Manuell angestossene Update-Pruefung (Link im Einstellungen-Dialog)
-        gegen die GitHub-Releases-API -- siehe lookup.check_update()."""
-        result = lookup_mod.check_update(__version__)
+        """Update-Pruefung gegen die GitHub-Releases-API (lookup.check_update()).
+
+        Ohne Parameter = manuell (Link im Einstellungen-Dialog), immer frisch.
+        `auto=1` = Start-Hinweis (app.js, checkUpdateOnStart()): nur bei
+        eingeschaltetem update_check_on_start, sonst `disabled` ohne
+        Netzabruf; das Ergebnis kommt aus dem Zwischenspeicher, damit nicht
+        jedes Neuladen der Seite GitHub fragt."""
+        query = self._query()
+        auto = query.get("auto") == "1"
+        if auto and not cfgmod.load().get("update_check_on_start", True):
+            self._json({"ok": True, "disabled": True})
+            return
+        result = lookup_mod.check_update_cached(__version__, fresh=not auto)
         if result is None:
             self._json({"ok": True, "reachable": False})
         else:
@@ -2932,8 +2951,8 @@ class _Handler(BaseHTTPRequestHandler):
             latest = lookup_mod._version_tuple(result["latest_version"])
             show = bool(result["update_available"]
                         and (ignored is None or latest > ignored))
-            lang = str(self._query().get("lang") or "en")[:2].lower()
-            changes = (lookup_mod.fetch_changes(__version__, result["latest_version"], lang)
+            lang = str(query.get("lang") or "en")[:2].lower()
+            changes = (lookup_mod.fetch_changes_cached(__version__, result["latest_version"], lang)
                        if result["update_available"] else [])
             self._json({"ok": True, "reachable": True, **result,
                         "changes": changes,
@@ -3399,6 +3418,13 @@ class _Handler(BaseHTTPRequestHandler):
         elif route == "/api/grid-seed/cancel":
             GRID_SEED.cancel()
             self._json({"ok": True})
+        elif route == "/api/vocals":
+            self._post_vocals()
+        elif route == "/api/vocals/cancel":
+            vocals_mod.JOB.cancel()
+            self._json({"ok": True})
+        elif route == "/api/vocals/discard":
+            self._post_vocals_discard()
         elif route == "/api/open-file-pick":
             self._post_open_file_pick()
         elif route == "/api/analyse-path":
@@ -3528,6 +3554,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._post_replace_rules()
         elif route == "/api/file-writable":
             self._post_file_writable()
+        elif route == "/api/wave-phrases-batch":
+            self._post_wave_phrases_batch()
         elif route == "/api/fix-tag-issues":
             self._post_fix_tag_issues()
         elif route == "/api/fix-tag-issues-preview":
@@ -4516,7 +4544,7 @@ class _Handler(BaseHTTPRequestHandler):
                 try:
                     with self._rekordbox_lock:
                         res = rekordbox_mod.add_stems(
-                            [{"path": final, "source": source}], metadata,
+                            [{"path": final, "source": source, "kind": kind}], metadata,
                             cues=rb_mode == "cues")
                     if res["added"]:
                         rb = {"status": "added", "grid": bool(res["grid"].get(final)),
@@ -4830,12 +4858,24 @@ class _Handler(BaseHTTPRequestHandler):
         new_base: dict = {}
         changed_items = False
         if kind != "smart" and plan["items"] != tracktab:
+            # Der Plan beruht auf dem Stand vom Anfang (davor liegen Sekunden
+            # fuer Music/Rekordbox). Hat sich die Liste inzwischen geaendert
+            # (/api/playlist-items), wuerde 'set' diese Aenderung ueberschreiben
+            # -- gerade entfernte Tracks kaemen zurueck. Dann nichts schreiben
+            # und als "busy" melden; die Aenderung selbst plant den naechsten
+            # Abgleich (scheduleLinkSync() im Client).
             with self.lock:
                 conn = db_mod.connect(cfg)
                 try:
-                    db_mod.set_playlist_items(conn, pid, plan["items"])
+                    now_items = db_mod.playlist_items_map(conn).get(pid, [])
+                    stale = now_items != tracktab
+                    if not stale:
+                        db_mod.set_playlist_items(conn, pid, plan["items"])
                 finally:
                     conn.close()
+            if stale:
+                self._json({"ok": True, "busy": True})
+                return
             changed_items = True
         ext = {link["source"]: link["ext_id"] for link in links}
         if "music" in reads:
@@ -5275,6 +5315,8 @@ class _Handler(BaseHTTPRequestHandler):
                     todo = [i for i in stem_items
                             if stem_meta.get(i["path"]) is not None
                             and os.path.isfile(i["path"])]
+                    for i in todo:
+                        i["kind"] = stemjob_mod.guess_kind(stem_meta.get(i["path"]), cfg)
                     if todo:
                         stem_result = rekordbox_mod.add_stems(
                             todo, {k: v for k, v in stem_meta.items() if v is not None},
@@ -6635,6 +6677,29 @@ class _Handler(BaseHTTPRequestHandler):
             conn.close()
         self._json({"phrases": own["phrases"] or []})
 
+    def _post_wave_phrases_batch(self) -> None:
+        """Phrasen vieler Tracks in einer Anfrage (Set-Spielzeit im Playlist-Generator,
+        genPlaytime() in generator.js). Gleiche Quelle wie /api/wave-phrases
+        (gridstore.own_inputs()), liest nur. Unbekannte Pfade fallen still heraus
+        wie bei /api/file-writable. Antwort: {"ok": true, "phrases": {pfad: [...]}}."""
+        try:
+            payload = json.loads(self._body(2_000_000).decode("utf-8"))
+            paths = [str(p) for p in payload["paths"]][:500]
+        except (ValueError, KeyError, TypeError) as exc:
+            self._fail(f"Ungültige Anfrage: {exc}")
+            return
+        allowed = [p for p in dict.fromkeys(paths) if p and self._authorize_fast(p)]
+        out = {}
+        if allowed:
+            cfg = cfgmod.load()
+            conn = db_mod.connect(cfg)
+            try:
+                for path in allowed:
+                    out[path] = gridstore.own_inputs(conn, path)["phrases"] or []
+            finally:
+                conn.close()
+        self._json({"ok": True, "phrases": out})
+
     def _get_wave_color(self) -> None:
         """Farbige Gesamtansicht fuer Bearbeiten und Player nach waveform_style, immer
         aus TrackTabs eigener Messung, nie aus Rekordbox. Standard = grau, dann null.
@@ -6776,7 +6841,8 @@ class _Handler(BaseHTTPRequestHandler):
                                 and snap[f] is not None and snap["seen"].get(f) != hashes[f])],
                 "pending": [f for f in db_mod.DJ_TRACK_FIELDS
                             if edits[f] is not None and base["pushed"].get(f) != _dj_hash(edits[f])]
-                           + (["tags"] if state["present"] and _tag_update_needed(tag_diff) else []),
+                           + (["tags"] if state["present"] and _tag_update_needed(tag_diff) else [])
+                           + (["vocals"] if state["present"] and vocals_mod.pending(cfg, path) else []),
                 "notes": ["bpm_half"] if state["present"] and "bpm_half" in tag_diff else [],
                 "tag_fields": [f for f in tag_diff if f != "bpm_half"] if state["present"] else [],
             },
@@ -6792,6 +6858,70 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._json(self._dj_track_payload(path, cfgmod.load()))
 
+    def _get_dj_vocals(self) -> None:
+        """Vocal-Leiste des DJ-Editors (vocals.payload()). Eigener Endpunkt statt Teil von
+        /api/dj-track: nach einer Messung oder einer neuen Einstellung laedt der Editor
+        nur sie nach. Liest bei geaendertem Rekordbox-Stand dessen Daten frisch."""
+        path = self._query().get("path", "")
+        if not path or not self._authorize_fast(path):
+            self._reject_missing(path)
+            return
+        self._json({"ok": True, **vocals_mod.payload(cfgmod.load(), path, self.lock)})
+
+    def _vocals_paths(self, body: dict) -> list[str]:
+        """Freigegebene Pfade mit DB-Zeile aus body["paths"], Reihenfolge bleibt."""
+        out, seen = [], set()
+        for p in body.get("paths") or []:
+            if isinstance(p, str) and p not in seen and self._authorize_path(p)[0] is not None \
+                    and os.path.isfile(p):
+                seen.add(p)
+                out.append(p)
+        return out
+
+    def _post_vocals(self) -> None:
+        """Acapella-Analyse fuer die Vocal-Leiste (vocals.VocalsJob). {paths, force, dry}:
+        ohne force bleiben Tracks mit aktueller eigener Messung aussen vor; dry liefert
+        nur die Zahlen fuer die Rueckfrage. Gerechnet wird im Stem-Prozess, gespeichert
+        unter kurzem self.lock, kein _rebuild() (nicht im Report)."""
+        body = self._json_payload()
+        if body is None:
+            return
+        cfg = cfgmod.load()
+        if not stems_mod.available():
+            self._json({"ok": False, "error": "no_model"}, 409)
+            return
+        paths = self._vocals_paths(body)
+        conn = db_mod.connect(cfg)
+        try:
+            current = {p for p in paths
+                       if vocals_mod.is_current(db_mod.vocals_get(conn, p)
+                                                .get(vocals_mod.ORIGIN_TRACKTAB, {}).get("stamp"))}
+        finally:
+            conn.close()
+        todo = paths if body.get("force") else [p for p in paths if p not in current]
+        info = {"total": len(paths), "current": len(current), "todo": len(todo),
+                "seconds_per_track": vocals_mod.JOB.seconds_per_track()}
+        if body.get("dry"):
+            self._json({"ok": True, **info, "running": vocals_mod.JOB.status()["running"]})
+            return
+        if not todo:
+            self._json({"ok": True, "started": False, **info})
+            return
+        started = vocals_mod.JOB.start(cfg, todo, self.lock)
+        self._json({"ok": True, "started": started, **info, **vocals_mod.JOB.status()},
+                   200 if started else 409)
+
+    def _post_vocals_discard(self) -> None:
+        """Eigene Acapella-Analyse verwerfen -- dann gelten wieder Rekordbox' Daten."""
+        body = self._json_payload()
+        if body is None:
+            return
+        cfg = cfgmod.load()
+        paths = self._vocals_paths(body)
+        for p in paths:
+            vocals_mod.discard(cfg, p, self.lock)
+        self._json({"ok": True, "paths": paths})
+
     def _get_dj_bpms(self) -> None:
         """Fuer die Spalte BPM der DJ-Liste: das Tempo bearbeiteter Beatgrids und die
         gemerkte Tempo-Spanne je Track, dazu fuer die Spalte Rekordbox die Tracks, deren
@@ -6804,6 +6934,7 @@ class _Handler(BaseHTTPRequestHandler):
             tempo_seq = db_mod.grid_tempo_seq_map(conn)
             rb_changed = db_mod.rb_snapshot_changed_map(conn)
             edited = db_mod.dj_track_edits(conn)
+            rb_present = db_mod.rekordbox_paths(conn)
         finally:
             conn.close()
         _dj_rb_compare_load()
@@ -6816,6 +6947,9 @@ class _Handler(BaseHTTPRequestHandler):
                 rb_diff[p] = d
         if reread:
             _dj_rb_compare_save(set(edited))
+        # Eigene Acapella-Analyse, die Rekordbox noch nicht hat (nur Tracks in Rekordbox).
+        for p in vocals_mod.pending_paths(cfg, rb_present):
+            rb_diff[p] = [*rb_diff.get(p, []), "vocals"]
         # Metadaten (Titel, Interpret, ...): TrackTab gegen Rekordbox, ohne eigene Merkung.
         # bpm_half (halbes/doppeltes Tempo) ist nur ein Hinweis, nichts zu uebertragen.
         # rb_tag_fields: welche Metadaten im Einzelnen (Tooltip der Spalte Rekordbox).
@@ -6972,7 +7106,8 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             payload = json.loads(self._body(100_000).decode("utf-8"))
             path, action = str(payload["path"]), str(payload["action"])
-            names = [f for f in (payload.get("fields") or db_mod.DJ_TRACK_FIELDS) if f in (*db_mod.DJ_TRACK_FIELDS, "tags")]
+            names = [f for f in (payload.get("fields") or db_mod.DJ_TRACK_FIELDS)
+                     if f in (*db_mod.DJ_TRACK_FIELDS, "tags", "vocals")]
             session = str(payload.get("session") or "")
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
@@ -7011,6 +7146,9 @@ class _Handler(BaseHTTPRequestHandler):
         Playlist-Weg. Liest Rekordbox ohne Lock, schreibt unter self.lock."""
         state = rekordbox_mod.track_state(path)
         hashes = _dj_rb_hashes(state)
+        if "vocals" in result.get("written", []):
+            # Vocal-Daten fuehren ihren Abgleich-Stand selbst (Tabelle vocals, Spalte pushed).
+            vocals_mod.after_push(cfg, path, self.lock)
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
@@ -7037,7 +7175,7 @@ class _Handler(BaseHTTPRequestHandler):
                             base["pushed"][f] = _dj_hash(edits[f])
                     db_mod.save_dj_track(conn, path, {}, base)
                     # Was in Rekordbox steht, soll keine Analyse mehr ueberschreiben.
-                    if [w for w in result.get("written", []) if w != "tags"] and state["analysed"]:
+                    if [w for w in result.get("written", []) if w not in ("tags", "vocals")] and state["analysed"]:
                         db_mod.set_dj_locks(conn, path, {"grid": True, "phrases": True})
                 if state["available"] and state["present"]:
                     snap = db_mod.get_rb_snapshot(conn, path)
@@ -7068,12 +7206,13 @@ class _Handler(BaseHTTPRequestHandler):
                 if action == "add":
                     return rekordbox_mod.add_track(path, row, prep["cues"], beats=prep["beats"],
                                                    phrases=prep["phrases"], lead=prep["lead"],
-                                                   audio_start_ms=prep["audio_start_ms"])
+                                                   audio_start_ms=prep["audio_start_ms"],
+                                                   vocals=prep["vocals"])
                 tag_row = self._tag_row(path) if "tags" in names else None
                 return rekordbox_mod.update_track(path, cues=prep["cues"], beats=prep["beats"],
                                                   phrases=prep["phrases"], tags=tag_row,
                                                   audio_start_ms=prep["audio_start_ms"],
-                                                  lead=prep["lead"], row=row)
+                                                  lead=prep["lead"], row=row, vocals=prep["vocals"])
         except rekordbox_mod.RekordboxRunning as exc:
             self._json({"ok": False, "error": str(exc), "sticky": True}, 409)
         except Exception as exc:                       # noqa: BLE001
@@ -7118,6 +7257,9 @@ class _Handler(BaseHTTPRequestHandler):
         out = [f for f in names if edits[f] is not None or own.get(f)]
         if _tag_update_needed(rekordbox_mod.tag_diff_map(_tag_rows(cfg, path)).get(path, [])):
             out.append("tags")
+        # Eigene Acapella-Analyse, die noch nicht (so) in Rekordbox steht.
+        if vocals_mod.pending(cfg, path):
+            out.append("vocals")
         return out
 
     def _post_dj_rekordbox_batch(self) -> None:
@@ -7183,7 +7325,8 @@ class _Handler(BaseHTTPRequestHandler):
         (_post_rekordbox_add_playlist()). Wirft bei einem Messfehler."""
         names = [n for n in names if n != "tags"]          # Metadaten brauchen weder Grid noch Versatz
         if action == "update" and not names:
-            return {"cues": None, "beats": None, "phrases": None, "lead": None, "audio_start_ms": 0}
+            return {"cues": None, "beats": None, "phrases": None, "lead": None, "audio_start_ms": 0,
+                    "vocals": None}
         conn = db_mod.connect(cfg)
         try:
             edits = db_mod.get_dj_track(conn, path)
@@ -7242,8 +7385,14 @@ class _Handler(BaseHTTPRequestHandler):
             cue_items = [{**c, "position_s": cue_time(c["position_s"]),
                           "loop_s": rb_time(c["loop_s"]) if c.get("loop_s") is not None else None,
                           "bpm": bpm_at(c["position_s"])} for c in edits["cues"]]
+        # Eigene Acapella-Analyse (vocals.py): beim Update nur auf Anforderung, beim
+        # Neuanlegen immer, wenn es eine gibt.
+        vocal_levels = None
+        if "vocals" in names or action == "add":
+            vocal_levels = vocals_mod.levels_for_rekordbox(cfg, path, lead)
         return {"cues": cue_items, "beats": beats, "phrases": phrase_items,
-                "lead": lead_samples, "audio_start_ms": int(round(lead * 1000))}
+                "lead": lead_samples, "audio_start_ms": int(round(lead * 1000)),
+                "vocals": vocal_levels}
 
     def _post_phrases(self) -> None:
         """Beatgrid und Phrasen messen (phrases.py) -- fuer EINEN Pfad, je Datei

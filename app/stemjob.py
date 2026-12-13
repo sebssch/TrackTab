@@ -102,6 +102,23 @@ def build_fields(src: str, kind: str, cfg: dict) -> dict:
     return fields
 
 
+def guess_kind(row, cfg: dict) -> str | None:
+    """Art eines schon gespeicherten Stems aus seinen Tags (Titelzusatz, sonst Genre
+    nach build_fields()) -- fuer die Rekordbox-Warteschlange, die die Art nicht
+    fuehrt. None = nicht erkennbar."""
+    if row is None:
+        return None
+    title, genre = (row["title"] or "").strip(), (row["genre"] or "").strip()
+    for kind in stems.KINDS:
+        suffix = (cfg.get(_TITLE_KEY[kind]) or _TITLE_DEFAULT[kind]).strip()
+        if suffix and title.endswith(suffix):
+            return kind
+    for kind in stems.KINDS:
+        if genre and genre == (cfg.get(_GENRE_KEY[kind]) or _GENRE_DEFAULT[kind]).strip():
+            return kind
+    return None
+
+
 def _tag_and_name(dest: str, src: str, kind: str, cfg: dict) -> tuple[str, str]:
     """Schreibt Tags und Cover des Haupttracks in `dest` (eine Stem-Datei)
     und liefert (Dateiname ohne Endung nach rename_pattern, Endung). Gemeinsam
@@ -153,13 +170,40 @@ def render_previews(job: dict, progress=None, cancel=None) -> dict:
     folder = Path(job["folder"])
     previews = {}
     ext = ".aiff" if fmt == "aiff" else ".mp3"
+    # Die Acapella-Spur liegt ohnehin vor: Vocal-Leiste des Haupttracks gleich mitmessen.
+    vocal = None
+    if stems.ACAPELLA in results:
+        try:
+            vocal = _vocal_levels(results[stems.ACAPELLA])
+        except Exception:                              # noqa: BLE001
+            vocal = None
     for kind in list(results):
         audio = results.pop(kind)
         dest = str(folder / f"{kind}{ext}")
         stems.write_audio(audio, dest, fmt, job["kbps"] or _MP3_KBPS, job["lead"])
         previews[kind] = {"path": dest, "fmt": fmt, "peaks": _peaks(audio),
                           "duration": round(audio.shape[-1] / _SR, 2)}
+    if vocal:
+        # Kein Stem, sondern Beifang -- StemJobs._run() nimmt ihn heraus und speichert ihn.
+        previews["_vocals"] = vocal
     return previews
+
+
+def _vocal_levels(acapella) -> dict:
+    """Vocal-Stufen (vocals.py) aus einer Acapella-Spur samt Stempel des Modells."""
+    from . import vocals
+    return {"levels": vocals.levels_from_audio(acapella, stems.samplerate(), stems.vocal_gate_db()),
+            "rate": vocals.RATE, "model": stems.model_id(), "stamp": vocals.stamp()}
+
+
+def vocal_activity(job: dict, progress=None, cancel=None) -> dict:
+    """Acapella-Analyse fuer die Vocal-Leiste (vocals.measure()): trennt nur die
+    Acapella-Spur aus job["mix"] und liefert die Stufen, schreibt keine Datei. Laeuft
+    im Stem-Prozess wie render_previews(). Nur ueber die oeffentliche Schnittstelle
+    von stems.py -- ein anderes Trennmodell gilt damit automatisch."""
+    results = stems.separate("", [stems.ACAPELLA], job["max_s"], progress=progress,
+                             cancel=cancel, fast=job.get("fast", True), mix=job["mix"])
+    return _vocal_levels(results.pop(stems.ACAPELLA))
 
 
 class StemJobs:
@@ -233,6 +277,13 @@ class StemJobs:
                 cancel=self._cancel.is_set,
                 on_phase=lambda ph: self._set(phase=ph),
                 on_backend=lambda b: self._set(backend=b, phase="split"))
+            vocal = previews.pop("_vocals", None)
+            if vocal:
+                try:
+                    from . import vocals
+                    vocals.save(cfg, path, vocal, threading.Lock())
+                except Exception:                      # noqa: BLE001
+                    pass
             self._set(status="ready", progress=1.0, previews=previews)
         except stems.Cancelled:
             self._set(status="cancelled")

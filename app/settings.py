@@ -139,6 +139,13 @@ GROUPS = [
              "help": "Programm, in dem sich die Oberfläche beim App-Start "
                      "und beim Klick aufs Dock-Symbol öffnet. Leer lassen, "
                      "dann wird der Standardbrowser des Systems verwendet."},
+            {"key": "update_check_on_start", "type": "bool", "break": True,
+             "label": "Beim Start nach Updates suchen",
+             "help": "Fragt beim Start der App bei GitHub nach, ob es eine "
+                     "neuere Version gibt, und zeigt dann einen Hinweis mit "
+                     "den Änderungen. Gesendet wird nur die Anfrage selbst, "
+                     "nichts aus deiner Bibliothek. „Auf Updates prüfen“ unten "
+                     "links funktioniert auch, wenn der Schalter aus ist."},
         ],
     },
     {
@@ -636,6 +643,20 @@ GROUPS = [
                          {"value": "hihat", "label": "Hi-Hat"}],
              "help": "Klang des Metronoms im DJ-Editor, die 1 im Takt klingt höher. "
                      "Beim Umschalten ist der Klang kurz zu hören."},
+            # Geltende Quelle (Rueckfall, wenn die gewaehlte nicht verfuegbar
+            # ist) rechnen vocals.source() und djVocalsSource() (dj.js).
+            {"key": "dj_vocals_source", "type": "select", "width": "half",
+             "requires": "vocals",
+             "label": "Vocals anzeigen",
+             "options": [{"value": "rekordbox", "label": "Rekordbox (eigene Analyse hat Vorrang)",
+                          "requires": "rekordbox"},
+                         {"value": "tracktab", "label": "Nur TrackTab-Acapella-Analyse",
+                          "requires": "stems"},
+                         {"value": "off", "label": "Aus"}],
+             "help": "Leiste über der Waveform, wo Gesang liegt. Rekordbox liefert sie "
+                     "für dort analysierte Tracks, die Acapella-Analyse von TrackTab "
+                     "braucht das Stem-Modell (rund 20 Sekunden je Track) und lässt "
+                     "sich per „Rekordbox Update“ übertragen."},
         ],
     },
     {

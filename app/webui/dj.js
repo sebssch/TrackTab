@@ -42,12 +42,15 @@ var DJ_CTX_WATCH;
 var DJ_CTX_DEVICE_HOOK;
 var DJ_NEXT_ID;
 var DJ_BARS_FMT;
+var DJ_VOCALS_SOURCE;     // Einstellung dj_vocals_source, gesetzt von app.js
+var DJ_VOCALS_WATCH;      // laufende Abfrage des Vocal-Laufs (djWatchVocals())
 
 function djIcon(name) { return SVG(LUCIDE_ICONS[name] || ""); }
 
 // Hoehen der Spuren in den Canvases (px).
-function djZoomLayout() { return {top: 18, lane: 22}; }
-function djOverLayout() { return {top: 12, lane: 12}; }
+// vocalY/vocalH: Vocal-Leiste im Band ueber der Waveform (unter den Cue-Fahnen).
+function djZoomLayout() { return {top: 18, lane: 22, vocalY: 6, vocalH: 9}; }
+function djOverLayout() { return {top: 12, lane: 12, vocalY: 3, vocalH: 7}; }
 
 function djPhraseKinds() { return ["intro", "up", "down", "verse", "bridge", "chorus", "outro"]; }
 // Wie Rekordbox ohne eigene Farbe: Hot Cues gruen, Memory Cues rot.
@@ -706,6 +709,7 @@ function djDetailHTML(r) {
         <canvas class="dj-over"></canvas>
         <canvas class="dj-zoom"></canvas>
         <span class="dj-wavesrc" hidden></span>
+        <span class="dj-vocalsrc" data-dj="side" data-side="info" hidden></span>
         <span class="dj-zoombtns">
           <button class="dj-btn" data-dj="zoomin" title="${esc(t("wave.zoom_in"))}">${ICONS.waveZoomIn}</button>
           <button class="dj-btn" data-dj="zoomout" title="${esc(t("wave.zoom_out"))}">${ICONS.waveZoomOut}</button>
@@ -954,6 +958,227 @@ async function djLoad(ed) {
   } catch (err) {
     if (!ed.closed) note(t("dj.load_failed"), "soft");
   }
+  if (!ed.closed) djLoadVocals(ed);
+}
+
+// ── Vocal-Leiste ─────────────────────────────────────────
+// Geltende Quelle, Gegenstueck zu vocals.source() im Server: die gewaehlte, wenn
+// verfuegbar, sonst die eigene Acapella-Analyse (mit Stem-Modell), sonst aus.
+function djVocalsSource() {
+  const want = DJ_VOCALS_SOURCE || "rekordbox";
+  if (want === "off") return "off";
+  if (want === "rekordbox" && REKORDBOX_NAME) return "rekordbox";
+  return STEMS_AVAILABLE ? "tracktab" : "off";
+}
+
+function djVocalsMeasurable() {
+  return apiMode && STEMS_AVAILABLE && djVocalsSource() !== "off";
+}
+
+async function djLoadVocals(ed) {
+  let v = null;
+  if (apiMode && djVocalsSource() !== "off") {
+    try {
+      const res = await fetch("/api/dj-vocals?path=" + encodeURIComponent(ed.path));
+      if (!res.ok) throw new Error(String(res.status));
+      const d = await res.json();
+      const bin = atob(d.levels || ""), levels = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) levels[i] = bin.charCodeAt(i);
+      v = {...d, levels};
+    } catch (_) {
+      v = null;
+    }
+  }
+  if (ed.closed) return;
+  ed.vocals = v;
+  // Offen fuer "Rekordbox Update": eigene Messung, die Rekordbox noch nicht hat.
+  if (ed.rb && ed.rb.present && v) {
+    const has = ed.rb.pending.includes("vocals");
+    if (v.pending && !has) ed.rb.pending.push("vocals");
+    if (!v.pending && has) ed.rb.pending = ed.rb.pending.filter(f => f !== "vocals");
+    if (v.pending !== has) djRenderRekordbox(ed);
+  }
+  djRenderVocalSource(ed);
+  if (ed.side === "info") djRenderSide(ed);
+  requestWavePaint();
+}
+
+// Text zur Leiste: Herkunft bzw. warum sie leer ist.
+function djVocalsText(ed) {
+  const v = ed.vocals;
+  if (!v || v.source === "off") return "";
+  if (ed.vocalsBusy) return t("vocals.state_running");
+  if (v.origin === "tracktab") return t(v.stale ? "vocals.state_tracktab_stale" : "vocals.state_tracktab");
+  if (v.origin === "rekordbox") return t("vocals.state_rekordbox");
+  if (v.source === "rekordbox") return t(v.measurable ? "vocals.state_none_rb_measure" : "vocals.state_none_rb");
+  return t("vocals.state_none");
+}
+
+function djRenderVocalSource(ed) {
+  const el = ed.root.querySelector(".dj-vocalsrc");
+  if (!el) return;
+  const v = ed.vocals, text = djVocalsText(ed);
+  el.hidden = !text;
+  if (!text) return;
+  el.classList.toggle("empty", !v.origin);
+  el.classList.toggle("busy", !!ed.vocalsBusy);
+  el.innerHTML = djIcon("mic-vocal");
+  el.title = `${text}\n${t("vocals.badge_title")}`;
+  el.setAttribute("aria-label", text);
+}
+
+// Stufen 0-4 als Leiste, Deckkraft nach Stufe. Gleiche Stufen am Stueck in einem
+// Rechteck; bei mehr Werten als Pixeln zaehlt je Pixel der hoechste.
+const DJ_VOCAL_ALPHA = [0, 0.32, 0.52, 0.76, 1];
+
+function djDrawVocals(ctx, ed, start, span, w, y, height) {
+  const v = ed.vocals;
+  if (!v || !v.origin || !v.levels.length || !(span > 0)) return;
+  const lv = v.levels, rate = v.rate || 21.533, t0 = v.t0 || 0;
+  const i0 = Math.max(0, Math.floor((start - t0) * rate)), i1 = Math.min(lv.length, Math.ceil((start + span - t0) * rate) + 1);
+  if (i1 <= i0) return;
+  const xAt = i => ((t0 + i / rate - start) / span) * w;
+  ctx.save();
+  ctx.fillStyle = theme().dj.vocal;
+  const perPx = (i1 - i0) / w;
+  let runLevel = 0, runX = 0;
+  const flush = xEnd => {
+    if (runLevel > 0 && xEnd > runX) {
+      ctx.globalAlpha = DJ_VOCAL_ALPHA[runLevel] || 1;
+      ctx.fillRect(runX, y, xEnd - runX, height);
+    }
+  };
+  if (perPx > 1) {
+    // Je Pixel der hoechste Wert.
+    for (let px = Math.max(0, Math.floor(xAt(i0))); px < Math.min(w, Math.ceil(xAt(i1))); px++) {
+      const a = Math.max(i0, Math.floor((start + (px / w) * span - t0) * rate));
+      const b = Math.min(i1, Math.floor((start + ((px + 1) / w) * span - t0) * rate) + 1);
+      let m = 0;
+      for (let i = a; i < b; i++) if (lv[i] > m) m = lv[i];
+      if (m !== runLevel) { flush(px); runLevel = m; runX = px; }
+    }
+    flush(Math.min(w, Math.ceil(xAt(i1))));
+  } else {
+    for (let i = i0; i < i1; i++) {
+      const m = lv[i] > 4 ? 4 : lv[i];
+      if (m !== runLevel) { const x = xAt(i); flush(x); runLevel = m; runX = x; }
+    }
+    flush(xAt(i1));
+  }
+  ctx.restore();
+}
+
+// Eigene Acapella-Analyse fuer Tracks (Editor, Zeilenmenue, Sammelleiste). Laeuft
+// als Server-Job (vocals.VocalsJob); bei mehr als einem Track vorher Rueckfrage mit
+// Anzahl und geschaetzter Dauer. force: auch aktuelle Messungen neu (einzeln immer).
+async function djAnalyseVocals(rows, {ask = rows.length > 1} = {}) {
+  const paths = rows.filter(r => r && !r.gone && !r.ext).map(r => r.p);
+  if (!paths.length || !djVocalsMeasurable()) return;
+  const post = body => fetch("/api/vocals", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({paths, ...body})}).then(r => r.json());
+  let force = true;
+  try {
+    if (ask) {
+      const plan = await post({dry: true});
+      if (plan.running) { note(t("vocals.already_running"), "soft"); return; }
+      force = await askVocalsAnalyse(plan);
+      if (force === null) return;
+    }
+    const data = await post({force});
+    if (!data.ok && data.error === "no_model") { note(t("settings.requires_stems"), "soft"); return; }
+    if (!data.started) {
+      note(data.running ? t("vocals.already_running") : t("vocals.nothing_to_do"), "soft");
+      return;
+    }
+  } catch (err) {
+    note(t("error.generic", {error: err.message}), "soft");
+    return;
+  }
+  djWatchVocals();
+}
+
+function askVocalsAnalyse(plan) {
+  return new Promise(resolve => {
+    const ov = document.getElementById("vocalsOverlay");
+    const force = document.getElementById("vocalsAskForce");
+    const row = document.getElementById("vocalsAskForceRow");
+    const minutes = n => Math.max(1, Math.round(n * (plan.seconds_per_track || 23) / 60));
+    const update = () => {
+      const n = force.checked ? plan.total : plan.todo;
+      document.getElementById("vocalsAskNote").textContent = n
+        ? t("vocals.ask_note", {count: n, minutes: minutes(n)})
+        : t("vocals.ask_note_none");
+      document.getElementById("vocalsAskStart").disabled = !n;
+    };
+    force.checked = false;
+    row.style.display = plan.current ? "" : "none";
+    document.getElementById("vocalsAskForceHelp").textContent = t("vocals.ask_force_help", {count: plan.current});
+    force.onchange = update;
+    update();
+    ov.style.display = "flex";
+    const done = answer => { ov.style.display = "none"; document.onkeydown = null; resolve(answer); };
+    document.getElementById("vocalsAskCancel").onclick = () => done(null);
+    document.getElementById("vocalsAskStart").onclick = () => done(force.checked);
+    document.onkeydown = ev => { if (ev.key === "Escape") done(null); };
+  });
+}
+
+// Fortschritt des Laufs als Toast; der offene Editor laedt nach, sobald sein Track
+// fertig ist. Nach einem Neuladen der Seite holt djResumeVocals() die Anzeige zurueck.
+async function djWatchVocals() {
+  if (DJ_VOCALS_WATCH) return;
+  DJ_VOCALS_WATCH = true;
+  const pt = progressToast(t("vocals.running"), {indeterminate: true});
+  let s = null, seen = 0;
+  const markBusy = cur => {
+    if (DJ && !DJ.closed) {
+      const busy = cur === DJ.path;
+      if (!!DJ.vocalsBusy !== busy) { DJ.vocalsBusy = busy; djRenderVocalSource(DJ); if (DJ.side === "info") djRenderSide(DJ); }
+    }
+  };
+  try {
+    for (;;) {
+      try { s = await (await fetch("/api/vocals/status")).json(); } catch (_) { break; }
+      if (s.total) {
+        const label = s.phase === "prepare" ? t("vocals.preparing")
+          : t("vocals.progress", {done: s.done, total: s.total});
+        pt.update(100 * s.done / s.total, label);
+      }
+      markBusy(s.running ? s.current : "");
+      const fin = s.finished_paths || [];
+      if (DJ && !DJ.closed && fin.slice(seen).includes(DJ.path)) djLoadVocals(DJ);
+      seen = fin.length;
+      if (!s.running) break;
+      await new Promise(r => setTimeout(r, 1500));
+    }
+  } finally {
+    DJ_VOCALS_WATCH = false;
+    markBusy("");
+  }
+  if (!s) { pt.fail(t("vocals.failed", {error: "—"})); return; }
+  if (s.error) { pt.fail(t("vocals.failed", {error: s.error})); return; }
+  const parts = [t("vocals.done", {count: s.measured})];
+  if (s.skipped) parts.push(t("vocals.skipped", {count: s.skipped}));
+  if (s.failed) parts.push(t("vocals.failed_count", {count: s.failed}));
+  pt.done(parts.join(" "), s.failed > 0);
+}
+
+async function djResumeVocals() {
+  if (!apiMode || DJ_VOCALS_WATCH) return;
+  try {
+    const s = await (await fetch("/api/vocals/status")).json();
+    if (s.running) djWatchVocals();
+  } catch (_) { /* ohne Server kein Lauf */ }
+}
+
+async function djDiscardVocals(ed) {
+  try {
+    await fetch("/api/vocals/discard", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({paths: [ed.path]})});
+  } catch (err) {
+    note(t("error.generic", {error: err.message}), "soft");
+  }
+  if (!ed.closed) djLoadVocals(ed);
 }
 
 // Cue in der Form des Servers (dj_track.cues, Rekordbox, /api/autocue) -> Editor.
@@ -2803,6 +3028,8 @@ async function djRbUpdate(ed) {
   const fields = ["grid", "phrases", "cues"].filter(f => ed.edited[f] || ed.src[f] === "tracktab");
   // Metadaten (Titel, Interpret, ...): nur, wenn Rekordbox von TrackTab abweicht.
   if (((ed.rb && ed.rb.pending) || []).includes("tags")) fields.push("tags");
+  // Eigene Acapella-Analyse (Vocal-Leiste), die Rekordbox noch nicht hat.
+  if (((ed.rb && ed.rb.pending) || []).includes("vocals")) fields.push("vocals");
   if (!fields.length) { note(t("dj.rb_nothing"), "soft"); return; }
   const changed = (ed.rb && ed.rb.changed) || [];
   const names = fields.map(f => t("dj.field_" + f)).join(", ");
@@ -2860,6 +3087,18 @@ function djSetCueColor(ed, id, rgb) {
   djTouched(ed, "cues");
 }
 
+// Vocal-Leiste im Reiter Info: Herkunft, Analysieren/Neu analysieren, Verwerfen.
+function djVocalsInfoHTML(ed) {
+  const v = ed.vocals;
+  if (!v || v.source === "off") return "";
+  const measured = v.origin === "tracktab";
+  return `<div class="dj-inforow"><span>${esc(t("vocals.field"))}</span><b>${esc(djVocalsText(ed))}</b>
+      ${measured && v.source === "rekordbox" ? `<button class="dj-link" data-dj="vocalsdiscard" title="${esc(t("vocals.discard_title"))}">${esc(t("vocals.discard"))}</button>` : ""}
+    </div>
+    ${djVocalsMeasurable() ? `<button class="dj-addrow" data-dj="vocals"${ed.vocalsBusy || DJ_VOCALS_WATCH ? " disabled" : ""} title="${
+      esc(t("vocals.analyse_title"))}">${djIcon("mic-vocal")} ${esc(t(measured ? "vocals.analyse_again" : "vocals.analyse"))}</button>` : ""}`;
+}
+
 function djInfoHTML(ed) {
   const seg = ed.segs.length ? ed.segs[djSegIndexAt(ed, djPos(ed))] : null;
   const row = (field, label) => `<div class="dj-inforow">
@@ -2881,6 +3120,7 @@ function djInfoHTML(ed) {
       const off = what === "both" ? ed.locks.grid && ed.locks.phrases : ed.locks[what];
       return `<button class="dj-addrow" data-dj="measure" data-what="${what}"${off ? ` disabled title="${esc(t("dj.analysis_locked"))}"` : ""}>${icon} ${esc(t(label))}</button>`;
     }).join("") : ""}
+    ${djVocalsInfoHTML(ed)}
     ${AUTOCUE_AVAILABLE ? `<button class="dj-addrow" data-dj="autocue"${ed.autocueBusy ? " disabled" : ""} title="${
       esc(t("dj.autocue_title"))}">${djIcon("square-sparkles")} ${esc(t("dj.autocue"))}</button>` : ""}
     <div class="dj-note">${esc(t("dj.storage_note"))}</div>
@@ -2983,6 +3223,8 @@ function djOnClick(ed, ev) {
       break;
     case "measure": djMeasure(ed, d.what || "both"); break;
     case "autocue": djAutoCue(ed); break;
+    case "vocals": djAnalyseVocals([ed.r], {ask: false}); break;
+    case "vocalsdiscard": djDiscardVocals(ed); break;
     case "cut": djCutPhrase(ed, ev); break;
     case "addphrase": djAddPhrase(ed); break;
     case "kind": djSetPhraseKind(ed, d.kind); break;
@@ -3878,7 +4120,13 @@ function djDrawPhrases(ctx, ed, start, span, w, y, height, labels) {
     if (labels && x1 - x0 > 40) {
       ctx.fillStyle = th[token + "Label"] || "#fff";
       // Bleibt beim Durchlaufen sichtbar, solange die Phrase im Bild ist.
-      const label = djPhraseLabel(p).toUpperCase();
+      // Laenge in Schlaegen dahinter ("INTRO [32]"), faellt weg, wenn sie nicht mehr passt.
+      let label = djPhraseLabel(p).toUpperCase();
+      const beats = djLowerBeat(ed, p.end) - djLowerBeat(ed, p.start);
+      if (beats > 0) {
+        const withBeats = t("dj.phrase_beats", {label, beats: String(beats)});
+        if (ctx.measureText(withBeats).width <= x1 - x0 - 10) label = withBeats;
+      }
       ctx.fillText(label, x0 + 6, y + height / 2 + 0.5, x1 - x0 - 10);
     }
   });
@@ -4118,6 +4366,7 @@ function djPaintZoom(ctx, w, h, entry) {
   djDrawRamps(ctx, ed, start, span, w, waveTop, waveTop + waveH, "over", true);
   djDrawPhrases(ctx, ed, start, span, w, h - lay.lane, lay.lane, true);
   djDrawEdgeGrip(ctx, ed, start, span, w, waveTop, h - lay.lane, h, true);
+  djDrawVocals(ctx, ed, start, span, w, lay.vocalY, lay.vocalH);
   djDrawCues(ctx, ed, start, span, w, h - lay.lane, lay.top, true);
   djDrawTempoBadges(ctx, ed, start, span, w, waveTop, waveTop + waveH, false);
   djUpdateNearCue(ed, pos);
@@ -4175,6 +4424,7 @@ function djPaintOver(ctx, w, h, entry, dpr) {
   if (ed.loop) djDrawLoop(ctx, ed, start, span, w, h - lay.lane, ed.loop, true);
   djDrawPhrases(ctx, ed, start, span, w, h - lay.lane, lay.lane, false);
   djDrawEdgeGrip(ctx, ed, start, span, w, lay.top, h - lay.lane, h, false);
+  djDrawVocals(ctx, ed, start, span, w, lay.vocalY, lay.vocalH);
   djDrawCues(ctx, ed, start, span, w, h - lay.lane, lay.top, false);
   djDrawTempoBadges(ctx, ed, start, span, w, lay.top, lay.top + waveH, true);
   // Temporaerer Cue-Punkt und der Ausschnitt der Zoom-Ansicht.
