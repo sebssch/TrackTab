@@ -29,6 +29,16 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 - Statistik → Bibliothek: Trackzahlen je Programm – in TrackTab, davon in Music.app und davon in Rekordbox, jeweils mit Anteil und der Gesamtzahl der Rekordbox-Sammlung bzw. der Music.app-Bibliothek (wenn kürzlich gelesen). Music.app und Rekordbox erscheinen nur, wenn sie in den Einstellungen ausgewählt sind. „Aktionen im Jahr“ hat zusätzlich je Bereich eine eigene Karte mit Ring-Diagramm.
 
 ### Fixed
+- Rekordbox: Lief „Metadaten nach Rekordbox“ oder der Abschluss von Suchen & Ersetzen, während Music.app Dateien umsortierte, meldete TrackTab für jeden umgezogenen Track „steht nicht in der Rekordbox-Sammlung“ (z. B. 92 Fehler nach dem Ersetzen von „feat.“). Beide finden die Tracks jetzt über ihre Rekordbox-ID und lesen die Tags je Abschnitt frisch, statt den Stand vom Start zu schreiben. Tracks, die wirklich nicht übertragen werden konnten, stehen jetzt mit Meldung im Protokoll.
+- Einzelprüfungen: „Neu analysieren“ trägt ein fehlendes Cover wieder aus Music.app nach. Ein Programmfehler hatte das bisher still verhindert.
+- Rekordbox: Verschiebt Music.app einen Track, findet TrackTab den Rekordbox-Eintrag jetzt über dessen Rekordbox-ID, nicht mehr nur über den zuletzt bekannten Pfad. Vorher ging die Korrektur verloren, wenn der Pfad in TrackTabs Rekordbox-Stand fehlte oder der Track zwischendurch mehrfach umsortiert wurde: Rekordbox meldete die Datei als fehlend, TrackTab zeigte nichts Offenes. Lässt sich ein Eintrag nicht nachziehen, erscheint jetzt ein Hinweis.
+- „Rekordbox abgleichen“ → „Gelöschte/verschobene Dateien korrigieren“ findet deutlich mehr: Zuordnung zuerst über die Rekordbox-ID und TrackTabs Protokoll der Verschiebungen (sicher), dann über Merkmale mit angeglichener Schreibweise und auch bei inzwischen korrigiertem Interpreten (geschätzt, vorab nicht angehakt). Vorher scheiterte schon jeder Titel mit Umlaut. Neu im Dialog: in Rekordbox doppelte Einträge zum Zusammenführen und alle Einträge ohne Datei, statt sie wegzulassen.
+- Auto-Relocate: Fehlen zwei ähnliche Tracks (gleicher Titel, gleiche Länge) und liegt nur eine Datei am neuen Ort, bekommt sie jetzt die Zeile, zu der sie am besten passt, statt der zuerst geprüften.
+- Auto-Relocate: Liegt am neuen Ort eine andere Aufnahme desselben Stücks (z. B. eine bessere Fassung), wird sie sofort neu gemessen. Vorher blieben Verdikt, Wellenform und Beatgrid der alten Datei stehen.
+- Verknüpfte Playlisten: Schlägt das Entfernen in Music.app fehl, versucht der nächste Abgleich es erneut. Vorher konnte ein entfernter Track in TrackTab und Rekordbox wieder auftauchen.
+- Scan mit „Genre, Stimmung, BPM & Tonart“: In Dateien geschriebene Werte gehen jetzt auch an Music.app, wie bei den Analysen in der Tabelle.
+- „Neu analysieren“ gleicht Cover nur noch für die gewählten Tracks mit Music.app ab, nicht mehr für die ganze Bibliothek.
+- Format wechseln → MP3: Lässt sich das eigene lame-Programm nicht starten, kodiert ffmpeg stattdessen. Vorher brach die Umwandlung ab.
 - Konvertieren mit „Original ersetzen“: Der alte Eintrag bleibt nicht mehr in Music.app stehen, eine durch AAC ersetzte ALAC-Datei behält ihren Namen (kein „-2“ mehr), und eine beschädigte Quelle blockiert die MP3-Konvertierung nicht mehr.
 - „Kein Cover eingebettet“ verschwand nicht, wenn ein Track nach dem Scan ein Cover bekam (Tags-Dialog, automatisches Nachfüllen aus Music.app, von Music.app umsortierte Datei). Die Meldung wird jetzt mit dem Cover nachgezogen, schon betroffene Tracks zeigen sie nicht mehr.
 - Statistik: Sechs Aktionen (u. a. Suchen & Ersetzen, Stimmung von Hand, Tags an Music.app) erschienen mit ihrem internen Namen wie „tag-replace“ statt übersetzt. Zahlen und Speichergrößen folgen der eingestellten Sprache.
@@ -38,6 +48,8 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 - BPM-/Tonart-Analyse: Die Tonart-Erkennung versteht beide Schreibweisen des Tongeschlechts, die libsonare liefern kann (Zahl oder Name). Andere Tonarten als Dur/Moll bleiben ohne Tonart statt einen Fehler auszulösen.
 - Seitenleiste: Ganz unten auf der Seite sprang sie bei jedem Nachladen nach oben zurück, und bei großer Schrift war sie höher als das Fenster. Sie bleibt jetzt stehen und passt in jeder Schriftgröße.
 - Beim Nachladen von Zeilen schrumpfte die Seite kurz zusammen, und alles ruckte. Der Platzhalter hält jetzt die Höhe.
+- Auto-Cue-Training: Ein von Auto Cue gesetzter Cue, den du verschiebst, zählt jetzt als Hand-Cue. Vorher fiel er wegen seines Namens („A: Drop 2“) immer heraus. Eine verworfene Vorschau macht vorhandene Hand-Cues nicht mehr zu „von Auto Cue“, und ein weiterer Lauf vergisst nicht mehr, was frühere gesetzt haben. Tracks, die aus dem Training herausfallen, bringen ihre alten Lerndaten nicht mehr mit.
+- Auto Cue: Kein Outro mehr kurz vor dem Ausklang am Trackende, und Cues im Ausklang belegen keinen Memory-Platz mehr, der dann anderswo fehlte.
 
 ## [2.2.0] - 2026-11-30
 

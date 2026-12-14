@@ -72,11 +72,16 @@ def check(data: bytes) -> tuple[dict[str, bytes], dict]:
         json.loads(files["calibration.json"])
     except ValueError:
         raise PackageError("Beschreibung des Modells ist beschädigt.") from None
+    if not isinstance(manifest, dict) or not isinstance(meta, dict):
+        raise PackageError("Beschreibung des Modells ist beschädigt.")
     if not str(manifest.get("trained_at") or ""):
         raise PackageError("manifest.json nennt keinen Trainingszeitpunkt.")
     bar, chain = meta.get("bar") or {}, meta.get("chain") or {}
-    if int(bar.get("feature_version", -1)) != learned.FEATURE_VERSION or \
-            int(chain.get("feature_version", -1)) != learned.CHAIN_FEATURE_VERSION:
+    try:
+        versions = (int(bar.get("feature_version", -1)), int(chain.get("feature_version", -1)))
+    except (AttributeError, TypeError, ValueError):
+        raise PackageError("Beschreibung des Modells ist beschädigt.") from None
+    if versions != (learned.FEATURE_VERSION, learned.CHAIN_FEATURE_VERSION):
         raise PackageError("Das Modell passt nicht zu dieser TrackTab-Version (andere Merkmalsrechnung).")
     for name, raw in files.items():
         if name.endswith(".npz"):

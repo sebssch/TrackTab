@@ -799,10 +799,14 @@
 
   /* Vorschau-Zeilen im Rekordbox-Abgleich-Popup (#rbFixOverlay, .picklist als
      Scroll-Rahmen wiederverwendet) -- eine Zeile je verschobenem/mehrdeutigem
-     Rekordbox-Eintrag. Nicht wiedergefundene ("gelöschte") Eintraege tauchen
-     hier bewusst gar nicht auf -- die raeumt der Nutzer in Rekordbox selbst
-     auf, siehe server._post_rekordbox_scan(). */
+     Rekordbox-Eintrag, in Abschnitten (.picksub): verschoben, doppelt,
+     mehrdeutig, ohne Datei. "Ohne Datei" ist nur ein Hinweis ohne Haken --
+     die raeumt der Nutzer in Rekordbox selbst auf, siehe
+     server._post_rekordbox_scan(). */
   .rbfixrow { padding:8px 10px; }
+  .rbfixrow .rbfixvia { color:var(--dim); margin-left:6px; }
+  .rbfixnote { margin:0 10px 6px; font-size:12px; color:var(--dim); }
+  .rbfixnote + .rbfixrow { border-top:0; }
   /* Abschnittskopf in der Music-Aufraeum-Vorschau (#musicFixOverlay). */
   .picksub { padding:8px 10px 4px; font-size:11px; font-weight:600; letter-spacing:.04em;
     text-transform:uppercase; color:var(--dim); }
@@ -3635,7 +3639,7 @@ mark.rpcut { font-size:11px; padding:0 4px; }
 .rrrow { font-size:13px; cursor:pointer; border-bottom:1px solid var(--line); }
 .rrrow:last-child { border-bottom:none; }
 .rrrow:hover { background:rgba(127,127,127,.07); }
-.rrrow.open { background:color-mix(in srgb, var(--accent) 9%, var(--bg)); border-bottom-color:transparent; }
+.rrrow.open { border-bottom-color:transparent; }
 .rrrow.off .rrsum, .rrrow.off .rrfields, .rrrow.off .rropts { opacity:.5; }
 .rrsum { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .rrterm { display:inline-block; font-size:12px; padding:1px 6px; margin-right:3px; border-radius:4px;
@@ -3650,8 +3654,7 @@ mark.rpcut { font-size:11px; padding:0 4px; }
 .rrhitn.link { background:none; border:none; padding:0; font:inherit; color:var(--accent); cursor:pointer; text-decoration:underline dotted; }
 .rrchev { display:inline-flex; color:var(--dim); }
 .rrchev svg { width:14px; height:14px; }
-.rreditor { padding:4px 12px 14px 42px; display:flex; flex-direction:column; gap:10px; border-bottom:1px solid var(--line);
-  background:color-mix(in srgb, var(--accent) 9%, var(--bg)); }
+.rreditor { padding:4px 12px 14px 42px; display:flex; flex-direction:column; gap:10px; border-bottom:1px solid var(--line); }
 .rreditor .rrgroup { grid-template-columns:64px minmax(0,1fr); }
 .rrline { display:grid; grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr) 32px; gap:8px; align-items:center; }
 .rrarrow { text-align:center; color:var(--dim); }

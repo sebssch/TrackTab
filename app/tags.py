@@ -262,6 +262,10 @@ class TagError(RuntimeError):
 def _parse_year(raw: str) -> int:
     """Erste 4-stellige Jahreszahl aus einem Datumsstring ('2005-06-01',
     '2005' o.ae. je nach Tagger) -- 0, wenn keine gefunden wird."""
+    m = re.search(r"(?<!\d)\d{4}(?!\d)", str(raw or ""))
+    if m:
+        return int(m.group(0))
+    # Ohne Trenner ("20050601"): die ersten vier Ziffern wie bisher.
     digits = "".join(c for c in str(raw or "") if c.isdigit())
     return int(digits[:4]) if len(digits) >= 4 else 0
 
@@ -669,7 +673,9 @@ def _write_tags_flac(path: str, fields: dict) -> None:
         cur_tn = (audio.get("tracknumber") or [""])[0]
         cur_tt = (audio.get("tracktotal") or [""])[0]
         no = int(fields.get("track_no", _parse_track_no(cur_tn)) or 0)
-        total = int(fields.get("track_total", _parse_track_total(cur_tt) or _parse_track_total(cur_tn)) or 0)
+        # tracktotal traegt die blosse Zahl ("12"), tracknumber evtl. "3/12" --
+        # dieselbe Reihenfolge wie beim Lesen (_read_extra_flac()).
+        total = int(fields.get("track_total", _parse_track_total(cur_tn) or _parse_track_no(cur_tt)) or 0)
         audio["tracknumber"] = str(no) if no else ""
         if total:
             audio["tracktotal"] = str(total)

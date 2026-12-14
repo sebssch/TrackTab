@@ -236,7 +236,7 @@ def analyse(path: str, beats: list, phrases: list, duration: float, cfg: dict,
             # Vor extract_anchors(), damit Gerechnetes (Build 8 Takte vor Drop 2 ...)
             # vom eingerasteten Anker ausgeht.
             learned_dec = {k: _snap_decoded(d, boundaries) for k, d in learned_dec.items()}
-        anchors = extract_anchors(structure, features, lattice, learned=learned_dec)
+        anchors = extract_anchors(structure, features, lattice, learned=learned_dec, music_end=end_bar)
         if boundaries:
             snap_anchors(anchors, boundaries, lattice)
         validate_anchors(anchors, features, lattice)

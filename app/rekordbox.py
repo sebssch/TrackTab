@@ -435,6 +435,17 @@ def _live_content(db, path: str):
     return None
 
 
+def _live_by_id(db, content_id):
+    """Lebender DjmdContent zu einer ContentID, sonst None. Die ID bleibt in
+    Rekordbox bei einer Pfadaenderung gleich -- wer einen Track ueber laengere
+    Zeit adressiert (Hintergrundlaeufe), sucht zuerst hierueber."""
+    if not content_id:
+        return None
+    from pyrekordbox.masterdb import models as tables
+    row = db.query(tables.DjmdContent).filter_by(ID=str(content_id)).first()
+    return row if row is not None and _live(row) else None
+
+
 def _add_content_fresh(db, path: str, **kwargs):
     """
     Wie db.add_content(), aber auch dann, wenn fuer den Pfad nur noch eine
@@ -482,10 +493,22 @@ def _add_content_fresh(db, path: str, **kwargs):
 
 def collection_paths() -> set[str]:
     """Alle Dateipfade in der Rekordbox-Sammlung (read-only)."""
+    return set(collection_ids())
+
+
+def collection_ids(cached: bool = False) -> dict[str, str]:
+    """Pfad -> ID aller lebenden DjmdContent-Zeilen (read-only). cached=True liest
+    ueber _open_cached() (ohne Sicherung je Aufruf), sonst ueber eine frische
+    Verbindung wie bisher beim vollen Praesenz-Abgleich."""
     pyrekordbox_mod = _import_pyrekordbox()
-    return _with_malformed_retry(
-        pyrekordbox_mod,
-        lambda db: {c.FolderPath for c in db.get_content() if c.FolderPath and _live(c)})
+
+    def _query(db):
+        return {c.FolderPath: str(c.ID) for c in db.get_content()
+                if c.FolderPath and _live(c)}
+
+    if cached:
+        return _query_cached(pyrekordbox_mod, _query)
+    return _with_malformed_retry(pyrekordbox_mod, _query)
 
 
 _cached_db = None            # (MasterDatabase, master_db_path, _db_stamp())
@@ -1413,13 +1436,21 @@ def _update_mytags(db, content, mytags: dict, now, cache: dict) -> dict:
 
 def _update_in(db, path: str, cues, beats, phrases, now, tags=None,
                authored: dict | None = None, row=None, made: list | None = None,
-               mytags: dict | None = None, mytag_cache: dict | None = None) -> dict:
+               mytags: dict | None = None, mytag_cache: dict | None = None,
+               content_id: str | None = None) -> dict:
     """Kern von update_track() in einer offenen Sitzung, ohne commit. beats schon
     ueber _grid_from_start() auf Rekordbox' Achse. authored (_prepare_new_track()):
     eigene Analysedateien fuer einen Track, den Rekordbox noch nicht analysiert hat --
     dann kommen Grid und Phrasen trotzdem an (wie bei add_track()); angelegte Ordner
-    landen in 'made', der Aufrufer raeumt sie bei einem Fehler weg."""
-    content = _live_content(db, path)
+    landen in 'made', der Aufrufer raeumt sie bei einem Fehler weg.
+    content_id: gemerkte DjmdContent.ID -- Rueckfall, wenn am Pfad kein lebender
+    Eintrag steht. Ein Track, dessen Pfad sich waehrend eines laengeren Laufs
+    geaendert hat (Music.app sortiert um, Rekordbox' FolderPath wird nachgezogen),
+    wird so trotzdem getroffen. Der Pfad geht vor: fuehrt Rekordbox fuer eine
+    Datei zwei lebende Eintraege (Neuimport neben einem alten), kann die gemerkte
+    ID auf den alten zeigen. FolderPath fasst diese Funktion nie an (das ist
+    update_relocated_tracks())."""
+    content = _live_content(db, path) or _live_by_id(db, content_id)
     if content is None:
         raise RuntimeError("Der Track steht nicht in der Rekordbox-Sammlung.")
     written: list[str] = []
@@ -1464,7 +1495,7 @@ def _update_in(db, path: str, cues, beats, phrases, now, tags=None,
     if ([w for w in written if w != "tags"] and was_analysed
             and not int(content.Analysed) & _ANALYSIS_LOCK_BIT):
         _touch(db, [content], now, Analysed=int(content.Analysed) | _ANALYSIS_LOCK_BIT)
-    out = {"written": written, "skipped": skipped}
+    out = {"written": written, "skipped": skipped, "content_id": str(content.ID)}
     # My Tags bewusst NICHT in 'written' (kein DJ-Feld, kein rb_base/Snapshot).
     if mytags is not None:
         out["mytags"] = _update_mytags(db, content, mytags, now,
@@ -1527,8 +1558,8 @@ def update_tracks(items: list[dict]) -> dict:
     update_track() fuer viele Tracks in EINER Sitzung: einmal oeffnen, einmal
     sichern, je Track eine eigene Transaktion (wie rbxport: ein Fehler kostet nur
     diesen Track, und pyrekordbox' commit() prueft vor jedem Track erneut, ob
-    Rekordbox gestartet wurde). items: {path, cues, beats, phrases, audio_start_ms, mytags}
-    (mytags siehe update_track()).
+    Rekordbox gestartet wurde). items: {path, cues, beats, phrases, audio_start_ms, mytags,
+    content_id} (mytags siehe update_track(), content_id optional, siehe _update_in()).
     Liefert {"results": {pfad: {written, skipped}}, "errors": {pfad: meldung},
     "stopped": meldung oder ""} -- "stopped": Rekordbox laeuft, Rest nicht geschrieben.
     """
@@ -1539,7 +1570,8 @@ def update_tracks(items: list[dict]) -> dict:
         prep = _prepare_update(item["path"], item.get("beats"), item.get("phrases"),
                                item.get("lead"), item.get("audio_start_ms") or 0, item.get("vocals"))
         prepared.append((item["path"], item.get("cues"), prep["beats"], item.get("phrases"),
-                         item.get("tags"), prep, item.get("row"), item.get("mytags")))
+                         item.get("tags"), prep, item.get("row"), item.get("mytags"),
+                         item.get("content_id")))
 
     def _run(db):
         import datetime
@@ -1547,7 +1579,7 @@ def update_tracks(items: list[dict]) -> dict:
         errors: dict = {}
         stopped = ""
         mytag_cache: dict = {}
-        for path, cues, beats, phrases, tags, prep, row, mytags in prepared:
+        for path, cues, beats, phrases, tags, prep, row, mytags, cid in prepared:
             if path in results:
                 continue
             made: list[Path] = []
@@ -1556,7 +1588,7 @@ def update_tracks(items: list[dict]) -> dict:
                     raise RekordboxRunning(
                         "Rekordbox wurde zwischendurch gestartet. Rekordbox beenden und erneut versuchen.")
                 results[path] = _update_in(db, path, cues, beats, phrases, datetime.datetime.now(),
-                                           tags, prep, row, made, mytags, mytag_cache)
+                                           tags, prep, row, made, mytags, mytag_cache, cid)
                 db.commit()
             except RekordboxRunning as exc:
                 for folder in made:
@@ -1754,12 +1786,16 @@ def add_track(path: str, row, cues: list[dict] | None, *, beats: list[list] | No
                               audio_start_ms=audio_start_ms, vocals=vocals)
 
     def _run(db):
-        if _live_content(db, path) is not None:
-            return {"added": False, "written": [], "skipped": []}
+        existing = _live_content(db, path)
+        if existing is not None:
+            return {"added": False, "written": [], "skipped": [], "content_id": str(existing.ID)}
         made: list[Path] = []
         try:
             content, written = _insert_track(db, path, row, cues, prep, made)
-            out = {"added": True, "written": written, "skipped": _new_track_skipped(prep, written)}
+            # ContentID fuer server: _rekordbox_relocate() findet den Track darueber
+            # auch nach einer Verschiebung wieder (Tabelle rekordbox.content_id).
+            out = {"added": True, "written": written, "skipped": _new_track_skipped(prep, written),
+                   "content_id": str(content.ID)}
             if mytags is not None:
                 import datetime
                 db.flush()
@@ -2651,6 +2687,7 @@ def add_tracks_to_playlist(paths: list[str], playlist_name: str,
         created: list[str] = []
         written: dict[str, list[str]] = {}
         partial: dict[str, list[str]] = {}
+        content_ids: dict[str, str] = {}
         for path in paths:
             content = _live_content(db, path)
             if content is None and path in preps:
@@ -2684,6 +2721,7 @@ def add_tracks_to_playlist(paths: list[str], playlist_name: str,
                 # Nur LEBENDE Eintraege zaehlen: ein frueher in Rekordbox
                 # entfernter Eintrag bleibt als Soft-Delete stehen und liesse
                 # den Track sonst faelschlich als "schon drin" ueberspringen.
+                content_ids[path] = str(content.ID)
                 already = any(_live(x) for x in db.get_playlist_songs(
                     PlaylistID=playlist.ID, ContentID=content.ID))
                 if already:
@@ -2702,7 +2740,8 @@ def add_tracks_to_playlist(paths: list[str], playlist_name: str,
         return {"added": added, "skipped": skipped, "errors": errors,
                 "created": created, "written": written, "partial": partial,
                 "playlist": playlist.Name or playlist_name,
-                "mytags": mytag_stats, "mytag_error": mytag_error}
+                "mytags": mytag_stats, "mytag_error": mytag_error,
+                "content_ids": content_ids}
 
     try:
         return _with_malformed_retry(pyrekordbox_mod, _run)
@@ -3011,12 +3050,23 @@ def resolve_content_ids(paths: list[str]) -> dict[str, str]:
     def _query(db):
         out: dict[str, str] = {}
         missing = []
-        for p in paths:
-            c = _live_content(db, p)
-            if c is not None:
-                out[p] = str(c.ID)
-            else:
-                missing.append(p)
+        if len(paths) > 50:
+            # Viele Pfade (erster Lauf ohne gemerkte IDs, Tausende Tracks): EIN
+            # Durchlauf ueber die Sammlung statt je Pfad einer Abfrage ohne Index.
+            exact = {c.FolderPath: str(c.ID) for c in db.get_content()
+                     if c.FolderPath and _live(c)}
+            for p in paths:
+                if p in exact:
+                    out[p] = exact[p]
+                else:
+                    missing.append(p)
+        else:
+            for p in paths:
+                c = _live_content(db, p)
+                if c is not None:
+                    out[p] = str(c.ID)
+                else:
+                    missing.append(p)
         if missing:
             loose = {norm(c.FolderPath): str(c.ID) for c in db.get_content()
                      if c.FolderPath and _live(c)}
@@ -3505,6 +3555,7 @@ def add_stems(items: list[dict], metadata: dict, cues: bool = True,
         touched: dict[str, object] = {}
         mytag_cache: dict = {}
         mytag_ok: dict[str, bool] = {}
+        content_ids: dict[str, str] = {}
         for item in items:
             path, src_path = item["path"], item.get("source") or ""
             try:
@@ -3550,6 +3601,7 @@ def add_stems(items: list[dict], metadata: dict, cues: bool = True,
                         errors[path] = "; ".join(problems)
                 grid[path] = bool(analysis)
                 added.append(path)
+                content_ids[path] = str(content.ID)
                 if mytags and mytags.get(path):
                     db.flush()
                     res = _update_mytags(db, content, mytags[path], now, mytag_cache)
@@ -3577,7 +3629,7 @@ def add_stems(items: list[dict], metadata: dict, cues: bool = True,
                 _renumber(db, _live_songs(db, pid), now)
         db.commit()
         return {"added": added, "skipped": skipped, "errors": errors, "grid": grid,
-                "mytags_ok": [p for p, ok in mytag_ok.items() if ok]}
+                "mytags_ok": [p for p, ok in mytag_ok.items() if ok], "content_ids": content_ids}
 
     return _with_malformed_retry(pyrekordbox_mod, _run)
 
@@ -3592,10 +3644,21 @@ def update_relocated_tracks(moves: list[dict], metadata: dict) -> dict:
     Funktion bestehende Zeilen.
 
     'moves': [{"path": aktueller Pfad, "prior_path": zuletzt bei Rekordbox
-    bekannter Pfad}, ...]. 'metadata': aktueller Pfad -> unsere DB-Zeile
-    (fuer _content_tag_kwargs(), wie bei add_tracks_to_playlist()).
+    bekannter Pfad, "content_id": gemerkte DjmdContent.ID (optional)}, ...].
+    Gesucht wird zuerst ueber die ID (bleibt in Rekordbox bei einer
+    Pfadaenderung gleich, trifft also auch nach mehreren Verschiebungen oder
+    einer frueher verlorenen Korrektur), dann ueber prior_path, dann ueber
+    path. 'metadata': aktueller Pfad -> unsere DB-Zeile (fuer
+    _content_tag_kwargs(), wie bei add_tracks_to_playlist()).
 
-    Liefert {"updated": [...], "not_found": [...], "errors": {pfad: meldung}}.
+    Fuehrt Rekordbox am Zielpfad schon eine ANDERE lebende Zeile (der Track
+    wurde dort neu importiert), wird nicht umgeschrieben -- sonst stuende
+    derselbe Pfad zweimal in der Sammlung. Solche Faelle kommen unter
+    "duplicates" zurueck ({path, stale_id, live_id}), zusammengefuehrt wird
+    nur auf Nachfrage (merge_duplicate_contents()).
+
+    Liefert {"updated": [...], "not_found": [...], "duplicates": [...],
+    "errors": {pfad: meldung}, "content_ids": {pfad: id}}.
     """
     _check_writable()
 
@@ -3604,27 +3667,89 @@ def update_relocated_tracks(moves: list[dict], metadata: dict) -> dict:
     def _run(db):
         updated: list[str] = []
         not_found: list[str] = []
+        duplicates: list[dict] = []
         errors: dict[str, str] = {}
+        ids: dict[str, str] = {}
         for entry in moves:
             path = entry["path"]
             prior_path = entry.get("prior_path") or path
+            cid = str(entry.get("content_id") or "")
             try:
-                content = _live_content(db, prior_path)
+                content = _live_by_id(db, cid)
+                if content is None:
+                    content = _live_content(db, prior_path)
                 if content is None and prior_path != path:
                     content = _live_content(db, path)
                 if content is None:
                     not_found.append(path)
                     continue
                 if content.FolderPath != path:
+                    other = _live_content(db, path)
+                    if other is not None and str(other.ID) != str(content.ID):
+                        duplicates.append({"path": path, "stale_id": str(content.ID),
+                                           "live_id": str(other.ID)})
+                        ids[path] = str(other.ID)
+                        continue
                     content.FolderPath = path
                     content.FileNameL = Path(path).name
                 for key, value in _content_tag_kwargs(
                         db, metadata.get(path), with_key=False).items():
                     setattr(content, key, value)
                 updated.append(path)
+                ids[path] = str(content.ID)
             except Exception as exc:                      # noqa: BLE001
                 errors[path] = str(exc)
         db.commit()
-        return {"updated": updated, "not_found": not_found, "errors": errors}
+        return {"updated": updated, "not_found": not_found, "duplicates": duplicates,
+                "errors": errors, "content_ids": ids}
 
     return _with_malformed_retry(pyrekordbox_mod, _run)
+
+
+def merge_duplicate_contents(pairs: list[dict]) -> dict:
+    """
+    Fuehrt doppelte Sammlungs-Eintraege zusammen: 'pairs' = [{"stale_id",
+    "live_id"}]. Die Playlist-Eintraege der toten Zeile (Datei fehlt) wandern
+    auf die lebende, wo der Track in derselben Playlist nicht schon steht;
+    danach wird die tote Zeile wie "Von der Sammlung entfernen" weich geloescht
+    (remove_from_collection(), Analyseordner nach backup/). Hot Cues, Grid und
+    Verlauf der toten Zeile werden NICHT uebernommen -- die lebende Zeile hat
+    ihre eigene Analyse.
+
+    Liefert {"merged": [stale_id, ...], "moved_entries": n, "skipped": [...],
+    "removed": ... (wie remove_from_collection())}.
+    """
+    _check_writable()
+    pyrekordbox_mod = _import_pyrekordbox()
+    todo = [(str(p["stale_id"]), str(p["live_id"])) for p in pairs
+            if p.get("stale_id") and p.get("live_id") and str(p["stale_id"]) != str(p["live_id"])]
+
+    def _run(db):
+        import datetime
+        from pyrekordbox.masterdb import models as tables
+        now = datetime.datetime.now()
+        merged, skipped, moved = [], [], 0
+        for stale_id, live_id in todo:
+            stale = db.query(tables.DjmdContent).filter_by(ID=stale_id).first()
+            live = db.query(tables.DjmdContent).filter_by(ID=live_id).first()
+            if stale is None or live is None or not _live(stale) or not _live(live):
+                skipped.append(stale_id)
+                continue
+            songs = [r for r in db.query(tables.DjmdSongPlaylist)
+                     .filter(tables.DjmdSongPlaylist.ContentID == stale_id) if _live(r)]
+            for song in songs:
+                has_live = any(_live(r) for r in db.query(tables.DjmdSongPlaylist).filter(
+                    tables.DjmdSongPlaylist.PlaylistID == song.PlaylistID,
+                    tables.DjmdSongPlaylist.ContentID == live_id))
+                if not has_live:
+                    _touch(db, [song], now, ContentID=live_id)
+                    moved += 1
+            merged.append(stale_id)
+        db.commit()
+        return {"merged": merged, "moved_entries": moved, "skipped": skipped}
+
+    result = _with_malformed_retry(pyrekordbox_mod, _run)
+    # Uebrig gebliebene Eintraege (Track stand schon in der Playlist) gehen mit
+    # der toten Zeile weg, Playlisten werden dort neu durchnummeriert.
+    result["removed"] = remove_from_collection(result["merged"]) if result["merged"] else None
+    return result

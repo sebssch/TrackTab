@@ -80,7 +80,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
              on_progress=None, should_cancel=None, cover_scan: bool = False,
              skip_spectral: bool = False, skip_loudness: bool = False,
              recheck_tag_issues: bool = False,
-             genremood: bool = False) -> dict:
+             genremood: bool = False, on_tags_written=None) -> dict:
     """
     Analysiert die Bibliothek inkrementell.
 
@@ -97,7 +97,8 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
 
     genremood=True haengt als letzten Schritt die Genre-/Stimmungs-Analyse
     fuer alle Dateien ohne Ergebnis an, mit force fuer alle Dateien (siehe
-    _analyse_genremood()).
+    _analyse_genremood()). on_tags_written(pfad, felder) meldet jede Datei, in die
+    dieser Schritt Tags geschrieben hat -- der Server merkt sie fuer Music.app vor.
     """
     report = on_progress or (lambda *a: None)
     cancelled = should_cancel or (lambda: False)
@@ -114,6 +115,10 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
 
     report(0, 0, "suchen")
     all_files = list(scanner.iter_files(cfg, paths))
+    # Teil-Scan (einzelne Tracks/Ordner, z. B. "neu analysieren"): der Cover-
+    # Abgleich mit Music.app bleibt auf diese Dateien beschraenkt, sonst fragte
+    # jede Einzel-Neuanalyse die ganze Bibliothek ab.
+    scanned = [p for p, _, _ in all_files] if paths else None
     conn = db_mod.connect(cfg)
     try:
         # Vor dem Cache-Abgleich: reine Gross-/Kleinschreibungs- oder
@@ -167,11 +172,12 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
             if not paths and not limit:
                 _backfill_audio_hashes(conn, result, report, cancelled)
             _backfill_keys(conn, result)
-            _fill_covers(conn, cfg, result)
+            _fill_covers(conn, cfg, result, only=scanned)
             _backfill_cover_hashes(conn, result)
             _backfill_compilations(conn)
             _recheck_tag_issues(conn, cfg, result, enabled=recheck_tag_issues)
-            _analyse_genremood(conn, cfg, result, genremood, report, cancelled, force)
+            _analyse_genremood(conn, cfg, result, genremood, report, cancelled, force,
+                               on_tags_written)
             return result
 
         batch: list[dict] = []
@@ -233,12 +239,13 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
         if not result["cancelled"] and not paths and not limit:
             _backfill_audio_hashes(conn, result, report, cancelled)
         _backfill_keys(conn, result)
-        _fill_covers(conn, cfg, result)
+        _fill_covers(conn, cfg, result, only=scanned)
         _backfill_cover_hashes(conn, result)
         _backfill_compilations(conn)
         _recheck_tag_issues(conn, cfg, result, enabled=recheck_tag_issues)
         if not result["cancelled"]:
-            _analyse_genremood(conn, cfg, result, genremood, report, cancelled, force)
+            _analyse_genremood(conn, cfg, result, genremood, report, cancelled, force,
+                               on_tags_written)
         return result
     finally:
         conn.close()
@@ -331,7 +338,8 @@ def _backfill_compilations(conn) -> None:
         return
 
 
-def _fill_covers(conn, cfg: dict, result: dict, force: bool = False) -> None:
+def _fill_covers(conn, cfg: dict, result: dict, force: bool = False,
+                 only: list[str] | None = None) -> None:
     """Cover aus Music.app nachtragen -- fuer JEDE bekannte Datei ohne Cover
     (nicht nur neu gefundene: hat_cover=0 bleibt sonst dauerhaft haengen,
     wenn eine Bibliothek schon vor diesem Feature gescannt wurde oder das
@@ -345,7 +353,7 @@ def _fill_covers(conn, cfg: dict, result: dict, force: bool = False) -> None:
     als fehlgeschlagen melden. force=True uebergeht die
     'cover_auto_fill'-Einstellung -- fuer einen explizit angeforderten Lauf
     (scan --covers), die Einstellung steuert nur den automatischen Trigger
-    beim normalen Scan.
+    beim normalen Scan. only: nur diese Pfade (Teil-Scan), None = ganze Bibliothek.
     """
     result["covers_filled"] = 0
     result["covers_updated"] = 0
@@ -353,11 +361,13 @@ def _fill_covers(conn, cfg: dict, result: dict, force: bool = False) -> None:
         return
     from . import coverfill
     try:
-        candidates = [p for p, _ in db_mod.missing_cover_rows(conn)]
+        wanted = set(only) if only is not None else None
+        candidates = [p for p, _ in db_mod.missing_cover_rows(conn)
+                      if wanted is None or p in wanted]
         filled = coverfill.fill_missing_covers(
             conn, cfg, candidates, "Scan") if candidates else \
             {"written": 0, "cached": 0}
-        updated = coverfill.refresh_cached_covers(conn, cfg, "Scan")
+        updated = coverfill.refresh_cached_covers(conn, cfg, "Scan", only_paths=only)
     except Exception:                                      # noqa: BLE001
         return
     result["covers_filled"] = filled["written"] + filled["cached"]
@@ -480,7 +490,8 @@ def _keep_switched_off(conn, cfg: dict, path: str, gm: dict) -> dict:
 
 
 def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
-                       report, cancelled, force: bool = False) -> None:
+                       report, cancelled, force: bool = False,
+                       on_tags_written=None) -> None:
     """Genre, Stimmung, Energie sowie BPM und Tonart fuer alle erfolgreich
     gescannten Dateien nachtragen, denen etwas davon fehlt -- nur auf
     ausdruecklichen Wunsch (Schalter im Scan-Dialog, 'genremood' im
@@ -587,6 +598,12 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
             path, (row["codec_family"] if row else "") or ""))
         db_mod.refresh_stat(conn, path)
         result["tags_written"] += 1
+        # Music.app behielte sonst den alten Stand (BPM, Tonart, Kommentar, Mood).
+        if on_tags_written is not None:
+            try:
+                on_tags_written(path, dict(fields))
+            except Exception:                              # noqa: BLE001
+                pass
 
     done = 0
     pending = iter(todo)

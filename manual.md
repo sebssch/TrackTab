@@ -1133,6 +1133,8 @@ The eye icon marks a track as a false alarm — it disappears from the key figur
 
 If you delete a file outside TrackTab, its entry first stays as “File missing”; a button cleans up such entries. If Music.app moves or renames a file by itself after a tag change, TrackTab recognises this automatically and re-links the entry.
 
+**Files missing in Rekordbox:** if a track is in Rekordbox, TrackTab updates its path there as well. If that fails (e.g. because Rekordbox was running and the entry could not be found later), a notice appears. Fix it via Sources → “Sync Rekordbox” → “Fix deleted/moved files”. The dialog shows four groups: **Moved** (new location found; “certain” via the Rekordbox ID or TrackTab's log, “estimated” via attributes – estimated ones are not pre-ticked), **Duplicate in Rekordbox** (Rekordbox already lists the file under a second entry; merging moves the playlist entries and removes the missing entry), **Ambiguous** (pick the candidate yourself) and **Without file** (nothing found, check in Rekordbox itself). If an entry says “Also missing in TrackTab”, run “Auto-Relocate” in TrackTab first.
+
 ## Orphaned folders
 
 A button in the settings finds empty folders in your music folders (e.g. leftovers after deleting tracks in Music.app) and, after a confirmation, moves them to the Trash.

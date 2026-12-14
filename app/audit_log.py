@@ -43,3 +43,59 @@ def log(action: str, path: str, detail: str = "", cfg: dict | None = None) -> No
                 fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError:
         pass
+
+
+_MOVE_SUFFIX = " (Music.app)"
+
+
+def move_chain(cfg: dict | None = None) -> dict[str, str]:
+    """Alle protokollierten Verschiebungen ("verschoben", detail "vorher <alt>")
+    als {alt: neu}, aelteste zuerst eingelesen -- ein spaeterer Eintrag fuer
+    denselben alten Pfad gewinnt. Fuer den Rekordbox-Pfadabgleich: verliert
+    Rekordbox eine Verschiebung, fuehrt die Kette vom dort stehenden Pfad zum
+    heutigen (resolve_move()). Schluessel/Werte in NFC."""
+    import unicodedata
+    out: dict[str, str] = {}
+    try:
+        files = sorted(log_dir(cfg).glob("*.json"))
+    except OSError:
+        return out
+    for f in files:
+        try:
+            lines = f.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if '"verschoben"' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            detail = str(entry.get("detail") or "")
+            if entry.get("action") != "verschoben" or not detail.startswith("vorher "):
+                continue
+            old = detail[len("vorher "):]
+            if old.endswith(_MOVE_SUFFIX):
+                old = old[:-len(_MOVE_SUFFIX)]
+            new = str(entry.get("path") or "")
+            if old and new and old != new:
+                out[unicodedata.normalize("NFC", old)] = unicodedata.normalize("NFC", new)
+    return out
+
+
+def resolve_move(chain: dict[str, str], path: str) -> str:
+    """Folgt der Kette aus move_chain() bis zum letzten bekannten Pfad (oder
+    'path' selbst, wenn es keinen Eintrag gibt). Zyklen brechen ab.
+    Die Kette haengt nur am Pfad: landet spaeter eine ANDERE Datei unter einem
+    alten Pfad und wandert weiter, fuehrt sie zu dieser. Aufrufer pruefen das
+    Ergebnis deshalb selbst (server._post_rekordbox_scan(): Laenge)."""
+    import unicodedata
+    current = unicodedata.normalize("NFC", path)
+    seen = {current}
+    while current in chain:
+        current = chain[current]
+        if current in seen:
+            break
+        seen.add(current)
+    return current

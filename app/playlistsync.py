@@ -215,17 +215,23 @@ def write_music(ext_id: str, plan_side: dict, read: dict, meta: dict[str, tuple]
     {"added", "removed", "missing", "state": neuer Stand der Seite}."""
     removed = 0
     to_remove = plan_side["remove"]
+    gone = set(to_remove)
     if to_remove:
         track_ids = [i for p in to_remove for i in read["ids"].get(p, []) if i]
         if track_ids:
             removed = media.music_remove_from_playlist(ext_id, track_ids)
+        # Nicht alles entfernt (AppleScript-Fehler liefert 0): die Pfade bleiben im
+        # Stand der Seite, der naechste Lauf versucht es erneut. Sonst saehen sie
+        # dort wie "in Music neu hinzugefuegt" aus und kaemen ueberall zurueck.
+        if removed < len(track_ids):
+            gone = set()
     want = [p for p in plan_side["add"] if p not in skip]
     added, missing = [], [p for p in plan_side["add"] if p in skip]
     if want:
         flags = media.music_add_to_playlist(ext_id, [(p, *(meta.get(p) or ("",))) for p in want])
         for p, ok in zip(want, flags):
             (added if ok else missing).append(p)
-    state = (set(read["paths"]) - set(to_remove)) | set(added)
+    state = (set(read["paths"]) - gone) | set(added)
     return {"added": added, "removed": removed, "missing": missing, "state": state}
 
 

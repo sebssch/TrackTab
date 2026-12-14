@@ -692,9 +692,12 @@ def _read_yaml(path: Path) -> dict:
         return {}
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            return yaml.safe_load(fh) or {}
+            data = yaml.safe_load(fh)
     except (OSError, yaml.YAMLError):
         return {}
+    # Gueltiges YAML, aber kein Dictionary (Liste, blosser Text): wie leer
+    # behandeln, sonst scheitert load() an .items() und nichts startet mehr.
+    return data if isinstance(data, dict) else {}
 
 
 # Ungepruefte AAC-Platzhalter bis 2026-11. Das Speichern der Einstellungen hat

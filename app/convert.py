@@ -205,7 +205,9 @@ def _encode_mp3_320(src: Path, dst: Path, sample_rate: int = 0) -> None:
         try:
             _encode_mp3_lame(lame, src, dst, sample_rate)
             return
-        except ConvertError:
+        except (ConvertError, OSError):
+            # OSError: lame liess sich nicht starten (nicht ausfuehrbar, falsche
+            # Architektur) -- auch dann ueber ffmpeg weiter.
             _cleanup(dst)
     _encode_mp3_ffmpeg(src, dst)
 

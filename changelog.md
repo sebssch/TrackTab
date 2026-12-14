@@ -31,6 +31,16 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Statistics → Library: track counts per app – in TrackTab, of these in Music.app and of these in Rekordbox, each with its share and the total of the Rekordbox collection or Music.app library (if read recently). Music.app and Rekordbox only appear when selected in the settings. “Actions this year” additionally has its own card with a ring chart per area.
 
 ### Fixed
+- Rekordbox: if "Metadata to Rekordbox" or the final step of Find & Replace ran while Music.app was re-sorting files, TrackTab reported "not in the Rekordbox collection" for every moved track (e.g. 92 errors after replacing "feat."). Both now find tracks by their Rekordbox ID and read the tags fresh for each batch instead of writing the state from the start. Tracks that really could not be transferred are now listed with their message in the log.
+- Single checks: “Re-analyse” fills in a missing cover from Music.app again. A programming error had silently prevented this.
+- Rekordbox: when Music.app moves a track, TrackTab now finds the Rekordbox entry by its Rekordbox ID instead of only by the last known path. Previously the correction was lost if the path was missing from TrackTab's Rekordbox state or the track had been re-sorted several times: Rekordbox reported the file as missing while TrackTab showed nothing pending. An entry that cannot be updated now triggers a notice.
+- “Sync Rekordbox” → “Fix deleted/moved files” finds far more: matching first via the Rekordbox ID and TrackTab's log of moves (certain), then via attributes with normalized spelling, even if the artist has been corrected since (estimated, not pre-ticked). Previously any title with an umlaut already failed. New in the dialog: duplicate entries in Rekordbox to merge, and all entries without a file instead of leaving them out.
+- Auto-Relocate: when two similar tracks are missing (same title, same length) and only one file exists at the new location, it now goes to the row it matches best instead of the one checked first.
+- Auto-Relocate: if the new location holds a different recording of the same track (e.g. a better version), it is measured again right away. Previously the verdict, waveform and beatgrid of the old file remained.
+- Linked playlists: if removing a track in Music.app fails, the next sync tries again. Previously a removed track could reappear in TrackTab and Rekordbox.
+- Scan with “Genre, mood, BPM & key”: values written to files are now passed on to Music.app as well, as with the analyses in the table.
+- “Re-analyse” only matches covers with Music.app for the selected tracks, no longer for the whole library.
+- Change format → MP3: if the bundled lame program cannot be started, ffmpeg encodes instead. Previously the conversion failed.
 - Convert with “replace original”: the old entry no longer stays behind in Music.app, an ALAC file replaced by AAC keeps its name (no more “-2”), and a damaged source no longer stalls the MP3 conversion.
 - “No cover embedded” stayed after a track got a cover after the scan (tags dialog, automatic fill from Music.app, file re-sorted by Music.app). The issue now follows the cover; tracks already affected no longer show it.
 - Statistics: six actions (including find & replace, mood edited by hand, tags to Music.app) showed their internal name such as “tag-replace” instead of a translation. Numbers and sizes follow the selected language.
@@ -40,6 +50,8 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - BPM/key analysis: key detection understands both ways libsonare can report the mode (number or name). Modes other than major/minor are left without a key instead of causing an error.
 - Sidebar: at the very bottom of the page it jumped back up on every load of more rows, and with a large font it was taller than the window. It now stays in place and fits at every font size.
 - When loading more rows the page briefly shrank and everything jumped. The placeholder now keeps its height.
+- Auto Cue training: a cue set by Auto Cue that you move now counts as a hand-set cue. Previously it was always dropped because of its name (“A: Drop 2”). A discarded preview no longer turns existing hand-set cues into “from Auto Cue”, and a further run no longer forgets what earlier runs set. Tracks that drop out of training no longer bring their old training data along.
+- Auto Cue: no more outro just before the fade-out at the end of the track, and cues in the fade-out no longer take up a memory slot that was then missing elsewhere.
 
 ## [2.2.0] - 2026-11-30
 

@@ -1126,6 +1126,8 @@ Das Augen-Symbol markiert einen Track als Fehlalarm — er verschwindet aus den 
 
 Löschst du eine Datei außerhalb von TrackTab, bleibt ihr Eintrag zunächst als „Datei fehlt" stehen; ein Button räumt solche Einträge auf. Verschiebt oder benennt Music.app eine Datei nach einer Tag-Änderung eigenständig um, erkennt TrackTab das automatisch wieder und verknüpft den Eintrag neu.
 
+**In Rekordbox fehlende Dateien:** Steht ein Track in Rekordbox, zieht TrackTab dort den neuen Pfad gleich mit. Klappt das nicht (z. B. weil Rekordbox gerade lief und der Eintrag später nicht mehr zu finden war), erscheint ein Hinweis. Beheben lässt sich das über Quellen → „Rekordbox abgleichen“ → „Gelöschte/verschobene Dateien korrigieren“. Der Dialog zeigt vier Gruppen: **Verschoben** (neuer Ort gefunden; „sicher“ über die Rekordbox-ID oder TrackTabs Protokoll, „geschätzt“ über Merkmale – geschätzte sind nicht vorab angehakt), **Doppelt in Rekordbox** (Rekordbox führt die Datei schon unter einem zweiten Eintrag; Zusammenführen hängt die Playlist-Einträge um und entfernt den fehlenden Eintrag), **Mehrdeutig** (Kandidat selbst wählen) und **Ohne Datei** (nichts gefunden, in Rekordbox selbst prüfen). Steht bei einem Eintrag „Fehlt auch in TrackTab“, zuerst in TrackTab „Auto-Relocate“ ausführen.
+
 ## Verwaiste Ordner
 
 Ein Button in den Einstellungen findet leere Ordner in deinen Musikordnern (z. B. Reste nach dem Löschen von Tracks in Music.app) und verschiebt sie nach Rückfrage in den Papierkorb.

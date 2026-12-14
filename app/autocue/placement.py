@@ -238,6 +238,18 @@ def build_cues(anchors: AnchorSet, features: BarFeatures, lattice: Lattice,
 
     result = PlacementResult()
 
+    # Ausklang am Trackende: dort entsteht kein Cue. Schon beim Anlegen pruefen,
+    # nicht erst am Ende -- sonst belegte ein verworfener Kern- oder Regel-Cue einen
+    # Memory-Platz, der den Auto-Slots und Fuellpunkten dann fehlt.
+    end, known = _track_end(lattice, music_end)
+    limit_t = lattice.time_of_bar(end) - 0.05 if known else float("inf")
+
+    def in_tail(role: str, time_sec: float) -> bool:
+        if time_sec < limit_t:
+            return False
+        result.skipped.append((role, "liegt im Ausklang am Trackende"))
+        return True
+
     def threshold_for(role: str) -> float:
         if isinstance(min_confidence, dict):
             return float(min_confidence.get(role, min_confidence.get("default", 0.4)))
@@ -266,6 +278,8 @@ def build_cues(anchors: AnchorSet, features: BarFeatures, lattice: Lattice,
                 (role, f"Konfidenz {anchor.confidence:.2f} unter Schwelle {limit:.2f} "
                        f"({anchor.reason})")
             )
+            continue
+        if in_tail(role, anchor.time_sec):
             continue
 
         cues.append(CuePoint(
@@ -314,6 +328,8 @@ def build_cues(anchors: AnchorSet, features: BarFeatures, lattice: Lattice,
             continue
 
         kind = rule["kind"]
+        if in_tail(slot_id, lattice.time_of_bar(target_bar)):
+            continue
         cues.append(CuePoint(
             time_sec=lattice.time_of_bar(target_bar), kind=kind,
             name=rule["label"], comment=rule["label"], color=rule["color"],
@@ -353,12 +369,11 @@ def build_cues(anchors: AnchorSet, features: BarFeatures, lattice: Lattice,
     else:
         result.notes.append("keine Zonen ableitbar -- es entstehen nur Kern-Cues")
 
-    end, known = _track_end(lattice, music_end)
-    if known:
-        limit_t = lattice.time_of_bar(end) - 0.05
-        for cue in [c for c in cues if c.time_sec >= limit_t]:
-            result.skipped.append((cue.role, "liegt im Ausklang am Trackende"))
-        cues = [c for c in cues if c.time_sec < limit_t]
+    # Auto-Slots und Fuellpunkte enden schon an den Zonengrenzen; das hier faengt nur
+    # noch Uebriges ab.
+    for cue in [c for c in cues if c.time_sec >= limit_t]:
+        result.skipped.append((cue.role, "liegt im Ausklang am Trackende"))
+    cues = [c for c in cues if c.time_sec < limit_t]
     result.cues = _finalise(cues, lattice, max_memory_cues, result)
     return result
 

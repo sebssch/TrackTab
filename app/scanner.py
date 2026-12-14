@@ -4,6 +4,8 @@ Datei-Walk ueber die Bibliothek.
 from __future__ import annotations
 
 import os
+import re
+import unicodedata
 from pathlib import Path
 
 from . import config as cfgmod
@@ -73,11 +75,35 @@ _DURATION_TOLERANCE_S = 1.0
 
 
 def _norm(value) -> str:
-    return " ".join(str(value or "").strip().lower().split())
+    # NFC: Rekordbox liefert Titel mit Umlauten zerlegt (NFD), Tags und
+    # Dateisystem meist zusammengesetzt -- ohne Angleichen passte kein Titel
+    # mit Umlaut.
+    return " ".join(unicodedata.normalize("NFC", str(value or "")).strip().lower().split())
+
+
+def _fold(value) -> str:
+    """Wie _norm(), dazu ohne Akzente (e mit Trema = e) -- nur fuer den
+    lockeren Vergleich (loose=True in _score_candidates())."""
+    text = unicodedata.normalize("NFKD", str(value or ""))
+    return _norm("".join(ch for ch in text if not unicodedata.combining(ch)))
+
+
+# Nur abschneiden, wenn danach noch ein Name vor der Endung steht -- sonst
+# wuerden "22.mp3" und "7.mp3" beide zu "mp3" und galten als gleich.
+_TRACK_NO = re.compile(r"^\d+(?:-\d+)?[ .]+(?=.+\.[^.]+$)")
+
+
+def _base_key(path: str, loose: bool) -> str:
+    """Dateiname zum Vergleich: NFC; locker zusaetzlich ohne fuehrende
+    Tracknummer (Music.app setzt sie je nach Album an oder ab) und Akzente."""
+    base = unicodedata.normalize("NFC", os.path.basename(path))
+    if not loose:
+        return base
+    return _fold(_TRACK_NO.sub("", base))
 
 
 def _score_candidates(missing: list[dict], candidates: list[dict],
-                       require_same_ext: bool = False) -> dict:
+                       require_same_ext: bool = False, loose: bool = False) -> dict:
     """Scoring-Kern von find_moved()/find_moved_among(): 'candidates' sind
     bereits vollstaendig aufgeloeste Dicts mit path/size/artist/title/
     duration_s -- kein Datei-/Tag-Zugriff mehr noetig. Liefert
@@ -92,46 +118,65 @@ def _score_candidates(missing: list[dict], candidates: list[dict],
                        konkreten Encoding -- ein falscher Format-Relink wuerde
                        sie stillschweigend auf die falsche Datei zeigen
                        lassen. Der bestehende Music.app-Relink (find_moved())
-                       bleibt ohne diese Einschraenkung."""
+                       bleibt ohne diese Einschraenkung.
+    loose              Lockerer Tag-Vergleich fuer den Rekordbox-Pfadabgleich:
+                       Titel zaehlt auch ohne passenden Interpreten, beide ohne
+                       Akzente, Dateiname ohne Tracknummer. Grund: bis eine
+                       Verschiebung in Rekordbox ankommt, hat man die Tags oft
+                       schon korrigiert (Akzent ergaenzt, ft. -> feat.), dann
+                       blieb nur die Dauer als Merkmal. Die Treffer werden im
+                       Abgleich-Popup bestaetigt, nie still uebernommen."""
     matches: dict[str, str] = {}
     ambiguous: dict[str, list[str]] = {}
     taken: set[str] = set()
 
+    # Erst alle Zeilen bewerten, dann nach bester Punktzahl absteigend vergeben:
+    # in Eingabereihenfolge nahm eine Zeile mit schwachem Treffer (2 Punkte) der
+    # Zeile, zu der die Datei eindeutig gehoert (4 Punkte), den Kandidaten weg.
+    rated: list[tuple[str, list[tuple[int, str]]]] = []
     for row in missing:
         old_path = str(row.get("path") or "")
         if not old_path:
             continue
         want_size = int(row.get("size") or 0)
-        want_base = os.path.basename(old_path)
-        want_artist, want_title = _norm(row.get("artist")), _norm(row.get("title"))
+        want_base = _base_key(old_path, loose)
+        norm = _fold if loose else _norm
+        want_artist, want_title = norm(row.get("artist")), norm(row.get("title"))
         want_dur = float(row.get("duration_s") or 0.0)
         want_ext = os.path.splitext(old_path)[1].lower()
 
         scored: list[tuple[int, str]] = []
         for cand in candidates:
             path = cand["path"]
-            if path in taken:
-                continue                 # schon einer anderen Zeile zugeordnet
             if require_same_ext and os.path.splitext(path)[1].lower() != want_ext:
                 continue                 # anderes Dateiformat -- keine Verschiebung
             score = 0
             if want_size and cand["size"] == want_size:
                 score += 1
-            if os.path.basename(path) == want_base:
+            if _base_key(path, loose) == want_base:
                 score += 1
-            if want_artist and want_title \
+            if loose:
+                if want_title and norm(cand["title"]) == want_title:
+                    score += 1
+            elif want_artist and want_title \
                     and _norm(cand["artist"]) == want_artist \
                     and _norm(cand["title"]) == want_title:
                 score += 1
-            if want_dur > 0 and cand["duration_s"] > 0 \
+            if want_dur > 0 and (cand["duration_s"] or 0) > 0 \
                     and abs(cand["duration_s"] - want_dur) <= _DURATION_TOLERANCE_S:
                 score += 1
             if score >= 2:
                 scored.append((score, path))
+        if scored:
+            scored.sort(key=lambda x: (-x[0], x[1]))
+            rated.append((old_path, scored))
 
+    # Stabil: bei gleicher Punktzahl bleibt die Eingabereihenfolge.
+    rated.sort(key=lambda item: -item[1][0][0])
+    for old_path, scored in rated:
+        scored = [(score, path) for score, path in scored if path not in taken]
         if not scored:
-            continue
-        scored.sort(key=lambda x: (-x[0], x[1]))
+            continue                     # schon einer anderen Zeile zugeordnet
         best_score = scored[0][0]
         best = [path for score, path in scored if score == best_score]
         if len(best) == 1:
@@ -185,7 +230,7 @@ def find_moved(cfg: dict, missing: list[dict], known_paths: set[str],
     return {**result, "checked": len(candidates), "truncated": truncated}
 
 
-def find_moved_among(missing: list[dict], candidates: list[dict]) -> dict:
+def find_moved_among(missing: list[dict], candidates: list[dict], loose: bool = False) -> dict:
     """Wie find_moved(), aber der Kandidatenpool steht schon fest (z.B. aus
     der eigenen files-Tabelle statt einem frischen iter_files()-Walk) -- fuer
     den Rekordbox-Pfadabgleich (server._post_rekordbox_scan()): dort ist der
@@ -198,5 +243,5 @@ def find_moved_among(missing: list[dict], candidates: list[dict]) -> dict:
     (require_same_ext, siehe _score_candidates()) -- eine Formataenderung
     darf in Rekordbox nicht als Verschiebung durchgehen.
     """
-    result = _score_candidates(missing, candidates, require_same_ext=True)
+    result = _score_candidates(missing, candidates, require_same_ext=True, loose=loose)
     return {**result, "checked": len(candidates), "truncated": False}

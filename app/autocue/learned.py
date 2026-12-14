@@ -653,6 +653,15 @@ def outro_by_rule(rms, n_bars: int, drop2_bar: int, confidence: float,
                    confidence=float(confidence))
 
 
+def outro_rule_params(chain: ChainModels | None = None) -> tuple[tuple, int]:
+    """(Outro-Kandidaten nach Drop 2, Abstand der Regel) -- aus dem Training, sonst
+    die Vorgabe. Eine Stelle fuer Kette und Rueckfall (anchors.extract_anchors())."""
+    if chain is None:
+        return OUTRO_CANDIDATE_BARS, OUTRO_DEFAULT_BARS
+    return (tuple(chain.setting("outro_candidates", OUTRO_CANDIDATE_BARS)),
+            int(chain.setting("outro_default", OUTRO_DEFAULT_BARS)))
+
+
 def decode_chain(X: np.ndarray, names: list[str], rms, n_bars: int, drop2: Decoded,
                  break1_curve: np.ndarray | None = None,
                  chain: ChainModels | None = None, music_end: int | None = None) -> dict[str, Decoded]:
@@ -699,8 +708,7 @@ def decode_chain(X: np.ndarray, names: list[str], rms, n_bars: int, drop2: Decod
             out["break2"] = b2
 
     outro = None
-    outro_bars = tuple(chain.setting("outro_candidates", OUTRO_CANDIDATE_BARS)) if chain else OUTRO_CANDIDATE_BARS
-    outro_default = int(chain.setting("outro_default", OUTRO_DEFAULT_BARS)) if chain else OUTRO_DEFAULT_BARS
+    outro_bars, outro_default = outro_rule_params(chain)
     if (chain is not None and "outro_start" in chain.boosters
             and chain.setting("outro_mode", "rule") == "model"):
         curve = _predict_chain(chain, "outro_start", X, names, c, None, rms)

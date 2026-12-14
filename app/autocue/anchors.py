@@ -234,11 +234,14 @@ def _hot_a_candidate(features: BarFeatures, lattice: Lattice,
 
 
 def extract_anchors(model: StructureModel, features: BarFeatures,
-                    lattice: Lattice, learned: dict | None = None) -> AnchorSet:
+                    lattice: Lattice, learned: dict | None = None,
+                    music_end: int | None = None) -> AnchorSet:
     """
     Aus der Gliederung die Stellen ableiten, auf die Cues gelegt werden koennen.
 
     Args:
+        music_end: Takt, ab dem nur noch der Ausklang laeuft (tail.music_end());
+            der Outro-Rueckfall braucht davor learned.OUTRO_MIN_BARS.
         learned: Ergebnis von app.autocue.learned.predict_anchors() -- je Rolle
             der vom gelernten Modell gewaehlte Takt samt kalibrierter Konfidenz.
             Eintraege fuer `drop2`, `drop1`, `break1`, `break2` und
@@ -399,9 +402,14 @@ def extract_anchors(model: StructureModel, features: BarFeatures,
     # Phrase dort ist mal Chorus, mal Down, mal Outro -- sie entscheidet nichts.
     learned_outro = learned.get("outro_start")
     if learned_outro is None:
-        from app.autocue.learned import outro_by_rule
+        # Dieselbe Regel wie in der Kette: gelernte Kandidaten/Abstand und das
+        # Musikende -- sonst setzte der Rueckfall ein Outro, das die Kette gerade
+        # wegen des Ausklangs verworfen hat.
+        from app.autocue.learned import load_chain_models, outro_by_rule, outro_rule_params
         rms = features["rms"] if features.has("rms") else None
-        learned_outro = outro_by_rule(rms, lattice.n_bars, drop2_bar, drop_conf * 0.8)
+        outro_bars, outro_default = outro_rule_params(load_chain_models())
+        learned_outro = outro_by_rule(rms, lattice.n_bars, drop2_bar, drop_conf * 0.8,
+                                      outro_bars, outro_default, music_end)
     if learned_outro is not None:
         result.add(_make("outro_start", int(learned_outro.bar), lattice,
                          float(learned_outro.confidence),

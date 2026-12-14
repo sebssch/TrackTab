@@ -59,7 +59,9 @@ def _phrase_end(level: np.ndarray, phrases: list, bar_times: np.ndarray) -> int 
     if not phrases or n == 0:
         return None
     bars = []
-    for p in sorted(phrases, key=lambda p: float(p["start"])):
+    # Phrasen ohne Anfang oder Ende auslassen (wie autocue.phrase_boundaries()).
+    usable = [p for p in phrases if p.get("start") is not None and p.get("end") is not None]
+    for p in sorted(usable, key=lambda p: float(p["start"])):
         a = int(np.clip(np.searchsorted(bar_times, float(p["start"]) - 1e-3), 0, n))
         b = int(np.clip(np.searchsorted(bar_times, float(p["end"]) - 1e-3), 0, n))
         if b > a:

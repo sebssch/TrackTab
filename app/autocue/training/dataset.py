@@ -54,8 +54,10 @@ def file_key(path: str) -> str:
 def candidates(conn, label_slots: dict | None = None, memory_ok: bool = False) -> list[dict]:
     """Tracks mit den Hand-Cues fuer Drop 2 und Break 1 (Vorgabe Hot C und Hot A,
     labels.clean_label_slots()), noch ohne Versatz-Korrektur."""
+    from app import db as db_mod
     from app.autocue.training.labels import has_anchor_cues
     out = []
+    auto_log = db_mod.autocue_log_map(conn)
     rows = conn.execute(
         "SELECT f.path, f.duration_s, f.size, f.mtime, d.cues AS edit_cues, s.cues AS snap_cues "
         "FROM files f LEFT JOIN dj_track d ON d.path = f.path "
@@ -67,10 +69,12 @@ def candidates(conn, label_slots: dict | None = None, memory_ok: bool = False) -
             snap = json.loads(r["snap_cues"]) if r["snap_cues"] is not None else None
         except (TypeError, ValueError):
             continue
-        if not has_anchor_cues(edits if edits is not None else snap, label_slots, memory_ok):
+        auto = auto_log.get(r["path"])
+        if not has_anchor_cues(edits if edits is not None else snap, label_slots, memory_ok, auto):
             continue
         out.append({"path": r["path"], "duration": float(r["duration_s"] or 0),
-                    "size": r["size"], "mtime": r["mtime"], "edit_cues": edits, "snap_cues": snap})
+                    "size": r["size"], "mtime": r["mtime"], "edit_cues": edits, "snap_cues": snap,
+                    "auto": auto})
     return out
 
 
@@ -188,23 +192,28 @@ def build_tasks(cfg: dict, items: list[dict], leads: dict, out_dir: str, force: 
         auto = db_mod.autocue_log_map(conn)
         for it in items:
             path = it["path"]
+            # Faellt ein Track diesmal heraus, darf seine Datei aus einem frueheren Lauf
+            # nicht liegen bleiben -- current_files() naehme sie samt alter Labels mit.
+            out_path = os.path.join(out_dir, f"{file_key(path)}.npz")
             if path not in leads:
+                _remove(out_path)
                 continue
             own = gridstore.own_inputs(conn, path)
             if not own["beats"]:
                 counts["kein_grid"] += 1
+                _remove(out_path)
                 continue
             cues, _src = labels_mod.own_cues(it["edit_cues"], it["snap_cues"], leads.get(path))
             beat_s = labels_mod.beat_seconds(own["beats"])
             lab = labels_mod.hand_cues(cues, auto.get(path), beat_s)
             if not labels_mod.usable(lab["hot"], bool(lab["memory"]), label_slots, memory_ok):
                 counts["keine_labels"] += 1
+                _remove(out_path)
                 continue
             grid = gridstore.beats_with_tempo(own["beats"], own["segments"] or [], 0.0, own["bpm"])
             edited = own["phrases_origin"] == "edited"
             key = gridstore.dj_hash([DATASET_VERSION, FEATURE_VERSION, it["size"], it["mtime"],
                                      grid, own["phrases"], edited, lab, it["duration"]])
-            out_path = os.path.join(out_dir, f"{file_key(path)}.npz")
             if not force and _stored_key(out_path) == key:
                 counts["aktuell"] += 1
                 continue
@@ -221,6 +230,13 @@ def build_tasks(cfg: dict, items: list[dict], leads: dict, out_dir: str, force: 
     return tasks, counts
 
 
+def _remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
 def _stored_key(path: str) -> str | None:
     try:
         with np.load(path) as z:
@@ -230,7 +246,16 @@ def _stored_key(path: str) -> str | None:
 
 
 def _export_one(task: dict) -> tuple[str, str, str]:
-    """Einen Track rechnen und schreiben: (Pfad, ok|skip|fail, Meldung)."""
+    """Einen Track rechnen und schreiben: (Pfad, ok|skip|fail, Meldung). Ohne "ok"
+    verschwindet eine Datei aus einem frueheren Lauf (alte Labels/Merkmale)."""
+    path, status, msg = _export_track(task)
+    if status != "ok":
+        _remove(task["out_path"])
+        _remove(task["out_path"] + ".tmp.npz")
+    return path, status, msg
+
+
+def _export_track(task: dict) -> tuple[str, str, str]:
     from app.autocue.evidence import collect_evidence
     from app.autocue.features import extract_bar_features
     from app.autocue.lattice import BEATGRID_STRICTNESS, build_lattice, grid_from_beats

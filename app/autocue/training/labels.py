@@ -107,7 +107,8 @@ def count_with_memory(items: list[dict]) -> int:
     n = 0
     for it in items:
         cues = it.get("edit_cues") if it.get("edit_cues") is not None else it.get("snap_cues")
-        if any(c.get("kind") != "hot" and not _is_legacy(str(c.get("name") or "")) for c in cues or []):
+        names = auto_names(it.get("auto"))
+        if any(c.get("kind") != "hot" and not _is_legacy(str(c.get("name") or ""), names) for c in cues or []):
             n += 1
     return n
 
@@ -139,8 +140,17 @@ def usable(hot_slots, has_memory: bool, label_slots: dict | None, memory_ok: boo
     return any(s in hot_slots for s in ls.values()) or (memory_ok and has_memory)
 
 
-def _is_legacy(name: str) -> bool:
-    return bool(name) and name.startswith(LEGACY_PREFIXES)
+def auto_names(auto: list | None) -> set[str]:
+    """Namen, die Auto Cue in TrackTab fuer diesen Track gesetzt hat (autocue_log)."""
+    return {str(c.get("name") or "") for c in auto or []} - {""}
+
+
+def _is_legacy(name: str, own_names: set[str] | frozenset = frozenset()) -> bool:
+    """Cue des alten Autocue-Tools? Die Vorgabenamen von TrackTabs eigenem Auto Cue
+    ("A: Drop 2") tragen dasselbe Praefix -- ein Name, den Auto Cue in TrackTab fuer
+    diesen Track gesetzt hat, entscheidet deshalb allein die Lage (hand_cues()):
+    unverschoben faellt er dort heraus, verschoben ist er ein Hand-Cue."""
+    return bool(name) and name.startswith(LEGACY_PREFIXES) and name not in own_names
 
 
 def own_cues(edits_cues, snap_cues, lead: float | None) -> tuple[list, str | None]:
@@ -157,19 +167,25 @@ def own_cues(edits_cues, snap_cues, lead: float | None) -> tuple[list, str | Non
 def hand_cues(cues: list, auto: list | None, beat_s: float) -> dict:
     """{"hot": {Slot: Sekunde}, "memory": [Sekunden]} ohne Auto-Cue-Eigenes."""
     auto = auto or []
-    auto_hot = {int(c["slot"]): float(c["position_s"]) for c in auto if c.get("kind") == "hot" and c.get("slot")}
-    auto_mem = [float(c["position_s"]) for c in auto if c.get("kind") != "hot"]
+    # Je Slot alle protokollierten Stellen (das Protokoll sammelt mehrere Laeufe).
+    auto_hot: dict[int, list[float]] = {}
+    for c in auto:
+        if c.get("kind") == "hot" and c.get("slot") and c.get("position_s") is not None:
+            auto_hot.setdefault(int(c["slot"]), []).append(float(c["position_s"]))
+    auto_mem = [float(c["position_s"]) for c in auto
+                if c.get("kind") != "hot" and c.get("position_s") is not None]
     tol = max(0.05, beat_s)
+    names = auto_names(auto)
     hot: dict[int, float] = {}
     memory: list[float] = []
     for c in cues:
         t = c.get("position_s")
-        if t is None or t < 0 or _is_legacy(str(c.get("name") or "")):
+        if t is None or t < 0 or _is_legacy(str(c.get("name") or ""), names):
             continue
         t = float(t)
         if c.get("kind") == "hot" and c.get("slot"):
             slot = int(c["slot"])
-            if slot in auto_hot and abs(auto_hot[slot] - t) <= tol:
+            if any(abs(a - t) <= tol for a in auto_hot.get(slot, ())):
                 continue
             hot.setdefault(slot, t)
         elif c.get("kind") != "hot":
@@ -180,12 +196,33 @@ def hand_cues(cues: list, auto: list | None, beat_s: float) -> dict:
     return {"hot": hot, "memory": memory}
 
 
-def has_anchor_cues(cues: list, label_slots: dict | None = None, memory_ok: bool = False) -> bool:
+def has_anchor_cues(cues: list, label_slots: dict | None = None, memory_ok: bool = False,
+                    auto: list | None = None) -> bool:
     """Grobe Vorauswahl ohne Versatz: hat der Track Hand-Cues, aus denen sich lernen
-    laesst (usable())?"""
-    own = [c for c in cues or [] if not _is_legacy(str(c.get("name") or ""))]
+    laesst (usable())? auto: Protokoll des Tracks (autocue_log)."""
+    names = auto_names(auto)
+    own = [c for c in cues or [] if not _is_legacy(str(c.get("name") or ""), names)]
     slots = {int(c["slot"]) for c in own if c.get("kind") == "hot" and c.get("slot")}
     return usable(slots, any(c.get("kind") != "hot" for c in own), label_slots, memory_ok)
+
+
+def new_auto_cues(result_cues: list, existing: list | None, beat_s: float) -> list:
+    """Die Cues eines Auto-Cue-Laufs, die das Protokoll (autocue_log) aufnehmen soll:
+    ohne die, an deren Stelle (+-1 Schlag, gleicher Slot bzw. Memory) der Track schon
+    einen Cue hat. Sonst nahm schon eine verworfene Vorschau einen vorhandenen
+    Hand-Cue als "von Auto Cue" aus dem Training."""
+    tol = max(0.05, beat_s)
+    have = [(c.get("kind") == "hot", int(c.get("slot") or 0) if c.get("kind") == "hot" else 0,
+             float(c["position_s"])) for c in existing or [] if c.get("position_s") is not None]
+    out = []
+    for c in result_cues:
+        hot = c.get("kind") == "hot"
+        slot = int(c.get("slot") or 0) if hot else 0
+        t = float(c["position_s"])
+        if any(h == hot and s == slot and abs(p - t) <= tol for h, s, p in have):
+            continue
+        out.append(c)
+    return out
 
 
 def beat_seconds(beats: list) -> float:

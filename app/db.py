@@ -191,6 +191,20 @@ CREATE TABLE IF NOT EXISTS rekordbox (
     ts   REAL
 );
 
+-- Rekordbox-ContentID je Pfad (DjmdContent.ID): bleibt in Rekordbox bei einer
+-- Pfadaenderung gleich und wandert hier ueber move_path() mit -- damit findet
+-- _rekordbox_relocate() die Rekordbox-Zeile auch dann, wenn der zuletzt
+-- bekannte Pfad dort nicht mehr steht. Bewusst NICHT in 'rekordbox': den
+-- Praesenz-Cache ersetzt jeder volle Abgleich, und ein Track, dessen Pfad in
+-- Rekordbox veraltet ist, fiele dabei samt ID heraus -- genau dann, wenn sie
+-- gebraucht wird. Hier verschwindet eine ID nur, wenn Rekordbox sie nicht
+-- mehr als lebende Zeile fuehrt (sync_rekordbox_presence()).
+CREATE TABLE IF NOT EXISTS rekordbox_ids (
+    path       TEXT PRIMARY KEY,
+    content_id TEXT NOT NULL,
+    ts         REAL
+);
+
 -- Tracks, deren Tags (Genre/Interpret/Album) beim Zusammenfuehren geaendert
 -- wurden und in Rekordbox noch auf dem alten Stand stehen. Der Abgleich laeuft
 -- gebuendelt ueber den Knopf "Rekordbox abgleichen" (ein Oeffnen, ein Backup
@@ -1055,7 +1069,7 @@ def delete_cached_cover(conn: sqlite3.Connection, path: str) -> None:
 # Delete-vor-Update auf: dort ist der Pfad allein der Schluessel-Anteil, der
 # wandert, die zweite Haelfte (playlist_id) bleibt.
 _PATH_TABLES = ("files", "ignored", "corrected", "waveform",
-                "rekordbox", "rekordbox_pending", "rekordbox_stem_pending",
+                "rekordbox", "rekordbox_ids", "rekordbox_pending", "rekordbox_stem_pending",
                 "music_added", "cover_cache", "playlist_items", "dup_dismissed", "ignored_issues", "genremood", "user_tags", "mood_edit",
                 "phrases", "dj_track", "waveform_color", "grid_tempo", "rb_snapshot", "autocue_log",
                 "playlist_link_items", "vocals", "mytag_base")
@@ -1215,7 +1229,7 @@ def reconcile_case_renames(conn: sqlite3.Connection,
 # Tabellen, die beim Aufraeumen mit abgeraeumt werden: rein abgeleitete
 # Daten. Ohne 'files'-Zeile sind sie unerreichbarer Ballast, und sie lassen
 # sich jederzeit neu berechnen bzw. abgleichen.
-_PRUNE_TABLES = ("files", "waveform", "rekordbox", "rekordbox_pending",
+_PRUNE_TABLES = ("files", "waveform", "rekordbox", "rekordbox_ids", "rekordbox_pending",
                   "rekordbox_stem_pending", "music_added", "genremood", "phrases", "waveform_color", "grid_tempo", "rb_snapshot",
                   "vocals", "mytag_base")
 
@@ -1525,9 +1539,28 @@ def get_phrases(conn: sqlite3.Connection, path: str) -> dict | None:
     return out
 
 
+AUTOCUE_LOG_MAX = 200
+
+
 def save_autocue_log(conn: sqlite3.Connection, path: str, cues: list) -> None:
+    """Cues eines Auto-Cue-Laufs zum Protokoll des Tracks HINZUFUEGEN. Ersetzen hiesse:
+    was ein frueherer Lauf gesetzt hat (und womoeglich laengst in Rekordbox steht),
+    gaelte nach dem naechsten Lauf als Hand-Cue. Neueste zuerst, gleiche Stellen
+    einmal, hoechstens AUTOCUE_LOG_MAX Eintraege."""
+    row = conn.execute("SELECT cues FROM autocue_log WHERE path = ?", (path,)).fetchone()
+    try:
+        old = json.loads(row["cues"] or "[]") if row is not None else []
+    except (TypeError, ValueError):
+        old = []
+    merged, seen = [], set()
+    for c in list(cues) + [c for c in old if isinstance(c, dict)]:
+        key = (c.get("kind"), c.get("slot"), round(float(c.get("position_s") or 0), 2), c.get("name"))
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(c)
     conn.execute("INSERT OR REPLACE INTO autocue_log (path, cues, ts) VALUES (?, ?, ?)",
-                 (path, json.dumps(cues), time.time()))
+                 (path, json.dumps(merged[:AUTOCUE_LOG_MAX]), time.time()))
     conn.commit()
 
 
@@ -2128,32 +2161,113 @@ def rekordbox_paths(conn: sqlite3.Connection) -> set[str]:
     return {r["path"] for r in conn.execute("SELECT path FROM rekordbox")}
 
 
-def sync_rekordbox_presence(conn: sqlite3.Connection, present_paths: set[str]) -> int:
+def rekordbox_content_ids(conn: sqlite3.Connection, paths=None) -> dict[str, str]:
+    """Gemerkte Rekordbox-ContentID je Pfad (Tabelle rekordbox_ids). paths=None = alle."""
+    if paths is None:
+        return {r["path"]: r["content_id"]
+                for r in conn.execute("SELECT path, content_id FROM rekordbox_ids")}
+    out: dict[str, str] = {}
+    for p in paths:
+        r = conn.execute("SELECT content_id FROM rekordbox_ids WHERE path = ?", (p,)).fetchone()
+        if r is not None:
+            out[p] = r["content_id"]
+    return out
+
+
+def rekordbox_paths_for_ids(conn: sqlite3.Connection, content_ids) -> dict[str, str]:
+    """Gegenrichtung zu rekordbox_content_ids(): ContentID -> aktueller Pfad in
+    TrackTabs DB. move_path() nimmt die ID mit, der Pfad hier ist also immer der
+    neueste -- auch wenn Rekordbox' FolderPath noch nachgezogen werden muss.
+    Nur Pfade mit files-Zeile: eine ID kann zusaetzlich unter einem veralteten
+    Pfad gemerkt sein (aus Rekordbox gelesen, bevor dessen FolderPath nachgezogen
+    war). Unbekannte IDs fehlen; bleiben mehrere Pfade, gewinnt der zuletzt
+    gemerkte."""
+    wanted = list(dict.fromkeys(str(c) for c in content_ids if c))
+    out: dict[str, str] = {}
+    for i in range(0, len(wanted), 500):
+        part = wanted[i:i + 500]
+        marks = ",".join("?" * len(part))
+        for r in conn.execute(f"SELECT ri.path, ri.content_id FROM rekordbox_ids ri "
+                              f"JOIN files f ON f.path = ri.path "
+                              f"WHERE ri.content_id IN ({marks}) ORDER BY ri.ts", part):
+            out[r["content_id"]] = r["path"]        # juengster zuletzt
+    return out
+
+
+def remember_content_ids(conn: sqlite3.Connection, ids: dict) -> None:
+    """{pfad: content_id} in rekordbox_ids merken, ohne die Praesenz anzufassen
+    (Hintergrundlaeufe, die IDs beim Schreiben erfahren). Nur Pfade mit
+    files-Zeile -- sonst bliebe eine ID an einem Pfad haengen, den TrackTab
+    schon umgeschrieben hat."""
+    known = {p for p in ids if conn.execute(
+        "SELECT 1 FROM files WHERE path = ?", (p,)).fetchone()}
+    ids = {p: c for p, c in ids.items() if p in known}
+    if ids:
+        _store_content_ids(conn, ids, time.time())
+        conn.commit()
+
+
+def rekordbox_known_paths(conn: sqlite3.Connection) -> set[str]:
+    """Pfade, die Rekordbox kennt oder kannte: Praesenz plus gemerkte ContentID.
+    Fuer die Frage "nach einer Verschiebung Rekordbox nachziehen?" -- die
+    Praesenz allein fehlt gerade bei Tracks, deren Pfad in Rekordbox schon
+    veraltet ist."""
+    return rekordbox_paths(conn) | set(rekordbox_content_ids(conn))
+
+
+def _store_content_ids(conn: sqlite3.Connection, ids: dict, now: float) -> None:
+    conn.executemany(
+        "INSERT OR REPLACE INTO rekordbox_ids (path, content_id, ts) VALUES (?, ?, ?)",
+        [(p, str(cid), now) for p, cid in ids.items() if cid])
+
+
+def sync_rekordbox_presence(conn: sqlite3.Connection, present) -> int:
     """
-    Voller Abgleich: ersetzt den Cache-Inhalt durch alle Pfade aus
-    present_paths, die auch in 'files' bekannt sind. Gibt die Trefferzahl
-    zurueck.
+    Voller Abgleich: ersetzt den Cache-Inhalt durch alle Pfade aus 'present'
+    (Menge von Pfaden oder {pfad: content_id}), die auch in 'files' bekannt
+    sind. Verglichen wird ueber path_norm_key() -- Rekordbox und das Dateisystem
+    liefern denselben Pfad mitunter in anderer Unicode-Form; ein reiner
+    String-Vergleich liess solche Tracks ohne Praesenz, und ohne Praesenz zog
+    _rekordbox_relocate() eine Verschiebung nie nach Rekordbox nach.
+    Mit IDs: gefundene Pfade bekommen ihre ID in rekordbox_ids; gemerkte IDs,
+    die Rekordbox nicht mehr als lebende Zeile fuehrt, fallen weg. IDs von
+    Tracks, deren Pfad in Rekordbox veraltet ist, bleiben dagegen stehen.
+    Gibt die Trefferzahl zurueck.
     """
-    known = {r["path"] for r in conn.execute("SELECT path FROM files")}
-    matched = present_paths & known
+    ids = present if isinstance(present, dict) else {p: None for p in present}
+    known = {path_norm_key(r["path"]): r["path"] for r in conn.execute("SELECT path FROM files")}
+    matched: dict[str, str | None] = {}
+    for p, cid in ids.items():
+        own = known.get(path_norm_key(p)) if p else None
+        if own is not None:
+            matched[own] = None if cid is None else str(cid)
     now = time.time()
     conn.execute("DELETE FROM rekordbox")
     conn.executemany(
         "INSERT OR REPLACE INTO rekordbox (path, ts) VALUES (?, ?)",
         [(p, now) for p in matched],
     )
+    if isinstance(present, dict):
+        live = {str(c) for c in present.values() if c is not None}
+        stored = rekordbox_content_ids(conn)
+        conn.executemany("DELETE FROM rekordbox_ids WHERE path = ?",
+                         [(p,) for p, cid in stored.items() if cid not in live])
+        _store_content_ids(conn, {p: c for p, c in matched.items() if c}, now)
     conn.commit()
     return len(matched)
 
 
-def mark_rekordbox_present(conn: sqlite3.Connection, paths: list[str]) -> None:
+def mark_rekordbox_present(conn: sqlite3.Connection, paths: list[str],
+                           content_ids: dict | None = None) -> None:
     """Punktuelles Update nach einem erfolgreichen Playlist-Push -- der Haken
-    erscheint sofort, ohne auf den naechsten vollen Abgleich zu warten."""
+    erscheint sofort, ohne auf den naechsten vollen Abgleich zu warten. Eine
+    schon gemerkte ContentID bleibt, wenn keine neue mitkommt."""
     now = time.time()
     conn.executemany(
         "INSERT OR REPLACE INTO rekordbox (path, ts) VALUES (?, ?)",
         [(p, now) for p in paths],
     )
+    _store_content_ids(conn, {p: (content_ids or {}).get(p) for p in paths}, now)
     conn.commit()
 
 
@@ -2254,7 +2368,7 @@ def forget_rekordbox_tracks(conn: sqlite3.Connection, paths: list[str]) -> None:
     'phrases' bleiben. Eine Sperre bleibt nur, wo eine Bearbeitung dahintersteht, sonst
     stammt sie vom Schreiben nach Rekordbox."""
     for path in paths:
-        for table in ("rekordbox", "rekordbox_pending", "rekordbox_stem_pending", "rb_snapshot", "grid_tempo"):
+        for table in ("rekordbox", "rekordbox_ids", "rekordbox_pending", "rekordbox_stem_pending", "rb_snapshot", "grid_tempo"):
             conn.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
         edits = get_dj_track(conn, path)
         locks = dj_locks(conn, path)

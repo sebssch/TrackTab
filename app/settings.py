@@ -892,12 +892,10 @@ def describe() -> dict:
 def _defaults_cfg() -> dict:
     """Nur Code-Defaults plus config.yaml — ohne die lokale Ebene."""
     cfg = cfgmod.defaults()
-    try:
-        with open(cfgmod.config_path(), "r", encoding="utf-8") as fh:
-            cfg.update({k: v for k, v in (yaml.safe_load(fh) or {}).items()
-                        if v is not None})
-    except OSError:
-        pass
+    # Ueber _read_yaml() wie config.load(): eine kaputte config.yaml zaehlt als
+    # leer, statt den Einstellungs-Dialog mit einer Ausnahme zu sperren.
+    cfg.update({k: v for k, v in cfgmod._read_yaml(cfgmod.config_path()).items()
+                if v is not None})
     cfgmod._normalize_cutoff_classes(cfg)
     return cfg
 
@@ -1421,6 +1419,12 @@ def validate_column_views(items: list) -> list[dict]:
         ident = str(raw.get("id", "")).strip()[:40]
         if not ident:
             ident = f"cv{i + 1}"
+        # Deckel nur fuer eigene Ansichten. Kein Abbruch der Schleife: feste
+        # Ansichten koennen dahinter stehen (Migration haengt sie hinten an)
+        # und fielen sonst auf ihre Vorgabe zurueck.
+        if ident not in _FIXED_VIEW_NAMES and \
+                sum(1 for c in clean if c["id"] not in _FIXED_VIEW_NAMES) >= _MAX_COLUMN_VIEWS:
+            continue
         while ident in seen:
             ident += "_"
         seen.add(ident)
@@ -1430,8 +1434,7 @@ def validate_column_views(items: list) -> list[dict]:
             "hidden": _clean_keys(raw.get("hidden")),
             "widths": _clean_widths(raw.get("widths")),
         })
-        if sum(1 for c in clean if c["id"] not in _FIXED_VIEW_NAMES) >= _MAX_COLUMN_VIEWS:
-            break                         # Deckel nur fuer eigene, die festen zaehlen nicht
+
     return _with_fixed_views(clean)
 
 

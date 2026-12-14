@@ -10924,7 +10924,7 @@ async function analyseBpmKey(rows, isDrop, opts) {
         if (data.status === "skipped") { skipped++; skipMinutes = data.minutes; continue; }
         if (data.status === "locked") { locked++; continue; }
         if (data.status === "written") {
-          if (isDrop) Object.assign(r, fieldsToDropRow(data.fields));
+          if (isDrop) adoptDropFields(r, data.fields);
           else if (data.row) applyRowUpdate(r.i, data.row);
           noteMusicTagQueued(data, r.p, true);
           written++;
@@ -11917,9 +11917,8 @@ async function fixTagIssuesOne(r, isDrop, opts = {}) {
     if (!data.ok) throw new Error(data.error || t("error.unknown"));
     noteMusicTagQueued(data, r.p, true);
     if (isDrop) {
-      Object.assign(r, fieldsToDropRow(body));
+      adoptDropFields(r, body);
       if (data.issues) r.ti = data.issues;          // frisch geprueft (_post_tags())
-      dropScopeCache(r);
     }
     else {
       applyRowUpdate(r.i, data.row);
@@ -12199,6 +12198,7 @@ async function runConvertBatch(rows, target, isDrop, trashOriginal) {
   if (toSend.length) {
     const pt = progressToast(t("convert.progress", {done: 0, total: toSend.length}));
     let aborted = false;
+    let rbLost = 0;
     for (let i = 0; i < toSend.length && !aborted; i += CHUNK) {
       const chunk = toSend.slice(i, i + CHUNK);
       let data;
@@ -12235,6 +12235,7 @@ async function runConvertBatch(rows, target, isDrop, trashOriginal) {
           }
           results.converted.push({row, newName: baseName(item.new_path), kept});
           if (noteRekordboxQueued(item.rekordbox, true)) results.rekordbox_pending.push(row);
+          else rbLost += rekordboxLostCount(item.rekordbox);
         } else if (item.status === "skip") {
           results[item.reason === "upscale" ? "skip_upscale" : "skip_already_target"].push(row);
         } else {
@@ -12248,6 +12249,7 @@ async function runConvertBatch(rows, target, isDrop, trashOriginal) {
       pt.done(t("convert.done", {count: results.converted.length}),
         results.error.length ? true : (results.converted.length ? false : "soft"));
     }
+    noteRekordboxLost(null, rbLost);
   }
 
   if (isDrop) { renderDrops(); }
@@ -13302,7 +13304,7 @@ async function saveTagsEntry(e) {
     if (!data.ok) throw new Error(data.error || t("error.unknown"));
     noteMusicTagQueued(data, r.p);
     if (isDrop) {
-      Object.assign(r, fieldsToDropRow(fields));
+      adoptDropFields(r, fields);
       if (data.issues) r.ti = data.issues;
     } else {
       applyRowUpdate(r.i, data.row);
@@ -13939,6 +13941,16 @@ function fieldsToDropRow(fields) {
   return out;
 }
 
+// Gespeicherte Tag-Felder in eine Einzelpruefungs-Zeile uebernehmen -- das
+// Gegenstueck zu applyRowUpdate() fuer Zeilen ohne DB-Zeile. Suchbereich und
+// Regel-Auffaelligkeiten (ruleEval() merkt je Zeilenobjekt) haengen an
+// Interpret/Titel/Kommentar und muessen danach neu gebildet werden.
+function adoptDropFields(r, fields) {
+  Object.assign(r, fieldsToDropRow(fields || {}));
+  dropScopeCache(r);
+  resetRuleIssueCache();
+}
+
 // isDrop: wie bei openTagsPopup() stammen die Zeilen dann aus den
 // Einzelprüfungen (drops) statt aus DATA -- sie haben keinen DATA-Index,
 // das Ergebnis wandert deshalb direkt in den Eintrag und nach renderDrops().
@@ -14173,7 +14185,7 @@ function openTagsPopupBulk(rows, isDrop) {
             noteMusicTagQueued(data, row.p);
             // Einzelprüfungen haben keine DB-Zeile -- data.row ist dort
             // null, uebernommen wird deshalb das, was verschickt wurde.
-            if (isDrop) Object.assign(row, fieldsToDropRow(fields));
+            if (isDrop) adoptDropFields(row, fields);
             else applyRowUpdate(row.i, data.row);
           }
           if (pendingCover === "delete") {
@@ -14394,7 +14406,19 @@ let RENAME_PATTERN = "";
 // Der Server hat eine Rekordbox-Pfadkorrektur vorgemerkt, weil Rekordbox laeuft
 // (server._rekordbox_relocate()): Zaehler am Abgleich-Knopf nachziehen. quiet = ohne
 // Hinweis (der Aufrufer meldet es selbst).
+// Nachziehen nach einer Verschiebung: Rekordbox-Zeile nicht gefunden oder dort
+// schon doppelt -- frueher still verworfen, jetzt ein Hinweis mit dem Weg dorthin.
+// rekordboxLostCount() fuer Sammelaktionen, die erst am Ende EINEN Hinweis zeigen.
+function rekordboxLostCount(rb) {
+  return rb ? (rb.not_found || []).length + (rb.duplicates || []).length : 0;
+}
+function noteRekordboxLost(rb, count) {
+  const lost = count === undefined ? rekordboxLostCount(rb) : count;
+  if (lost) note(t("toast.rekordbox_relocate_lost", {count: lost}), "soft");
+}
+
 function noteRekordboxQueued(rb, quiet) {
+  if (rb && !rb.running && !quiet) noteRekordboxLost(rb);
   if (!rb || !rb.running) return false;
   RB_PENDING = rb.pending || RB_PENDING + (rb.queued || 0);
   renderRekordboxSyncButton();
@@ -14427,7 +14451,7 @@ function refreshDefaultFilters() {
   ACTIVE_DEFAULT_FILTERS = filters.filter(f => !state.disabledDefaults.has(f.defaultId));
 }
 
-async function openInApp(url, path, btn, verb) {
+async function openInApp(url, path, btn) {
   btn.classList.add("busy");
   try {
     const res = await fetch(url, {method: "POST",
@@ -14436,7 +14460,7 @@ async function openInApp(url, path, btn, verb) {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || t("error.unknown"));
     btn.classList.add("done");
-    note(t("toast.opened_in", {verb, editor: data.editor}));
+    note(t("toast.opened_in", {editor: data.editor}));
   } catch (err) {
     btn.classList.add("failed");
     note(t("toast.open_failed", {error: err.message}), true);
@@ -14447,9 +14471,9 @@ async function openInApp(url, path, btn, verb) {
 
 // Kein Fehlender-Hinweis mehr noetig: der Knopf wird nur gerendert, wenn
 // EDITOR_NAME/DAW_NAME gesetzt ist (siehe render()/renderDrops()).
-const openInEditor = (r, btn) => openInApp("/api/open-in", r.p, btn, "In");
-const openInMusic = (r, btn) => openInApp("/api/open-music", r.p, btn, "In");
-const openInDaw = (r, btn) => openInApp("/api/open-daw", r.p, btn, "In");
+const openInEditor = (r, btn) => openInApp("/api/open-in", r.p, btn);
+const openInMusic = (r, btn) => openInApp("/api/open-music", r.p, btn);
+const openInDaw = (r, btn) => openInApp("/api/open-daw", r.p, btn);
 
 // Mehrere Pfade in einem Aufruf -- MIK importiert sie alle in ein Fenster
 // und analysiert sie danach selbst im Hintergrund (Key/BPM/Energy, Tags).
@@ -21303,7 +21327,7 @@ const STATS_ACTION_GROUPS = [
   ["music", ["import", "music", "music-tags", "music-cover", "music-cover-loeschen", "music-entfernt",
              "music-duplikat", "music-karteileiche", "papierkorb-durch-music"]],
   ["rekordbox", ["rekordbox", "rekordbox-korrigiert", "rekordbox-pfad-korrigiert", "rekordbox-genre",
-                 "rekordbox-artist", "rekordbox-album", "rekordbox-tags", "rekordbox-tags-sync", "rekordbox-stem",
+                 "rekordbox-artist", "rekordbox-album", "rekordbox-tags", "rekordbox-tags-sync", "rekordbox-tags-fehler", "rekordbox-stem",
                  "rekordbox-dj-add", "rekordbox-dj-update", "rekordbox-dj-keep", "rekordbox-dj-load"]],
   ["playlists", ["playlist-link", "playlist-sync"]],
   ["autocue", ["autocue-train", "autocue-model-import", "autocue-model-delete"]],
@@ -22921,6 +22945,7 @@ async function runRekordboxPendingApply() {
     pt.done(t("sync.rekordbox_pending.done",
       {count: (data.updated || []).length + (data.stems_added || []).length
         + (data.removed || []).length}));
+    noteRekordboxLost(data);
   } catch (err) {
     pt.fail(t("sync.rekordbox_pending.failed", {error: err.message}));
   }
@@ -22991,32 +23016,54 @@ function describePathChange(oldPath, newPath) {
   return t("rbfix.change_folder", {old: changedOld.join("/"), new: changedNew.join("/")});
 }
 
+function rekordboxFixMovedRow(e, kind) {
+  const parts = diffPathParts(e.old_path, e.new_path);
+  // "match" ist eine Schaetzung ueber Merkmale -- vorab NICHT angehakt.
+  const checked = ["id", "log", "case"].includes(e.via);
+  return `
+        <div class="rbfixrow" data-kind="${kind}" data-id="${esc(e.id)}" data-old="${esc(e.old_path)}"
+             data-new="${esc(e.new_path)}" data-live="${esc(e.live_id || "")}">
+          <label><input type="checkbox"${checked ? " checked" : ""}> ${esc(rekordboxFixLabel(e))}</label>
+          <div class="pathchange">${esc(describePathChange(e.old_path, e.new_path))}
+            <span class="rbfixvia">${esc(t("rbfix.via." + (e.via || "match")))}</span></div>
+          <div class="pathold">${renderPathDiff(parts, "old")}</div>
+          <div class="pathnew">${renderPathDiff(parts, "new")}</div>
+        </div>`;
+}
+
 function askRekordboxFixPreview(data) {
   return new Promise(resolve => {
     const ov = document.getElementById("rbFixOverlay");
     const listEl = document.getElementById("rbFixList");
+    const dups = data.duplicates || [], missing = data.missing || [];
     document.getElementById("rbFixSummary").textContent = t("rbfix.summary", {
-      moved: data.moved.length, ambiguous: data.ambiguous.length});
+      moved: data.moved.length, ambiguous: data.ambiguous.length,
+      duplicates: dups.length, missing: missing.length});
+    const head = (rows, key) => rows.length ? `<div class="picksub">${esc(t(key))}</div>` : "";
 
     listEl.innerHTML = [
-      ...data.moved.map(e => {
-        const parts = diffPathParts(e.old_path, e.new_path);
-        return `
-        <div class="rbfixrow" data-kind="moved" data-old="${esc(e.old_path)}" data-new="${esc(e.new_path)}">
-          <label><input type="checkbox" checked> ${esc(rekordboxFixLabel(e))}</label>
-          <div class="pathchange">${esc(describePathChange(e.old_path, e.new_path))}</div>
-          <div class="pathold">${renderPathDiff(parts, "old")}</div>
-          <div class="pathnew">${renderPathDiff(parts, "new")}</div>
-        </div>`;
-      }),
+      head(data.moved, "rbfix.head_moved"),
+      ...data.moved.map(e => rekordboxFixMovedRow(e, "moved")),
+      head(dups, "rbfix.head_duplicates"),
+      dups.length ? `<p class="rbfixnote">${esc(t("rbfix.duplicates_note"))}</p>` : "",
+      ...dups.map(e => rekordboxFixMovedRow(e, "duplicate")),
+      head(data.ambiguous, "rbfix.head_ambiguous"),
       ...data.ambiguous.map(e => `
-        <div class="rbfixrow" data-kind="ambiguous" data-old="${esc(e.old_path)}">
+        <div class="rbfixrow" data-kind="ambiguous" data-id="${esc(e.id)}" data-old="${esc(e.old_path)}">
           <label><input type="checkbox"> ${esc(rekordboxFixLabel(e))}</label>
           <div class="path">${esc(e.old_path)}</div>
           <select class="rbfixcand">
             <option value="">${esc(t("rbfix.pick_candidate"))}</option>
             ${e.candidates.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}
           </select>
+        </div>`),
+      head(missing, "rbfix.head_missing"),
+      missing.length ? `<p class="rbfixnote">${esc(t("rbfix.missing_note"))}</p>` : "",
+      ...missing.map(e => `
+        <div class="rbfixrow" data-kind="missing">
+          <div>${esc(rekordboxFixLabel(e))}</div>
+          <div class="path">${esc(e.old_path)}</div>
+          ${e.tracktab_gone ? `<div class="pathchange">${esc(t("rbfix.missing_relocate"))}</div>` : ""}
         </div>`),
     ].join("");
 
@@ -23028,18 +23075,22 @@ function askRekordboxFixPreview(data) {
     });
 
     ov.style.display = "flex";
-    const done = fixes => { ov.style.display = "none"; resolve(fixes); };
+    const done = answer => { ov.style.display = "none"; resolve(answer); };
     document.getElementById("rbFixCancel").onclick = () => done(null);
     document.getElementById("rbFixApply").onclick = () => {
-      const fixes = [];
-      listEl.querySelectorAll('.rbfixrow[data-kind="moved"], .rbfixrow[data-kind="ambiguous"]').forEach(row => {
+      const fixes = [], merges = [];
+      listEl.querySelectorAll(".rbfixrow[data-kind]").forEach(row => {
         const cb = row.querySelector("input[type=checkbox]");
-        if (!cb.checked) return;
-        const oldPath = row.dataset.old;
-        const newPath = row.dataset.kind === "moved" ? row.dataset.new : row.querySelector(".rbfixcand").value;
-        if (newPath) fixes.push({old_path: oldPath, new_path: newPath});
+        if (!cb || !cb.checked) return;
+        const kind = row.dataset.kind;
+        if (kind === "duplicate") {
+          merges.push({stale_id: row.dataset.id, live_id: row.dataset.live, path: row.dataset.new});
+          return;
+        }
+        const newPath = kind === "moved" ? row.dataset.new : row.querySelector(".rbfixcand").value;
+        if (newPath) fixes.push({old_path: row.dataset.old, new_path: newPath, id: row.dataset.id});
       });
-      done(fixes);
+      done({fixes, merges});
     };
   });
 }
@@ -23051,25 +23102,33 @@ async function runRekordboxFixPathsFlow() {
     const res = await fetch("/api/rekordbox-scan", {method: "POST"});
     data = await res.json();
     if (!data.ok) throw new Error(data.error || t("error.unknown"));
-    pt.done(t("rbfix.scan_done", {moved: data.moved.length, ambiguous: data.ambiguous.length}));
+    pt.done(t("rbfix.scan_done", {moved: data.moved.length, ambiguous: data.ambiguous.length,
+      duplicates: (data.duplicates || []).length, missing: (data.missing || []).length}));
   } catch (err) {
     pt.fail(t("rbfix.scan_failed", {error: err.message}));
     return;
   }
-  if (!data.moved.length && !data.ambiguous.length) return;
-  const fixes = await askRekordboxFixPreview(data);
-  if (!fixes || !fixes.length) return;
+  if (!data.moved.length && !data.ambiguous.length
+      && !(data.duplicates || []).length && !(data.missing || []).length) return;
+  const answer = await askRekordboxFixPreview(data);
+  if (!answer || (!answer.fixes.length && !answer.merges.length)) return;
   const pt2 = progressToast(t("rbfix.applying"), {indeterminate: true});
   try {
     const res = await fetch("/api/rekordbox-fix-paths", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({fixes})});
+      body: JSON.stringify(answer)});
     const result = await res.json();
     if (!result.ok) {
       if (result.sticky) { pt2.fail(result.error); return; }
       throw new Error(result.error || t("error.unknown"));
     }
-    pt2.done(t("rbfix.apply_done", {updated: result.updated.length}));
+    const parts = [t("rbfix.apply_done", {updated: result.updated.length})];
+    if ((result.merged || []).length) parts.push(t("rbfix.apply_merged", {count: result.merged.length}));
+    const left = (result.not_found || []).length + (result.duplicates || []).length;
+    if (left) parts.push(t("rbfix.apply_left", {count: left}));
+    pt2.done(parts.join(" · "));
+    await syncMarks();
+    render();
   } catch (err) {
     pt2.fail(t("rbfix.apply_failed", {error: err.message}));
   }

@@ -2076,11 +2076,14 @@ def track_artwork(items: list[tuple[str, str]]) -> dict[str, tuple[bytes, str] |
     return out
 
 
-def _parse_set_result(stdout: bytes, moves: list | None) -> int:
+def _parse_set_result(stdout: bytes, moves: list | None, done: list | None = None) -> int:
     """Ausgabe der Setz-Skripte: erste Zeile die Zahl gesetzter Tracks, danach je
     Zeile "alter Pfad<TAB>neuer Pfad" fuer Dateien, die Music.app dabei umsortiert
-    hat (Interpret/Album bestimmen den Ordner in seinem Medienordner)."""
+    hat (Interpret/Album bestimmen den Ordner in seinem Medienordner). Zeilen
+    "=Pfad" (nur der Schnellweg) nennen die gesetzten Tracks -> 'done'."""
     lines = stdout.decode("utf-8", "replace").split("\n")
+    if done is not None:
+        done.extend(line.rstrip("\r")[1:] for line in lines[1:] if line.startswith("="))
     if moves is not None:
         for line in lines[1:]:
             old, sep, new = line.rstrip("\r").partition("\t")
@@ -2093,7 +2096,8 @@ def _parse_set_result(stdout: bytes, moves: list | None) -> int:
 
 
 def _set_tracks_field_by_old(items: list[tuple[str, str]], value: str, prop: str,
-                             old_value: str, moves: list | None = None) -> int:
+                             old_value: str, moves: list | None = None,
+                             done: list | None = None) -> int:
     """
     Schneller Weg fuer _set_tracks_field(): EINE Abfrage "alle Tracks, deren
     <prop> noch der alte Wert ist" statt einer 'whose name is'-Abfrage ueber
@@ -2101,7 +2105,8 @@ def _set_tracks_field_by_old(items: list[tuple[str, str]], value: str, prop: str
     Bibliotheken der Hauptgrund fuer minutenlanges Warten nach dem Klick auf
     "Zusammenfuehren"). Pfad-Abgleich ueber 'location' bleibt, die Koerzierung
     nach POSIX path liegt ausserhalb des tell-Blocks (siehe
-    add_to_music_library()). Liefert die Zahl gesetzter Tracks.
+    add_to_music_library()). Liefert die Zahl gesetzter Tracks; 'done' (optional)
+    bekommt deren Pfade, damit der Aufrufer die uebrigen nachziehen kann.
     """
     paths_text = "\n".join(p for p, _ in items)
     script = (
@@ -2133,6 +2138,7 @@ def _set_tracks_field_by_old(items: list[tuple[str, str]], value: str, prop: str
         '        try\n'
         f'          set {prop} of (item i of cands) to theValue\n'
         '          set matchedCount to matchedCount + 1\n'
+        '          set moved to moved & "=" & locPath & linefeed\n'
         '          set newLoc to location of (item i of cands)\n'
         '        end try\n'
         '      end tell\n'
@@ -2150,7 +2156,7 @@ def _set_tracks_field_by_old(items: list[tuple[str, str]], value: str, prop: str
         capture_output=True, timeout=120)
     if result.returncode != 0:
         return 0
-    return _parse_set_result(result.stdout, moves)
+    return _parse_set_result(result.stdout, moves, done)
 
 
 def _set_tracks_field(items: list[tuple[str, str]], value: str, prop: str,
@@ -2178,12 +2184,21 @@ def _set_tracks_field(items: list[tuple[str, str]], value: str, prop: str,
     items = [(p, t) for p, t in items if t]
     if not items:
         return 0
+    fast = 0
     if old_value:
-        # Schnellweg zuerst; trifft er nichts (Music.app fuehrt den Wert
-        # anders als die Datei), greift der Titel-Abgleich unten wie bisher.
-        fast = _set_tracks_field_by_old(items, value, prop, old_value, moves)
+        # Schnellweg zuerst. Was er nicht trifft (Music.app fuehrt den Wert
+        # anders als die Datei), geht unten ueber den Titel-Abgleich -- auch
+        # wenn er nur einen Teil getroffen hat, sonst blieben die uebrigen
+        # Tracks in Music.app still auf dem alten Wert.
+        done: list[str] = []
+        fast = _set_tracks_field_by_old(items, value, prop, old_value, moves, done)
         if fast:
-            return fast
+            def norm(p: str) -> str:
+                return unicodedata.normalize("NFC", p).casefold()
+            got = {norm(p) for p in done}
+            items = [(p, t) for p, t in items if norm(p) not in got]
+            if not items:
+                return fast
     paths_text = "\n".join(p for p, _ in items)
     titles_text = "\n".join(t for _, t in items)
     script = (
@@ -2244,7 +2259,7 @@ def _set_tracks_field(items: list[tuple[str, str]], value: str, prop: str,
         raise MediaToolMissing(
             result.stderr.decode("utf-8", "replace").strip()[:300]
             or f"Music.app-{prop.capitalize()} konnte nicht gesetzt werden")
-    return _parse_set_result(result.stdout, moves)
+    return fast + _parse_set_result(result.stdout, moves)
 
 
 def set_tracks_genre(items: list[tuple[str, str]], genre: str,
