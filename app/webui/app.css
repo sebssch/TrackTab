@@ -163,6 +163,21 @@
   [hidden] { display:none !important; }
   /* Safari laedt sonst beim Ziehen ueber den oberen Rand neu, ohne beforeunload-Rueckfrage. */
   html, body { overscroll-behavior-y:none; }
+  /* Scrollbalken in der Designfarbe (--accent, folgt data-accent und Hell/Dunkel).
+     WebKit/Chrome ueber ::-webkit-scrollbar; Chrome ignoriert diese Pseudo-
+     Elemente, sobald scrollbar-color gesetzt ist -- deshalb scrollbar-color nur
+     fuer Browser ohne ::-webkit-scrollbar (Firefox). Rand ueber transparenten
+     border + background-clip, damit der Balken schmal wirkt, aber gut greifbar bleibt. */
+  ::-webkit-scrollbar { width:12px; height:12px; background:transparent; }
+  ::-webkit-scrollbar-track { background:transparent; }
+  ::-webkit-scrollbar-corner { background:transparent; }
+  ::-webkit-scrollbar-thumb { background:color-mix(in srgb, var(--accent) 45%, transparent);
+         border:3px solid transparent; background-clip:padding-box; border-radius:999px; min-height:32px; }
+  ::-webkit-scrollbar-thumb:hover { background-color:color-mix(in srgb, var(--accent) 75%, transparent); }
+  ::-webkit-scrollbar-thumb:active { background-color:var(--accent); }
+  @supports not selector(::-webkit-scrollbar) {
+    * { scrollbar-color:color-mix(in srgb, var(--accent) 50%, transparent) transparent; scrollbar-width:thin; }
+  }
   body { margin:0; padding:24px; background:var(--bg); color:var(--fg);
          font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
   h1 { font-size:34px; margin:0 0 4px; }
@@ -349,8 +364,16 @@
      einfaden statt abrupt zu erscheinen -- render() setzt die Klasse nur auf
      die tatsaechlich neuen Zeilen (siehe freshFrom in app.js), nicht auf
      bereits sichtbare. */
-  @keyframes rowFadeIn { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:none; } }
+  /* Nur Deckkraft, keine Verschiebung: ein translateY der letzten Zeilen ragt
+     kurz ueber .tablewrap hinaus (overflow-x:auto macht sie auch senkrecht zum
+     Scrollbereich) -- beim Nachladen blitzten dann ein senkrechter und, weil
+     der Platz kostet, ein waagerechter Scrollbalken auf. */
+  @keyframes rowFadeIn { from { opacity:0; } to { opacity:1; } }
   tr.row.fresh { animation:rowFadeIn .2s ease-out; }
+  /* Zeilen weit ausserhalb des Fensters nicht zeichnen (observeFarRows() in app.js). */
+  #tb > tr.row.farrow:not(.expanded) { height:var(--farh); }
+  #tb > tr.row.farrow:not(.expanded) > td:not(:first-child) { display:none; }
+  #tb > tr.row.farrow:not(.expanded) > td:first-child > * { display:none; }
   @media (prefers-reduced-motion: reduce) {
     tr.row.fresh { animation:none; }
   }
@@ -511,8 +534,18 @@
      Inhalt -- eine Playlist mit langem Namen wuerde die Leiste ueber die
      eingestellte Breite hinaus aufblaehen, statt dass der Name gekuerzt wird
      (dasselbe Muster wie bei .mainpane und der Tabelle). */
+  /* Hoechstens so hoch, dass die Leiste auch ganz unten auf der Seite nicht
+     an die Unterkante von .applayout stoesst: sonst schiebt die sticky-Regel
+     sie dort nach oben, und jedes Nachladen (Seite waechst) liesse sie
+     zurueckspringen. --below-layout = alles unter .applayout (Fusszeilen +
+     Platz fuer den Player-Balken), gesetzt von syncSidebarRoom() in app.js.
+     100vh / --ui-zoom: die Schriftgroesse skaliert ueber zoom auf body
+     (applyFontSize()), und zoom vergroessert auch vh -- bei "gross" war die
+     Leiste sonst um 16 % hoeher als das Fenster erlaubt. */
   .sidebar { flex:0 0 var(--sidebar-w, 260px); min-width:0; display:flex;
-       position:sticky; top:1rem; max-height:calc(100vh - 120px); }
+       position:sticky; top:1rem;
+       max-height:min(calc(100vh / var(--ui-zoom, 1) - 120px),
+                      calc(100vh / var(--ui-zoom, 1) - 1rem - var(--below-layout, 104px))); }
   .sidebar-body { flex:1 1 auto; min-width:0; overflow:auto;
        background:var(--card); border:1px solid var(--line);
        border-radius:10px; padding:12px; }
@@ -846,6 +879,12 @@
 
   /* Ohne eigenen Rahmen -- jede Zeile ist eine eigene Karte. */
   .tablewrap { overflow-x:auto; }
+  /* Waagerechte Scrollleiste unsichtbar (Nutzervorgabe): sie stand erst am
+     Ende der Tabelle, also als Linie direkt ueber "weitere laden". Seitlich
+     scrollen weiter per Trackpad/Shift+Mausrad -- wie im Nachbau der
+     Kopfzeile (#stickyHeadScroll). */
+  .tablewrap { scrollbar-width:none; }
+  .tablewrap::-webkit-scrollbar { display:none; }
   /* ── Angeheftete Tabellen-Kopfzeile ─────────────────────────────────────
      th{position:sticky;top:0} (oben) greift innerhalb von .tablewrap nie,
      weil dessen overflow-x:auto es zu einem eigenen Scrollbereich macht, der
@@ -1095,11 +1134,20 @@ button.act.small { padding:3px 9px; font-size:12px; }
 /* Statistik-Overlay: gleiche Optik wie Einstellungen (.confirmbox.settingsbox
    oben), eigener Inhalt (Diagramme/Ranglisten statt Formularfelder). */
 .confirmbox.statsbox { max-width:900px; width:92vw; display:flex; flex-direction:column; max-height:85vh; }
-.statshead { display:flex; align-items:center; gap:12px; margin-bottom:14px; }
-.statshead h3 { margin:0; flex:none; }
-.statshead select { margin-left:auto; }
-.statstabs { display:flex; gap:2px; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:2px; }
-.statstabs button { border:0; background:none; color:var(--dim); font:inherit; font-size:13px; padding:4px 12px; border-radius:6px; cursor:pointer; }
+/* Kopfzeile: Titel, Reiter, Jahr und Knopf auf einer Mittellinie, alle
+   Bedienelemente gleich hoch (--stats-ctl). */
+.statshead { --stats-ctl:32px; display:flex; align-items:center; gap:14px; margin-bottom:14px; }
+.confirmbox.statsbox .statshead h3 { margin:0; flex:none; line-height:var(--stats-ctl); }
+.statshead select { margin-left:auto; height:var(--stats-ctl); box-sizing:border-box; padding:0 30px 0 11px;
+                    font-size:13px; font-family:inherit; appearance:none; -webkit-appearance:none;
+                    background-image:var(--select-arrow); background-repeat:no-repeat;
+                    background-position:right 9px center; background-size:13px; cursor:pointer; }
+.statshead #btnStatsRebuild { height:var(--stats-ctl); box-sizing:border-box; padding:0 12px; font-size:13px;
+                    display:inline-flex; align-items:center; gap:6px; }
+.statshead #btnStatsRebuild .btnicon { display:inline-flex; }
+.statstabs { display:flex; align-items:stretch; gap:2px; height:var(--stats-ctl); box-sizing:border-box;
+             background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:2px; }
+.statstabs button { border:0; background:none; color:var(--dim); font:inherit; font-size:13px; padding:0 12px; border-radius:6px; cursor:pointer; }
 .statstabs button.active { background:var(--accent); color:var(--on-accent); }
 .stats-note { color:var(--dim); font-size:12px; margin-top:8px; }
 #statsStatus { color:var(--dim); font-size:13px; min-height:18px; margin-bottom:8px; }
@@ -1133,11 +1181,23 @@ button.act.small { padding:3px 9px; font-size:12px; }
 .stats-sectionhead { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
 .stats-sectionhead h4 { margin:0; }
 
-.stats-actiontable { width:100%; border-collapse:collapse; }
-.stats-actiontable td { padding:5px 0; border-bottom:1px solid var(--line); font-size:13px; }
-.stats-actiongroup td { font-weight:600; padding-top:14px; }
-.stats-actiongroup td.stats-actioncount { color:var(--fg); }
-.stats-actioncount { text-align:right; font-variant-numeric:tabular-nums; color:var(--dim); }
+/* table hat global einen Kartenhintergrund (siehe "table {"), hier nicht. */
+.stats-actiontable { width:100%; border-collapse:collapse; table-layout:auto; min-width:0; background:none; }
+.stats-actiontable td { padding:6px 0; border-top:1px solid var(--line); font-size:13px; vertical-align:baseline; }
+.stats-actiontable tr:first-child td { border-top:0; padding-top:0; }
+.stats-actiontable tr:last-child td { padding-bottom:0; }
+.stats-actioncount { text-align:right; font-variant-numeric:tabular-nums; color:var(--dim); white-space:nowrap; padding-left:12px !important; }
+.stats-actionshare { text-align:right; font-variant-numeric:tabular-nums; color:var(--dim); white-space:nowrap; width:48px; font-size:12px !important; }
+.stats-actiongrid { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; align-items:start; }
+/* Bereichskarten ueber die volle Breite: Aktionen fliessen in Spalten (je mind. 240 px) */
+.stats-actioncols { columns:240px; column-gap:28px; min-width:0; }
+.stats-actionitem { display:flex; justify-content:space-between; align-items:baseline; gap:12px; padding:6px 0;
+  border-top:1px solid var(--line); font-size:13px; break-inside:avoid; }
+.stats-actioncard .stats-donutwrap { flex-wrap:nowrap; gap:18px; }
+.stats-actioncard .stats-donutwrap > :last-child { flex:1 1 0; }
+.stats-part .stats-actiongrid > .stats-section { margin-bottom:0; }
+.stats-actiontotal { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; }
+.stats-donut-small .statschart-svg.statsdonut { width:112px; height:112px; }
 
 .stats-toptracks { display:grid; grid-template-columns:repeat(auto-fill, minmax(160px, 1fr)); gap:12px; }
 .stats-trackcard { position:relative; background:var(--bg); border:1px solid var(--line); border-radius:10px;
@@ -1161,6 +1221,41 @@ button.act.small { padding:3px 9px; font-size:12px; }
 .stats-rankbar { height:4px; background:var(--line); border-radius:2px; margin-top:3px; overflow:hidden; }
 .stats-rankbar-fill { height:100%; background:var(--accent); border-radius:2px; }
 .stats-rankvalue { flex:none; font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; }
+
+/* Gliederung: Abschnitte (.stats-part) mit Ueberschrift, darin Karten
+   (.stats-section/.stats-chartbox); Trackkarten in einer Karte heben sich
+   ueber --card ab. */
+.stats-part { margin-bottom:28px; }
+.stats-part:last-child { margin-bottom:6px; }
+.stats-parthead { display:flex; align-items:center; gap:10px; margin:0 0 12px; font-size:16px; font-weight:600; color:var(--fg); }
+.stats-parthead::before { content:""; width:4px; height:14px; border-radius:2px; background:var(--accent); flex:none; }
+.stats-parthead::after { content:""; flex:1; height:1px; background:var(--line); }
+.stats-part .stats-section, .stats-part .stats-chartbox { background:var(--bg); border:1px solid var(--line);
+                  border-radius:10px; padding:14px 16px; margin-bottom:14px; }
+.stats-part .stats-charts { gap:14px; margin-bottom:14px; }
+.stats-part .stats-charts .stats-chartbox { margin-bottom:0; }
+.stats-part .stats-columns { gap:14px; }
+.stats-part .stats-columns > .stats-section { margin-bottom:14px; }
+.stats-part .stats-trackcard { background:var(--card); }
+.stats-part .stats-kpis { margin-bottom:14px; }
+.stats-note-top { margin:-4px 0 10px; }
+.stats-kpi-sub { color:var(--dim); font-size:11px; margin-top:4px; font-variant-numeric:tabular-nums; }
+.stats-sourcehead { display:flex; align-items:center; gap:10px; }
+.stats-sourceicon { width:28px; height:28px; flex:none; border-radius:6px; object-fit:contain; }
+
+/* Ring-Diagramme (statsDonutSVG()) */
+.stats-donutwrap { display:flex; align-items:flex-start; gap:22px; flex-wrap:wrap; }
+.stats-donutwrap > :last-child { flex:1 1 240px; min-width:0; }
+/* Bei langen Listen (Aktionen) bleibt der Ring beim Scrollen im Bild. */
+.stats-donut { flex:none; position:sticky; top:8px; }
+.stats-donut-center { position:static; }
+.stats-donut-center { display:flex; justify-content:center; margin:2px 0 12px; }
+.statschart-svg.statsdonut { width:150px; height:150px; overflow:visible; }
+.statsdonut-seg { stroke:var(--bg); stroke-width:1; }
+.statsdonut-value { text-anchor:middle; font-size:13px; font-weight:600; fill:var(--fg); }
+.statsdonut-label { text-anchor:middle; font-size:8px; fill:var(--dim); }
+.stats-dot { display:inline-block; width:9px; height:9px; border-radius:3px; margin-right:7px; vertical-align:baseline; }
+.stats-hashint { cursor:help; border-bottom:1px dotted color-mix(in srgb, var(--dim) 60%, transparent); }
 
 @media (max-width:640px) {
   .stats-charts, .stats-columns { grid-template-columns:1fr; }
@@ -1326,13 +1421,29 @@ tr.albumgroup .genrerename { margin-left:6px; }
 .settingsbox .setrow > .setfield.third { flex:0 0 calc(33.333% - 11px); max-width:calc(33.333% - 11px); }
 .settingsbox .setrow > .setfield.full { flex:1 1 100%; max-width:100%; }
 .setfield label { display:block; font-size:13px; margin-bottom:4px; }
-.tagsuggest { display:flex; align-items:center; gap:6px; margin-top:6px; max-width:100%; padding:4px 10px;
-  border:1px dashed var(--accent); border-radius:6px; background:transparent; color:var(--accent);
-  font:inherit; font-size:12px; cursor:pointer; text-align:left; }
+/* Vorschlag: oben klein die Aktion, darunter gross der Wert (gekuerzt, voller Wert im Tooltip).
+   Immer volle Feldbreite; mit Ignorieren-Knopf bildet .tagsuggestrow EINEN gestrichelten Kasten. */
+.tagsuggest { display:flex; flex-direction:column; align-items:flex-start; gap:1px; margin-top:6px; min-width:0;
+  width:100%; padding:4px 10px; border:1px dashed var(--accent); border-radius:6px; background:transparent;
+  color:var(--accent); font:inherit; cursor:pointer; text-align:left; }
 .tagsuggest[hidden] { display:none; }
-.tagsuggest svg { width:12px; height:12px; flex:none; }
+.tagsuggest .tslabel { display:flex; align-items:center; gap:5px; font-size:11px; opacity:.8; }
+.tagsuggest svg { width:11px; height:11px; flex:none; }
 .tagsuggest:hover { background:color-mix(in srgb, var(--accent) 10%, transparent); }
-.tagsuggest .tsval { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+.tagsuggest .tsval { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:600; }
+.tagsuggestrow { display:flex; align-items:stretch; width:100%; min-width:0; margin-top:6px;
+  border:1px dashed var(--accent); border-radius:6px; overflow:hidden; }
+.tagsuggestrow[hidden] { display:none; }
+.tagsuggestrow .tagsuggest { flex:1 1 auto; width:auto; margin:0; border:0; border-radius:0; }
+.tagsuggestign { flex:none; display:flex; align-items:center; justify-content:center; width:34px; padding:0;
+  border:0; border-left:1px dashed var(--accent); background:transparent; color:var(--accent); cursor:pointer; opacity:.75; }
+.tagsuggestign:hover { opacity:1; background:color-mix(in srgb, var(--accent) 10%, transparent); }
+.tagsuggestign[hidden] { display:none; }
+.tagsuggestign svg { width:15px; height:15px; }
+/* Uebrige Auffaelligkeiten des Tracks ueber den Feldern (renderTagsIssueChips()). */
+.tagsissues { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:4px 0 12px; }
+.tagsissues[hidden] { display:none; }
+.tagsissueslabel { font-size:12px; color:var(--dim); margin-right:2px; }
 .fieldhint { margin-top:4px; font-size:12px; color:var(--dim); }
 /* Info-Variante: Icon + getoente Flaeche in der Designfarbe */
 .fieldhint.info { display:flex; gap:8px; align-items:flex-start; margin-top:6px; padding:8px 10px;
@@ -1606,6 +1717,13 @@ body.overlay-open { overflow:hidden; }
 .rbpushlist .rbpushname { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .rbpushlist small { flex:0 0 auto; color:var(--fake); }
 .rbpushlist small.same { color:var(--dim); }
+.mytaglist .mytagrow { display:flex; align-items:center; gap:10px; padding:7px 10px;
+  border-bottom:1px solid var(--line); }
+.mytaglist .mytagrow:last-child { border-bottom:none; }
+.mytaglist .mytagtext { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.mytaglist .mytagtext b { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mytaglist .mytagtext small { color:var(--dim); }
+.mytaglist .layoutswitch .lsbtn { padding:4px 10px; font-size:12px; }
 .searchhelplist { max-height:60vh; overflow-y:auto; margin-top:14px;
                    display:flex; flex-direction:column; gap:10px; }
 .searchhelprow b { color:var(--fg); }
@@ -1797,8 +1915,17 @@ button.act.primary:hover { background:color-mix(in srgb, var(--accent) 85%, #000
    (Lookup-Kandidatenzeilen, Cover-Drop-Zone). */
 .tagsbox.locked { pointer-events:none; }
 .tagsmain { display:flex; gap:20px; align-items:flex-start; margin:12px 0 16px; }
-.tagscover { display:flex; flex-direction:column; align-items:center; gap:10px;
+.tagscover { position:relative; display:flex; flex-direction:column; align-items:center; gap:10px;
              flex:none; width:140px; }
+/* Cover loeschen als Overlay oben links im Bild (sitzt oben in .tagscover, das Bild steht dort zuerst). */
+.tagscover #tagsCoverDeleteBtn { position:absolute; top:8px; left:8px; z-index:1; width:30px; height:30px;
+  display:flex; align-items:center; justify-content:center; box-sizing:border-box;
+  min-width:0; padding:0; margin:0; border-radius:8px; border:0; background:var(--fake); color:#fff;
+  box-shadow:0 1px 4px rgba(0,0,0,.3); }
+.tagscover #tagsCoverDeleteBtn:hover { background:color-mix(in srgb, var(--fake) 82%, #000); }
+.tagscover #tagsCoverDeleteBtn .btnicon { display:flex; align-items:center; justify-content:center; }
+.tagscover #tagsCoverDeleteBtn svg { display:block; width:15px; height:15px; }
+.tagscover:not(.bulkcover):has(#tagsCoverImg[style*="none"]) #tagsCoverDeleteBtn { display:none; }
 .tagscover img { width:140px; height:140px; object-fit:cover; border-radius:10px;
                   border:1px solid var(--line); box-shadow:0 6px 16px rgba(0,0,0,.25); }
 .tagscover-empty { width:140px; height:140px; border-radius:10px; border:1px dashed var(--line);
@@ -1942,7 +2069,13 @@ button.act.primary:hover { background:color-mix(in srgb, var(--accent) 85%, #000
 .moodbox .moodtag button { border:0; background:none; color:inherit; opacity:.65; cursor:pointer;
                            padding:0 0 0 4px; font-size:13px; line-height:1; }
 .moodbox .moodtag button:hover { opacity:1; }
-.moodbox select { border:0; background:transparent; color:var(--dim); padding:3px 2px; min-width:0; }
+/* "Stimmung hinzufuegen" als Bubble hinter den Chips: unsichtbares <select> ueber der Bubble,
+   damit die native Auswahl bleibt, die Breite aber am Text haengt statt an der laengsten Option. */
+.moodaddpill { position:relative; display:inline-flex; align-items:center; padding:1px 8px; border-radius:4px;
+  border:1px dashed var(--line); color:var(--dim); font-size:12px; line-height:18px; cursor:pointer; white-space:nowrap; }
+.moodaddpill:hover { color:var(--accent); border-color:var(--accent); }
+.moodaddpill select { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; border:0; padding:0; }
+.moodaddpill:has(select:disabled) { display:none; }
 .moodbox #tagsMoodMeasured { margin-left:auto; font-size:12px; background:none; border:0; padding:2px 4px;
                             color:var(--accent); cursor:pointer; }
 .moodbox #tagsMoodMeasured:hover { text-decoration:underline; }
@@ -3383,6 +3516,9 @@ body.booted.listloading .bootskel { display:block; }
 body.listloading #tb { display:none; }
 /* Weitere Tracks werden nachgeladen (beginLoadMore()): Platzhalter in #more. */
 .moreskel { padding:6px 0 0; text-align:left; }
+/* body.booted .bootskel blendet sonst auch diesen Platzhalter aus -- #more
+   fiel beim Nachladen auf 0 px, die Seite schrumpfte kurz und alles ruckte. */
+body.booted .bootskel.moreskel { display:block; }
 /* Seitenbaum: Platzhalter bis zum ersten renderTree() (steht im HTML in
    #tree und wird dort ersetzt) und unter einem ladenden Music-/Rekordbox-Kopf. */
 .treeskel { display:flex; flex-direction:column; }
@@ -3478,15 +3614,54 @@ mark.rpcut { font-size:11px; padding:0 4px; }
   .rpchange { grid-template-columns:22px minmax(0,1fr) minmax(0,1fr); padding-left:22px; }
   .rpchange .rpfield, .rpchange .rparrow { display:none; }
 }
-/* Einstellungen -> Ersetzungsregeln: je Regel eine Karte */
-.rrcard { border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:10px; display:flex; flex-direction:column; gap:10px; background:var(--bg); }
-.rrcard.off { opacity:.6; }
-.rrline { display:grid; grid-template-columns:24px minmax(0,1fr) 16px minmax(0,1fr) 32px; gap:8px; align-items:center; }
+/* Einstellungen -> Ersetzungsregeln: kompakte Liste (eine Zeile je Regel), Editor nur fuer die geoeffnete */
+.rrtools { display:flex; gap:8px; align-items:center; margin-bottom:10px; }
+.rrtools input[type=search] { flex:1 1 auto; min-width:0; background:var(--card); color:var(--fg); border:1px solid var(--line);
+  border-radius:7px; padding:7px 9px; font:inherit; font-size:14px; }
+.rrtools select { background:var(--card) var(--select-arrow) no-repeat right 10px center / 13px; appearance:none; -webkit-appearance:none;
+  color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:7px 30px 7px 9px; font:inherit; font-size:13px; }
+.rrtools .act { white-space:nowrap; }
+.rrtabs { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:10px; }
+.rrtabs .rpchip { padding:3px 9px; font-size:12px; }
+.rrtabn { color:var(--dim); font-variant-numeric:tabular-nums; }
+.rrdupbar { display:flex; align-items:center; gap:8px; padding:7px 10px; margin-bottom:10px; border-radius:8px; font-size:13px;
+  background:color-mix(in srgb, var(--susp) 14%, var(--bg)); border:1px solid color-mix(in srgb, var(--susp) 40%, transparent); }
+.rrdupbar > span:nth-child(2) { flex:1; }
+.rrdupbar .btnicon, .rrdupmark { color:var(--susp); display:inline-flex; }
+.rrdupmark svg { width:13px; height:13px; vertical-align:-2px; }
+.rrlist { border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--bg); margin-bottom:10px; }
+.rrhead, .rrrow { display:grid; grid-template-columns:22px minmax(0,1fr) auto auto 52px 18px; gap:10px; align-items:center; padding:7px 10px; }
+.rrhead { font-size:11px; color:var(--dim); border-bottom:1px solid var(--line); background:var(--card); }
+.rrrow { font-size:13px; cursor:pointer; border-bottom:1px solid var(--line); }
+.rrrow:last-child { border-bottom:none; }
+.rrrow:hover { background:rgba(127,127,127,.07); }
+.rrrow.open { background:color-mix(in srgb, var(--accent) 9%, var(--bg)); border-bottom-color:transparent; }
+.rrrow.off .rrsum, .rrrow.off .rrfields, .rrrow.off .rropts { opacity:.5; }
+.rrsum { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.rrterm { display:inline-block; font-size:12px; padding:1px 6px; margin-right:3px; border-radius:4px;
+  background:color-mix(in srgb, var(--fg) 8%, transparent); }
+.rrsum .rrarrow { margin:0 6px 0 3px; }
+.rrremove { color:var(--fake); font-size:12px; }
+.rrempty { color:var(--dim); font-style:italic; font-size:12px; }
+.rrfields, .rropts { white-space:nowrap; }
+.rrf { display:inline-block; font-size:11px; padding:0 5px; margin-left:3px; border:1px solid var(--line); border-radius:4px; color:var(--dim); line-height:16px; }
+.rrhits { text-align:right; font-variant-numeric:tabular-nums; }
+.rrhitn.none, .rrhitn.wait { color:var(--dim); }
+.rrhitn.link { background:none; border:none; padding:0; font:inherit; color:var(--accent); cursor:pointer; text-decoration:underline dotted; }
+.rrchev { display:inline-flex; color:var(--dim); }
+.rrchev svg { width:14px; height:14px; }
+.rreditor { padding:4px 12px 14px 42px; display:flex; flex-direction:column; gap:10px; border-bottom:1px solid var(--line);
+  background:color-mix(in srgb, var(--accent) 9%, var(--bg)); }
+.rreditor .rrgroup { grid-template-columns:64px minmax(0,1fr); }
+.rrline { display:grid; grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr) 32px; gap:8px; align-items:center; }
 .rrarrow { text-align:center; color:var(--dim); }
 .rrline input[type=text] { background:var(--card); color:var(--fg); border:1px solid var(--line);
   border-radius:7px; padding:7px 9px; font:inherit; font-size:14px; min-width:0; }
-.rrline input[type=checkbox] { justify-self:center; }
-.rrcard .rrgroup { grid-template-columns:64px minmax(0,1fr); }
+.rrex { font-size:12px; display:flex; flex-direction:column; gap:3px; }
+.rrex .dim, .rrex.dim { color:var(--dim); }
+.rrexline { display:flex; gap:6px; align-items:baseline; min-width:0; white-space:nowrap; overflow:hidden; }
+.rrexline > span:first-child { flex:0 0 90px; }
+.rrexline mark { overflow:hidden; text-overflow:ellipsis; }
 /* Innenabstand fuer Bloecke ohne .setfield (Knoepfe, Karten) im Einstellungs-Dialog */
 .setpad { padding:12px 12px 14px; }
 .setactions { display:flex; gap:10px; align-items:center; margin-top:4px; }

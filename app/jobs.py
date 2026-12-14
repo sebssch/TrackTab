@@ -555,9 +555,11 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
             existing = tags_mod.read_extra(path)
             fields: dict = {}
             if gm is not None:
+                file_mood = tags_mod.read_mood(path)
+                own = (db_mod.adopt_mood_field_tags(conn, path, file_mood)
+                       if genremood.write_mode(cfg) != "no" else db_mod.user_tags_of(conn, path))
                 fields.update(genremood.plan_fields(
-                    cfg, gm, existing, tags_mod.read_mood(path),
-                    db_mod.mood_edit(conn, path)))
+                    cfg, gm, existing, file_mood, db_mod.mood_edit(conn, path), own))
             if bk is not None:
                 if path in grid_locked:
                     # Gesperrtes Beatgrid (DJ-Ansicht): BPM bleibt wie in der

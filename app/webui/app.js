@@ -865,6 +865,26 @@ const PIN_TOP_PX = 16;                   // = top:1rem in app.css
 // Position beim Scrollen mitgelesen (rAF-gedrosselt, nur eine Messung je
 // Bild) und als body.pinstuck gesetzt; den weichen Uebergang macht dann die
 // transition auf box-shadow.
+// Platz unter .applayout (Fusszeilen + body-Abstand fuer den Player-Balken)
+// fuer die Hoehenbegrenzung der Seitenleiste (app.css, .sidebar). offset*
+// statt getBoundingClientRect(): bleibt bei der Schriftgroessen-Einstellung
+// (zoom auf body) in denselben CSS-Pixeln, in denen die Variable wirkt.
+function syncSidebarRoom() {
+  const al = document.querySelector(".applayout");
+  const last = document.querySelector(".appfoot");
+  if (!al || !last) return;
+  // 100vh schliesst eine waagerechte Scrollleiste der Seite mit ein (bei
+  // "gross" an echtem Material vorhanden), sichtbar ist nur clientHeight --
+  // der Unterschied steht in Fenster-px, die Variable wirkt im gezoomten body.
+  const zoom = parseFloat(document.body.style.zoom) || 1;
+  const hbar = Math.max(0, window.innerHeight - document.documentElement.clientHeight) / zoom;
+  const below = last.offsetTop + last.offsetHeight - (al.offsetTop + al.offsetHeight)
+    + (parseFloat(getComputedStyle(document.body).paddingBottom) || 0) + hbar;
+  const v = Math.ceil(below) + "px";
+  if (document.body.style.getPropertyValue("--below-layout") !== v) document.body.style.setProperty("--below-layout", v);
+}
+window.addEventListener("resize", syncSidebarRoom);
+
 function syncPinStuck() {
   const panel = document.getElementById("filterPanel");
   const stuck = !!state.pinned && !!panel
@@ -886,6 +906,8 @@ function applyPinned() {
 const FONT_ZOOM = {klein: 0.88, mittel: 1, gross: 1.16};
 function applyFontSize(v) {
   document.body.style.zoom = FONT_ZOOM[v] || 1;
+  document.body.style.setProperty("--ui-zoom", FONT_ZOOM[v] || 1);
+  syncSidebarRoom();
 }
 
 // "auto" ueberlaesst die Wahl app.css' @media(prefers-color-scheme) -- dafuer
@@ -1049,19 +1071,16 @@ window.addEventListener("scroll", () => {
 
 // ── "Nach oben"-Knopf ────────────────────────────────────────────────────
 // Erscheint erst, sobald mindestens 5 Zeilen komplett oberhalb des
-// Sichtfensters verschwunden sind -- zaehlt vom Tabellenanfang, bricht am
-// ersten (noch) sichtbaren Treffer ab statt jede geladene Zeile zu pruefen.
+// Sichtfensters verschwunden sind. Die Zeilen stehen untereinander -- das
+// gilt genau dann, wenn die 5. Zeile oben verschwunden ist. Eine Pruefung
+// statt einer Schleife ueber alle Zeilen oberhalb (lief bei jedem
+// Scroll-Bild und wuchs mit jeder nachgeladenen Seite).
 const TOTOP_ROW_THRESHOLD = 5;
 function syncToTopButton() {
   const btn = document.getElementById("toTopBtn");
   if (!btn) return;
-  const rows = document.querySelectorAll("tr.row");
-  let hiddenAbove = 0;
-  for (const row of rows) {
-    if (row.getBoundingClientRect().bottom < 0) hiddenAbove++;
-    else break;
-  }
-  btn.classList.toggle("show", hiddenAbove >= TOTOP_ROW_THRESHOLD);
+  const row = document.querySelectorAll("tr.row")[TOTOP_ROW_THRESHOLD - 1];
+  btn.classList.toggle("show", !!row && row.getBoundingClientRect().bottom < 0);
 }
 
 // ── Hoerzeit-Erfassung fuer die Statistik (Issue #15) ────────────────────
@@ -1127,8 +1146,7 @@ function maybeAutoLoadMore() {
   const nearBottom = window.innerHeight + window.scrollY >= document.body.offsetHeight - 500;
   if (!nearBottom) return;
   autoLoading = true;
-  const rows = filtered();
-  beginLoadMore(rows, state.shown + INFINITE_SCROLL_CHUNK);
+  beginLoadMore(state.shown + INFINITE_SCROLL_CHUNK);
   autoLoading = false;
 }
 
@@ -1567,6 +1585,9 @@ const ICONS = {
   pencilRuler: SVG(LUCIDE_ICONS["pencil-ruler"]),
   eye: SVG(LUCIDE_ICONS.eye),
   eyeOff: SVG(LUCIDE_ICONS["eye-off"]),
+  // Auffaelligkeit ignorieren ("nicht bearbeiten", Nutzerwahl): Tabelle, Tags-Dialog.
+  issueIgnore: SVG(LUCIDE_ICONS["pencil-off"]),
+  issueUnignore: SVG(LUCIDE_ICONS["undo-2"]),     // Ignorieren aufheben (Nutzerwahl)
   merge: SVG(LUCIDE_ICONS.merge),
   // Drei senkrechte Punkte -- Ausloeser fuer das "Weitere Optionen"-Menue je
   // Zeile (Bitrate korrigieren/Ausblenden/Korrigieren/Loeschen, siehe
@@ -1619,6 +1640,7 @@ const ICONS = {
   relink: SVG('<path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7"/>' +
               '<path d="M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7L12.2 19"/>'),
   update: SVG(LUCIDE_ICONS["rotate-cw"]),
+  mytagCheck: SVG(LUCIDE_ICONS["tags"]),   // "Rekordbox-Tags pruefen" (Quellen-Menue)
   folder: SVG(LUCIDE_ICONS["folder-open"]),
   rename: SVG(LUCIDE_ICONS["file-type"]),
   libraryBig: SVG(LUCIDE_ICONS["library-big"]),
@@ -2120,7 +2142,10 @@ const dropIssueAllowed = code => DROP_ISSUE_CODES.has(code) || DROP_SUGGEST_CODE
 // Quick-Fix-faehig je Zeile: wie isAutoFixIssue(), bei Drops zusaetzlich die Vorschlags-Codes.
 const isRowAutoFix = (r, i) => isAutoFixIssue(i) || (isDropRow(r) && DROP_SUGGEST_CODES.has(i.code));
 const rowIssuesAll = r => {
-  const extra = [tempoIssueOf(r), keyIssueOf(r), coverDupIssueOf(r), albumCoverIssueOf(r), ...ruleIssuesOf(r)].filter(Boolean), own = Array.isArray(r.ti) ? r.ti : [];
+  // "Kein Cover" aus einem aelteren Scan ueberstimmt nie ein inzwischen gesetztes Cover (r.cv):
+  // der Server gleicht tag_issues erst seit db._sync_cover_issues() an, alte Zeilen tragen es noch.
+  const extra = [tempoIssueOf(r), keyIssueOf(r), coverDupIssueOf(r), albumCoverIssueOf(r), ...ruleIssuesOf(r)].filter(Boolean),
+    own = !Array.isArray(r.ti) ? [] : r.cv && r.ti.some(i => i.code === "missing_cover") ? r.ti.filter(i => i.code !== "missing_cover") : r.ti;
   const all = extra.length ? [...own, ...extra] : own;
   return isDropRow(r) ? all.filter(i => dropIssueAllowed(i.code)) : all;
 };
@@ -5031,6 +5056,7 @@ async function syncLinkedPlaylist(pid, interactive) {
       if ((data.results || {})[s]) await rbRefreshAfterWrite(links[s].ext_id, s);
     }
     updateCards(); renderTree(); render();
+    await reloadTagsAfterPull();
     const parts = Object.entries(data.summary || {}).filter(([, v]) => v.add || v.remove)
       .map(([k, v]) => `${t(k === "tracktab" ? "tree.root_tracktab" : k === "music" ? "tree.root_music" : "tree.root_rekordbox")} +${v.add}/−${v.remove}`);
     const pending = Object.entries(data.status || {}).filter(([k, v]) => !k.endsWith("_error") && v !== "ok").map(([k, v]) => t("link.side_state", {
@@ -5386,7 +5412,7 @@ async function removeFromMusicPlaylist(rows) {
       const data = await rbPost("/api/music-playlist-remove", {playlist_id: pl.id, track_ids: ids});
       state.selected.clear();
       await rbRefreshAfterWrite(pl.id, "music");
-      note(t("rb.removed_entries", {count: data.removed, playlist: esc(pl.name)}));
+      note(t("rb.removed_entries", {count: data.removed, track_word: t(data.removed === 1 ? "tree.track_singular" : "tree.track_plural"), playlist: esc(pl.name)}));
     } catch (err) {
       note(t("rb.edit_failed", {error: err.message}), true);
     }
@@ -5834,7 +5860,7 @@ async function syncMarks(opts) {
   }
   try {
     const plMark = playlistReadMark();
-    const [ign, cor, ddm, rbx, mad, pls, mgd, djb, igi] = await Promise.all([
+    const [ign, cor, ddm, rbx, mad, pls, mgd, djb, igi, utg, mde] = await Promise.all([
       fetch("/api/ignored", {cache: "no-store"}).then(r => r.json()),
       fetch("/api/corrected", {cache: "no-store"}).then(r => r.json()),
       fetch("/api/dup-dismissed", {cache: "no-store"}).then(r => r.json()),
@@ -5846,7 +5872,13 @@ async function syncMarks(opts) {
       fetch("/api/merge-dismissed", {cache: "no-store"}).then(r => r.json()),
       djLater ? null : djFetch,
       fetch("/api/ignored-issues", {cache: "no-store"}).then(r => r.json()),
+      // Eigene Tags und Stimmungen von Hand: koennen auch aus Rekordbox' My Tags
+      // kommen (server._mytag_pull()), nicht nur aus diesem Fenster.
+      fetch("/api/user-tags", {cache: "no-store"}).then(r => r.json()),
+      fetch("/api/mood-edit", {cache: "no-store"}).then(r => r.json()),
     ]);
+    if (utg && utg.ok) adoptUserTags(utg.tags);
+    if (mde && mde.ok) adoptMoodEdits(mde.edits);
     IGN_ISSUES.clear(); albumOpenCache = null;
     for (const [p, codes] of Object.entries(igi.ignored_issues || {})) IGN_ISSUES.set(p, new Set(codes));
     for (const field of ["genre", "artist", "album"]) {
@@ -5947,8 +5979,8 @@ async function initStorage() {
         GENREMOOD_INSTALLED = !!s.genremood_installed;
         GENREMOOD_AUTO = !!s.values.genremood_auto_drops;
         GENREMOOD_MIN_PERCENT = Number(s.values.genremood_min_percent) || 5;
-        GENREMOOD_WRITES = String(s.values.bpmkey_comment_content || "").includes("energy") ||
-          s.values.genremood_write_mood === "tag";
+        MOOD_FIELD_WRITES = ["yes", "if_empty", "tag"].includes(s.values.genremood_write_mood);
+        GENREMOOD_WRITES = String(s.values.bpmkey_comment_content || "").includes("energy") || MOOD_FIELD_WRITES;
         // Kein Auto-detect wie bei MIK/Editor: Music.app ist auf jedem Mac
         // vorhanden, die Auswahl hier ist ein bewusstes Ein-/Ausschalten der
         // gesamten Integration (Baum, Knoepfe, Import, Sync, Cover-Autofill),
@@ -9017,7 +9049,7 @@ const CELL_RENDERERS = {
         const label = issueLabel(i.code);
         return `<span class="tichip ign" title="${esc(label)}"><span>${esc(label)}</span>` +
           `<button type="button" class="tibtn" data-issueunign="${esc(r.p)}" data-issuecode="${esc(i.code)}" ` +
-          `title="${esc(t("tagissue.unignore"))}">${ICONS.eyeOff}</button>` +
+          `title="${esc(t("tagissue.unignore"))}">${ICONS.issueUnignore}</button>` +
           (ALBUM_COVER_CODES.has(i.code) ? `<button type="button" class="tibtn" data-issueunignalbum="${esc(r.p)}" ` +
             `data-issuecode="${esc(i.code)}" title="${esc(t("tagissue.unignore_album"))}">${ICONS.albumIgnore}</button>` : "") + `</span>`;
       }).join("");
@@ -9047,7 +9079,7 @@ const CELL_RENDERERS = {
         : auto ? `<button type="button" class="tibtn" data-tagfixauto="${esc(r.p)}" title="${esc(t("fixtag.auto_fix_button"))}">${ICONS.sparkles}</button>`
                : `<button type="button" class="tibtn" data-tagfixmanual="${esc(r.p)}" title="${esc(t("fixtag.manual_edit_link"))}">${ICONS.pencil}</button>`;
       const ign = canIgnore
-        ? `<button type="button" class="tibtn" data-issueign="${esc(r.p)}" data-issuecode="${esc(i.code)}" title="${esc(t("tagissue.ignore"))}">${ICONS.eye}</button>` +
+        ? `<button type="button" class="tibtn" data-issueign="${esc(r.p)}" data-issuecode="${esc(i.code)}" title="${esc(t("tagissue.ignore"))}">${ICONS.issueIgnore}</button>` +
           (ALBUM_COVER_CODES.has(i.code) ? `<button type="button" class="tibtn" data-issueignalbum="${esc(r.p)}" data-issuecode="${esc(i.code)}" title="${esc(t("tagissue.ignore_album"))}">${ICONS.albumIgnore}</button>` : "")
         : "";
       return `<span class="tichip ${auto ? "auto" : "manual"}" title="${esc(tip)}">${edit ? "" : btn}<span>${esc(label)}</span>${edit ? btn : ""}${ign}</span>`;
@@ -9168,8 +9200,9 @@ function dropTitleFallbackHtml(r) {
 let lastSelPos = null;      // Shift-Klick-Anker = Zeilenindex (data-sel), nicht die DOM-Position: bleibt beim Nachladen
                             // und beim Neuzeichnen erhalten, verfaellt beim Ansichtswechsel (selectView())
 
-// Erhoeht state.shown und rendert neu -- merkt sich dabei den bisherigen
-// Stand als freshFrom, damit render() nur die neu hinzugekommenen Zeilen mit
+// Erhoeht state.shown und haengt die neuen Zeilen an (appendTableRows(), sonst
+// render()) -- merkt sich dabei den bisherigen
+// Stand als freshFrom, damit nur die neu hinzugekommenen Zeilen die
 // der Fade-in-Klasse "fresh" versieht (nicht die schon sichtbaren, sonst
 // wuerde z.B. auch ein Sortierklick alte Zeilen erneut einfaden lassen).
 // Nachladen: erst Platzhalterzeilen in #more zeichnen lassen, dann im
@@ -9177,11 +9210,22 @@ let lastSelPos = null;      // Shift-Klick-Anker = Zeilenindex (data-sel), nicht
 // sonst ohne sichtbare Rueckmeldung an. loadMorePending verhindert, dass
 // Endlos-Scrollen waehrenddessen ein zweites Nachladen anstoesst.
 let loadMorePending = false;
-function beginLoadMore(rows, targetShown) {
+// Grundlage ist immer die Liste des letzten render() (ROW_CTX.rows) -- dieselbe,
+// die gerade angezeigt wird; ein frisches filtered() kostete bei jedem
+// Endlos-Scroll-Schritt einen kompletten Filterlauf.
+function beginLoadMore(targetShown) {
   if (loadMorePending) return;
+  const rows = ROW_CTX.rows;
+  if (!rows || state.shown >= rows.length) return;
   loadMorePending = true;
   const more = document.getElementById("more");
-  if (more) more.innerHTML = skelRowsHtml(Math.min(4, Math.max(1, targetShown - state.shown)));
+  if (more) {
+    // Hoehe halten, bis die neuen Zeilen stehen: schrumpft #more, rueckt die
+    // Seite am unteren Ende nach (Scrollposition wird begrenzt) -- auch die
+    // Seitenleiste. renderMoreFooter() gibt die Hoehe wieder frei.
+    more.style.minHeight = more.offsetHeight + "px";
+    more.innerHTML = skelRowsHtml(Math.min(4, Math.max(1, targetShown - state.shown)));
+  }
   // Bild abwarten, damit die Platzhalter gezeichnet sind. In einem
   // Hintergrund-Tab feuert requestAnimationFrame nicht -- der Zeitgeber
   // springt dann ein, sonst bliebe das Nachladen haengen.
@@ -9191,6 +9235,7 @@ function beginLoadMore(rows, targetShown) {
     done = true;
     loadMorePending = false;
     freshFrom = state.shown;
+    if (appendTableRows(targetShown)) return;
     state.shown = Math.min(targetShown, rows.length);
     render();
   };
@@ -9711,40 +9756,111 @@ function fillActionCell(td) {
   if (r) td.innerHTML = rowActionsHtml(r);
   return true;
 }
-// Zeilen (r.i), deren Aktionszelle gerade im oder nahe am Fenster steht. Ein
-// Neuaufbau fuellt genau diese sofort wieder -- sonst waeren die Icons nach
-// jedem render() ein Bild lang weg, bis der Observer nachkommt. Der Observer
-// meldet nach jedem Neuaufbau den Stand aller Zellen; der erste Rueckruf
-// danach ersetzt die Menge deshalb komplett (actGen/actSeenGen).
+// ── Ein Observer je Tabellenzeile: Aktionsspalte fuellen + ferne Zeilen ──
+// (1) Aktionsspalte: Zeilen (r.i), deren Aktionszelle gerade im oder nahe am
+// Fenster steht, stehen in ACT_VISIBLE. Ein Neuaufbau fuellt genau diese
+// sofort wieder -- sonst waeren die Icons nach jedem render() ein Bild lang
+// weg, bis der Observer nachkommt. Der Observer meldet nach jedem Neuaufbau
+// den Stand aller Zeilen; der erste Rueckruf danach ersetzt die Menge
+// deshalb komplett (actGen/actSeenGen).
+// (2) Ferne Zeilen: Der Browser zeichnet beim Scrollen den Inhalt ALLER
+// geladenen Zeilen neu, auch weit ausserhalb des Fensters. Gemessen
+// (Chromium, 10.940 Tracks, 32 Spalten): 100 Zeilen 8 ms je Scroll-Bild, 600
+// Zeilen 20 ms, 1200 Zeilen ~40 ms; mit unsichtbaren fernen Zeilen ueberall
+// ~8 ms. content-visibility greift bei Tabellenzeilen nicht. Zeilen ausserhalb
+// von +-1,5 Bildschirmhoehen bekommen deshalb .farrow (app.css: Zellen
+// display:none, Hoehe ueber --farh festgehalten -- visibility:hidden
+// genuegt fuers Scrollen auch, jede Umschaltung kostete damit aber ein Bild
+// von 75 statt 25 ms bei 1200 Zeilen). Die Zeile bleibt im DOM und behaelt ihre Hoehe --
+// Suchen nach tr.row[data-i], Auswahl, Tastatur-Cursor und Aufklappen
+// funktionieren unveraendert. Ohne Observer-Rueckruf (verdecktes Fenster)
+// bleibt alles sichtbar.
+// Umgeschaltet wird blockweise (FAR_BLOCK Zeilen auf einmal): jede einzelne
+// Umschaltung kostet ein Bild so lang wie ohne Ausblenden (gemessen p90
+// 38 ms bei 600 Zeilen, wenn jede Zeile einzeln umschaltet) -- im Block
+// faellt das nur einmal je FAR_BLOCK Zeilen an. Ein Block ist sichtbar,
+// solange eine seiner Zeilen im erweiterten Fenster liegt.
+// Beobachtet wird die ZEILE, nie td.links: ein Observer auf der fixierten
+// rechten Zelle (sticky + Eckenmaske) kostete zusammen mit ausgeblendeten
+// Zeilen 35 ms je Scroll-Bild statt 8 ms. Und nur EIN Observer -- ein zweiter
+// auf denselben Zeilen kostet weitere ~2 ms je Bild.
 let ACT_VISIBLE = new Set();
 let actObserver = null, actGen = 0, actSeenGen = 0;
+const FAR_BLOCK = 20;
+let farBlocks = [];          // je Block {rows, n (Zeilen im Fenster), far}
+let farRowsSeen = 0;         // beobachtete Zeilen seit dem letzten render()
+const FAR_ROW = new WeakMap(); // tr -> {blk, inside}
 let lazyRowH = 128;          // zuletzt gemessene Hoehe einer gefuellten Zeile
 function actionObserver() {
   if (actObserver || typeof IntersectionObserver !== "function") return actObserver;
   actObserver = new IntersectionObserver(entries => {
     if (actSeenGen !== actGen) { actSeenGen = actGen; ACT_VISIBLE = new Set(); }
     let filled = false;
+    const touched = new Set();
     for (const e of entries) {
-      const td = e.target, tr = td.parentElement;
-      if (!tr || !td.isConnected) continue;
+      const tr = e.target;
+      if (!tr.isConnected) continue;
+      // Jeder Rueckruf zaehlt, auch ohne Wechsel: der erste nach dem
+      // Anmelden entscheidet ueber Bloecke, die ganz ausserhalb liegen.
+      const fr = FAR_ROW.get(tr);
+      if (fr) {
+        if (fr.inside !== e.isIntersecting) { fr.inside = e.isIntersecting; fr.blk.n += e.isIntersecting ? 1 : -1; }
+        touched.add(fr.blk);
+      }
       const i = +tr.dataset.i;
       if (e.isIntersecting) {
         ACT_VISIBLE.add(i);
-        if (fillActionCell(td)) filled = true;
+        const td = tr.querySelector(":scope > td.links");
+        if (td && fillActionCell(td)) filled = true;
       } else ACT_VISIBLE.delete(i);
+    }
+    for (const blk of touched) {
+      const far = blk.n <= 0;
+      if (far === blk.far) continue;
+      blk.far = far;
+      const live = blk.rows.filter(tr => tr.isConnected);
+      if (far) {
+        // Hoehe festhalten, die Zellen verschwinden ganz (app.css) -- erst
+        // alle lesen, dann schreiben (ein Layout statt eines je Zeile).
+        // Aufgeklappte Zeilen nimmt app.css aus (:not(.expanded)) -- ihre
+        // Aktionszelle reicht per rowspan in die Detailzeile.
+        // getComputedStyle statt offsetHeight: liefert Bruchteile -- die auf
+        // ganze px gerundete Hoehe verschob bei Schriftgroesse "gross" (zoom)
+        // die Seite um 125 px je 340 Zeilen.
+        const hs = live.map(tr => getComputedStyle(tr).height);
+        live.forEach((tr, k) => { tr.style.setProperty("--farh", hs[k]); tr.classList.add("farrow"); });
+      } else {
+        for (const tr of live) tr.classList.remove("farrow");
+      }
     }
     // Eine spaeter gefuellte Zelle kann breiter sein als die bisher gemessenen.
     if (filled) syncTableWidths();
-  }, {rootMargin: "600px 0px"});
+  }, {rootMargin: "150% 0px"});
   return actObserver;
 }
-function observeActionCells(tb, lazy) {
+// added = nur diese Zeilen zusaetzlich anmelden (appendTableRows()), die
+// bisherigen bleiben beobachtet; ohne = alles neu nach einem render().
+// lazy = false (DJ-Ansicht): Aktionszellen sind schon gebaut, beobachtet
+// wird trotzdem -- fuer die fernen Zeilen.
+function observeTableRows(tb, lazy, added) {
   const io = actionObserver();
   if (!io) return;
-  io.disconnect();
-  actGen++;
-  if (!lazy) { ACT_VISIBLE = new Set(); return; }
-  tb.querySelectorAll("tr.row > td.links").forEach(td => io.observe(td));
+  if (!added) {
+    io.disconnect();
+    actGen++;
+    if (!lazy) ACT_VISIBLE = new Set();
+    farBlocks = [];
+    farRowsSeen = 0;
+  }
+  for (const tr of added || tb.children) {
+    if (!tr.classList.contains("row")) continue;
+    const k = Math.floor(farRowsSeen++ / FAR_BLOCK);
+    const blk = farBlocks[k] || (farBlocks[k] = {rows: [], n: 0, far: false});
+    blk.rows.push(tr);
+    FAR_ROW.set(tr, {blk, inside: false});
+    io.observe(tr);
+  }
+  if (added || !lazy) return;
   // Hoehe einer normalen, gefuellten Zeile als Platzhalter-Hoehe merken. Das
   // Layout steht hier schon (syncTableWidths() hat gerade gemessen).
   const full = tb.querySelector("tr.row:not(.expanded):not(.gone):not(.extrow) > td.links:not([data-lazyact])");
@@ -10236,12 +10352,44 @@ function render() {
   // verglichen werden -- Auffaelligkeiten ("Cover weicht ab"/"Cover fehlt",
   // gleiches Cover bei verschiedenen Alben) und Duplikate zeigen jede Datei.
   COVER_SHARE = view.id !== "tag_issues" && view.id !== "duplicates";
-  let lastGroupKey;   // Sentinel undefined -- erste Zeile bekommt so garantiert einen Header
-  tb.innerHTML = slice.map((r,i) => {
+  TABLE_BUILD = {rows, view, groupMode, groupKeyOf, groupTotals, groupSpan,
+    lazyActions, eagerActions, rbReorderable, lastGroupKey: undefined, shown: 0, tb};
+  tb.innerHTML = tableRowsHtml(TABLE_BUILD, 0, slice.length);
+  freshFrom = -1;
+  if (expandedByIdx.size) {
+    expandedByIdx.forEach((det, idx) => {
+      const freshTr = tb.querySelector(`tr.row[data-i="${idx}"]`);
+      if (freshTr) { freshTr.classList.add("expanded"); spanLinksIntoDetail(freshTr, true); freshTr.after(det); }
+      // sonst: die Zeile ist aus der aktuellen Ansicht/den Filtern gefallen --
+      // der verwaiste Player bleibt dann unangetastet ausserhalb des DOM.
+    });
+  }
+  syncTableWidths();
+  observeTableRows(tb, lazyActions);
+  syncToTopButton();
+  renderMoreFooter(rows, slice.length, view);
+  syncSelectAll(slice);
+  renderBulkBar();
+  syncSidebarRoom();
+}
+
+// ── Tabellenzeilen bauen (render() und appendTableRows()) ────────────────
+// Alles, was eine Zeile ausser ihren eigenen Daten braucht, steht in
+// TABLE_BUILD (vom letzten render()). lastGroupKey laeuft ueber Aufrufe
+// hinweg weiter -- ein angehaengter Abschnitt setzt die Gruppe fort, statt
+// einen zweiten Kopf fuer dieselbe Gruppe zu zeichnen.
+let TABLE_BUILD = null;
+function tableRowsHtml(b, from, to) {
+  const {rows, view, groupMode, groupKeyOf, groupTotals, groupSpan} = b;
+  const hid = colHidden;
+  const cols = state.colOrder.filter(k => !hid(k) && CELL_RENDERERS[k]);
+  let html = "";
+  for (let i = from; i < to; i++) {
+    const r = rows[i];
     let groupHeader = "";
     if (groupMode) {
       const key = groupKeyOf(r);
-      if (key !== null && key !== lastGroupKey) {
+      if (key !== null && key !== b.lastGroupKey) {
         if (groupMode === "dup") {
           groupHeader = dupGroupHeaderHtml(key, groupSpan);
         } else if (groupMode === "album" && view.id !== "grp:album") {
@@ -10276,54 +10424,82 @@ function render() {
                       title="${esc(fieldEditTitle("artist"))}">${ICONS.edit}</button>` : ""}</td></tr>`;
         }
       }
-      lastGroupKey = key;
+      b.lastGroupKey = key;
     }
     // Reiter "Kein Duplikat": Gruppen eingeklappt, nur der Kopf bleibt stehen.
-    if (groupMode === "dup" && state.dupTab === "dismissed" && !DUP_OPEN_GROUPS.has(r.dg)) return groupHeader;
+    if (groupMode === "dup" && state.dupTab === "dismissed" && !DUP_OPEN_GROUPS.has(r.dg)) { html += groupHeader; continue; }
+    // "duplast" nur, wenn die naechste GELADENE Zeile zu einer anderen Gruppe
+    // gehoert -- appendTableRows() nimmt sie der bisher letzten Zeile wieder
+    // ab, wenn die Gruppe im angehaengten Abschnitt weiterlaeuft.
     const dupCls = groupMode === "dup"
-      ? " dupmember" + (dupIsKept(r) ? " dupkept" : "") + (slice[i + 1] && slice[i + 1].dg === r.dg ? "" : " duplast") : "";
+      ? " dupmember" + (dupIsKept(r) ? " dupkept" : "") + (i + 1 < to && rows[i + 1].dg === r.dg ? "" : " duplast") : "";
     const nowPlaying = queueState.current && queueState.current.i === r.i;
     // Fremdzeilen (r.ext) nur aus Music-/Rekordbox-Listen; in Bearbeiten auch
     // fehlende Dateien, damit sich ein toter Eintrag aus der Liste nehmen laesst.
-    return groupHeader + `
-    <tr class="row${dupCls}${r.ig ? " ign" : ""}${r.mc ? " corr" : ""}${r.ext ? " extrow" : r.gone ? " gone" : ""}${state.selected.has(r.i) ? " picked" : ""}${r.i === cursorRowI ? " kbcursor" : ""}${freshFrom >= 0 && i >= freshFrom ? " fresh" : ""}" data-i="${r.i}" draggable="${r.ext && !rbReorderable ? "false" : "true"}">
+    html += groupHeader + `
+    <tr class="row${dupCls}${r.ig ? " ign" : ""}${r.mc ? " corr" : ""}${r.ext ? " extrow" : r.gone ? " gone" : ""}${state.selected.has(r.i) ? " picked" : ""}${r.i === cursorRowI ? " kbcursor" : ""}${freshFrom >= 0 && i >= freshFrom ? " fresh" : ""}" data-i="${r.i}" draggable="${r.ext && !b.rbReorderable ? "false" : "true"}">
       <td class="sel"><input type="checkbox" class="selchk" data-sel="${r.i}" ${state.selected.has(r.i) ? "checked" : ""}>${
         nowPlaying ? `<span class="nowplayingicon" title="${esc(t("player.now_playing_title"))}">${ICONS.audioLines}</span>` : ""}</td>
       ${groupMode === "dup" ? `<td class="dupcol">${dupKeepBtnHtml(r)}</td>` : ""}
-      ${state.colOrder.filter(k => !hid(k) && CELL_RENDERERS[k]).map(k => dupCls
+      ${cols.map(k => dupCls
         ? dupMarkCell(CELL_RENDERERS[k](r, true), k, r.dg) : CELL_RENDERERS[k](r, true)).join("")}
       <td class="filler">${state.layout === "dj" ? rowMoreBtnHtml(r) : ""}</td>
-      ${rowLinksCellHtml(r, !lazyActions || i < eagerActions || ACT_VISIBLE.has(r.i))}
+      ${rowLinksCellHtml(r, !b.lazyActions || i < b.eagerActions || ACT_VISIBLE.has(r.i))}
     </tr>`;
-  }).join("");
-  freshFrom = -1;
-  if (expandedByIdx.size) {
-    expandedByIdx.forEach((det, idx) => {
-      const freshTr = tb.querySelector(`tr.row[data-i="${idx}"]`);
-      if (freshTr) { freshTr.classList.add("expanded"); spanLinksIntoDetail(freshTr, true); freshTr.after(det); }
-      // sonst: die Zeile ist aus der aktuellen Ansicht/den Filtern gefallen --
-      // der verwaiste Player bleibt dann unangetastet ausserhalb des DOM.
-    });
   }
-  syncTableWidths();
-  observeActionCells(tb, lazyActions);
-  syncToTopButton();
+  b.shown = to;
+  return html;
+}
 
+// Zaehler + "weitere laden"/"alle laden" unter der Tabelle.
+function renderMoreFooter(rows, shown, view) {
+  document.getElementById("more").style.minHeight = "";
   document.getElementById("more").innerHTML =
     rows.length === 0 ? esc(t("list.no_matches", {view: view.label})) :
-    `<div class="morecount">${esc(t("list.showing_count", {shown: slice.length.toLocaleString("de-DE"), total: rows.length.toLocaleString("de-DE")}))}</div>` +
-    (slice.length < rows.length
+    `<div class="morecount">${esc(t("list.showing_count", {shown: shown.toLocaleString("de-DE"), total: rows.length.toLocaleString("de-DE")}))}</div>` +
+    (shown < rows.length
       ? `<a href="#" id="loadmore" class="loadmore-btn">${esc(t("list.load_more", {n: PAGE}))}</a>
          <a href="#" id="loadall" class="loadall-link">${esc(t("list.load_all"))}</a>`
       : "");
-
   const lm = document.getElementById("loadmore");
-  if (lm) lm.onclick = e => { e.preventDefault(); beginLoadMore(rows, state.shown + PAGE); };
+  if (lm) lm.onclick = e => { e.preventDefault(); beginLoadMore(state.shown + PAGE); };
   const la = document.getElementById("loadall");
-  if (la) la.onclick = e => { e.preventDefault(); beginLoadMore(rows, rows.length); };
+  if (la) la.onclick = e => { e.preventDefault(); beginLoadMore(rows.length); };
+}
 
-  syncSelectAll(slice);
+// Nachladen ohne Neuaufbau: haengt nur die Zeilen [state.shown, target) an.
+// Gemessen (10.940 Tracks, 32 Spalten): render() fuer 620 Zeilen 440 ms, das
+// Anhaengen von 20 kostet nur so viel wie diese 20. Nur, wenn die Tabelle
+// noch genau dem Stand des letzten render() entspricht -- sonst (anderes
+// tbody, Generator offen, Zeilenzahl weicht ab) gibt es false zurueck und
+// der Aufrufer rendert normal.
+function appendTableRows(target) {
+  const b = TABLE_BUILD;
+  const tb = document.getElementById("tb");
+  if (!b || b.tb !== tb || b.rows !== ROW_CTX.rows || b.shown !== state.shown
+      || document.body.hasAttribute("data-gen")) return false;
+  const from = b.shown, to = Math.min(target, b.rows.length);
+  if (to <= from) return false;
+  // Die bisher letzte Duplikat-Zeile verliert "duplast", wenn ihre Gruppe weiterlaeuft.
+  if (b.groupMode === "dup" && from > 0 && b.rows[from].dg === b.rows[from - 1].dg) {
+    const prev = tb.querySelector(`tr.row[data-i="${b.rows[from - 1].i}"]`);
+    if (prev) prev.classList.remove("duplast");
+  }
+  const tmp = document.createElement("tbody");
+  tmp.innerHTML = tableRowsHtml(b, from, to);
+  const added = [...tmp.children];
+  tb.append(...added);
+  freshFrom = -1;
+  state.shown = to;
+  ROW_CTX.slice = b.rows.slice(0, to);
+  syncTableWidths();
+  observeTableRows(tb, b.lazyActions, added);
+  syncToTopButton();
+  renderMoreFooter(b.rows, to, b.view);
+  syncSelectAll(ROW_CTX.slice);
   renderBulkBar();
+  syncSidebarRoom();
+  return true;
 }
 
 // ── Mehrfachauswahl ───────────────────────────────────────────────────
@@ -11151,6 +11327,11 @@ async function analyseGenreMood(rows, isDrop, opts) {
         if (data.status === "unavailable") { missing = true; continue; }
         if (data.status === "skipped") { skipped++; skipMinutes = data.minutes; continue; }
         if (data.status === "written") written++;
+        // Aus dem Mood-Feld uebernommene eigene Tags (db.adopt_mood_field_tags()).
+        if (Array.isArray(data.user_tags) && (isDrop || data.row)) {
+          if (data.user_tags.length) USER_TAGS.set(r.p, data.user_tags); else USER_TAGS.delete(r.p);
+          resetRuleIssueCache();
+        }
         if (isDrop) {
           Object.assign(r, genreMoodToRow(data.result), fieldsToDropRow(data.fields || {}));
           renderDrops();
@@ -11359,6 +11540,14 @@ async function bulkApply(kind) {
         PLAYLIST_ITEMS[flId] = data.items || [];
         PLAYLIST_SETS[flId] = new Set(PLAYLIST_ITEMS[flId]);
       }
+      // Gezaehlt wird, was der Server wirklich geaendert hat (bereits
+      // enthaltene bzw. unbekannte Pfade fallen heraus).
+      const count = data.changed || 0;
+      const listName = (merkPlaylists().find(n => n.id === flId) || {}).name || flId;
+      note(t(flTarget ? "toast.favorite_added_bulk" : "toast.favorite_removed_bulk", {
+        count, list: listName,
+        track_word: count === 1 ? t("tree.track_singular") : t("tree.track_plural"),
+      }));
     } catch (err) {
       paths.forEach(p => flTarget ? PLAYLIST_SETS[flId].delete(p) : PLAYLIST_SETS[flId].add(p));
       PLAYLIST_ITEMS[flId] = [...PLAYLIST_SETS[flId]];
@@ -12468,7 +12657,16 @@ function setTagsPopupLocked(locked) {
 // Mehrfachauswahl: die Chips zeigen die Tags, die ALLE gewaehlten Tracks
 // tragen; Entfernen nimmt einen Tag bei allen weg, Hinzufuegen gibt ihn allen.
 let UT_DRAFT = [], UT_INITIAL = [];
+// Stimmungen und eigene Tags teilen sich EIN Feld (Nutzervorgabe), gespeichert wird weiter
+// getrennt (mood_edit / user_tags). Getippt: ein bekanntes Stimmungswort (Schluessel oder
+// uebersetzter Name, Gross/Klein egal) wird Stimmung, alles andere eigener Tag.
+var MOOD_FIELD_WRITES = false;      // genremood_write_mood != "no" (eigene Tags stehen mit in der Datei)
 const utKey = tag => tag.trim().toLowerCase();
+function moodKeyForText(raw) {
+  const k = String(raw || "").trim().toLowerCase();
+  if (!k) return "";
+  return ALL_MOODS.find(m => m === k || t("mood." + m).toLowerCase() === k) || "";
+}
 // initial: Vergleichsstand, falls er vom Entwurf abweicht (vorgemerkte
 // Aenderungen beim Blaettern, siehe TAGS_PENDING).
 function setupUserTagEditor(tags, initial = tags) {
@@ -12483,9 +12681,10 @@ function setupUserTagEditor(tags, initial = tags) {
         ev.preventDefault();
         addUserTagDraft(input.value);
         input.value = "";
-      } else if (ev.key === "Backspace" && !input.value && UT_DRAFT.length) {
-        UT_DRAFT.pop();
-        renderUserTagChips();
+      } else if (ev.key === "Backspace" && !input.value && (UT_DRAFT.length || MD_DRAFT.length)) {
+        // Reihenfolge im Feld: Stimmungen, dann eigene Tags -- von hinten loeschen.
+        if (UT_DRAFT.length) { UT_DRAFT.pop(); renderUserTagChips(); }
+        else { MD_DRAFT.pop(); renderMoodChips(); }
       }
     });
   }
@@ -12493,14 +12692,20 @@ function setupUserTagEditor(tags, initial = tags) {
   renderUserTagChips();
 }
 function addUserTagDraft(raw) {
-  const tag = String(raw).replace(/,/g, " ").split(/\s+/).join(" ").trim();
+  const mood = moodKeyForText(raw);
+  if (mood) {
+    if (!MD_DRAFT.includes(mood)) { MD_DRAFT.push(mood); renderMoodChips(); }
+    return;
+  }
+  const tag = String(raw).replace(/[,;]/g, " ").split(/\s+/).join(" ").trim();
   if (tag && !UT_DRAFT.some(x => utKey(x) === utKey(tag))) UT_DRAFT.push(tag);
   renderUserTagChips();
 }
 function renderUserTagChips() {
   const host = document.getElementById("tagsUserTagChips");
+  const tip = t(MOOD_FIELD_WRITES ? "tags.chip_user_file" : "tags.chip_user");
   host.innerHTML = UT_DRAFT.map((tag, i) =>
-    `<span class="moodtag usertag">${esc(tag)}<button type="button" data-utdel="${i}"
+    `<span class="moodtag usertag" title="${esc(tip)}">${esc(tag)}<button type="button" data-utdel="${i}"
        title="${esc(t("tags.user_tag_remove"))}">×</button></span>`).join("");
   host.querySelectorAll("[data-utdel]").forEach(b => b.onclick = () => {
     UT_DRAFT.splice(+b.dataset.utdel, 1);
@@ -12548,8 +12753,9 @@ function setupMoodEditor(moods, initial = moods, measured = null) {
 }
 function renderMoodChips() {
   const host = document.getElementById("tagsMoodChips");
+  const tip = t(MOOD_FIELD_WRITES ? "tags.chip_mood_file" : "tags.chip_mood");
   host.innerHTML = MD_DRAFT.map((m, i) =>
-    `<span class="moodtag mood-${esc(m)}">${esc(t("mood." + m))}<button type="button" data-mddel="${i}"
+    `<span class="moodtag mood-${esc(m)}" title="${esc(tip)}">${esc(t("mood." + m))}<button type="button" data-mddel="${i}"
        title="${esc(t("tags.mood_remove"))}">×</button></span>`).join("");
   host.querySelectorAll("[data-mddel]").forEach(b => b.onclick = () => {
     MD_DRAFT.splice(+b.dataset.mddel, 1);
@@ -12580,7 +12786,43 @@ async function saveMoodEdit(body) {
   const data = await res.json();
   if (!data.ok) throw new Error(data.error || t("error.unknown"));
   adoptMoodEdits(data.edits);
+  if (data.tags) adoptUserTags(data.tags);
   if (data.failed && data.failed.length) note(t("tags.mood_file_failed", {count: data.failed.length}), "soft");
+  refreshRbDiffSoon();
+}
+
+// Abweichungen zu Rekordbox (r.rbDiff/rbTagFields aus /api/dj-bpms) nach einer
+// Aenderung an Stimmungen/eigenen Tags neu holen -- die My Tags zaehlen dort mit
+// (rekordbox.tag_diff_map(), Feld "mytags"). Entprellt: eine Sammelaktion ruft
+// oft mehrmals hintereinander.
+var RB_DIFF_TIMER = null;
+function refreshRbDiffSoon() {
+  if (!apiMode || !REKORDBOX_NAME) return;
+  clearTimeout(RB_DIFF_TIMER);
+  RB_DIFF_TIMER = setTimeout(async () => {
+    try {
+      const djb = await (await fetch("/api/dj-bpms", {cache: "no-store"})).json();
+      ++DJ_MARKS_SEQ;                // ein aelterer, noch laufender Abgleich gilt nicht mehr
+      applyDjMarks(djb);
+      recomputeAllSmart();
+      renderTree(); updateCards(); render();
+    } catch (err) { /* naechster syncMarks()-Lauf gleicht ab */ }
+  }, 800);
+}
+
+// Nach jedem Schreibweg nach Rekordbox: der Server holt vorher neue My Tags
+// (server._mytag_pull()) -- eigene Tags und Stimmungen neu laden.
+async function reloadTagsAfterPull() {
+  if (!apiMode || !REKORDBOX_NAME) return;
+  try {
+    const stamp = () => JSON.stringify([[...USER_TAGS], [...MOOD_EDITS]]);
+    const before = stamp();
+    const [utg, mde] = await Promise.all(["/api/user-tags", "/api/mood-edit"].map(
+      url => fetch(url, {cache: "no-store"}).then(r => r.json())));
+    if (utg.ok) adoptUserTags(utg.tags);
+    if (mde.ok) adoptMoodEdits(mde.edits);
+    if (stamp() !== before) render();
+  } catch (_) { /* naechster syncMarks()-Lauf gleicht ab */ }
 }
 
 // Eigenen Tag in ALLEN Tracks umbenennen (Bearbeiten-Knopf der Tag-Bubbles).
@@ -12610,6 +12852,7 @@ async function saveUserTags(body) {
   const data = await res.json();
   if (!data.ok) throw new Error(data.error || t("error.unknown"));
   adoptUserTags(data.tags);
+  refreshRbDiffSoon();
 }
 
 // Genre-Dropdown im Tags-Dialog: Kopfbereich "Vorschläge" mit den Treffern
@@ -12788,7 +13031,8 @@ function syncTagsTempoBtn() {
   if (!seq || (!applied && cur === proposal)) { btn.hidden = true; return; }
   btn.hidden = false;
   btn.classList.toggle("on", applied);
-  btn.innerHTML = `${applied ? ICONS.fieldReset : ICONS.sparkles}<span>${esc(t(applied ? "tags.suggest_undo" : "tags.suggest_apply"))}</span> <span class="tsval">${esc(applied ? (e.tempoPrev || t("tags.original_empty")) : proposal)}</span>`;
+  btn.innerHTML = tagSuggestHtml(t(applied ? "tags.suggest_undo" : "tags.suggest_apply"),
+    applied ? (e.tempoPrev || t("tags.original_empty")) : proposal, applied ? ICONS.fieldReset : ICONS.sparkles);
   btn.title = applied ? t("tags.title_tempo_undo", {title: e.tempoPrev || t("tags.original_empty")})
     : t("tags.title_tempo", {title: proposal});
   btn.onclick = ev => {
@@ -12877,26 +13121,18 @@ function refreshTagsChanged() {
       refreshTagsChanged();
     } : null);
   }
-  // Eigene Tags: Entwurf gegen den Stand beim Oeffnen.
+  // Tags (Stimmungen + eigene Tags, EIN Feld): Entwurf gegen den Stand beim Oeffnen.
   const utInput = document.getElementById("tagsUserTagInput");
   if (utInput) {
-    const utField = utInput.closest(".setfield");
-    const utChanged = userTagChangesPending();
-    utField.classList.toggle("chg", utChanged);
-    setTagsFieldReset(utField, tagsOriginalLabel([UT_INITIAL.join(", ")]), utChanged ? () => {
+    const tagField = utInput.closest(".setfield");
+    const changed = userTagChangesPending() || moodChangesPending();
+    tagField.classList.toggle("chg", changed);
+    const orig = [...MD_INITIAL.map(m => t("mood." + m)), ...UT_INITIAL].join(", ");
+    setTagsFieldReset(tagField, tagsOriginalLabel([orig]), changed ? () => {
       utInput.value = "";
       UT_DRAFT = UT_INITIAL.slice();
-      renderUserTagChips();
-    } : null);
-  }
-  // Stimmung: Entwurf gegen den Stand beim Oeffnen.
-  const mdSel = document.getElementById("tagsMoodAdd");
-  if (mdSel) {
-    const mdField = mdSel.closest(".setfield");
-    const mdChanged = moodChangesPending();
-    mdField.classList.toggle("chg", mdChanged);
-    setTagsFieldReset(mdField, tagsOriginalLabel([MD_INITIAL.map(m => t("mood." + m)).join(", ")]), mdChanged ? () => {
       MD_DRAFT = MD_INITIAL.slice();
+      renderUserTagChips();
       renderMoodChips();
     } : null);
   }
@@ -13105,7 +13341,7 @@ async function saveTagsEntry(e) {
   }
 
   if (utDiffers(e.utDraft, e.utInitial)) {
-    await saveUserTags({path: r.p, tags: e.utDraft});
+    await saveUserTags({path: r.p, tags: e.utDraft, base: e.utInitial});
     e.utInitial = e.utDraft.slice();
   }
   if (utDiffers(e.mdDraft, e.mdInitial)) {
@@ -13134,10 +13370,45 @@ function setTagsHead(name, dir, fullPath) {
 // beim Tippen. Ein Klick setzt den Wert ins Feld; der Knopf verschwindet,
 // sobald das Feld dem Vorschlag entspricht. Der Mehrfach-Modus ruft mit {}
 // auf -- dort gibt es keine Vorschlaege (Felder leer oder gemischt).
+// Neben dem Vorschlag sitzt ein Ignorieren-Knopf (nur Bibliothekszeilen): er ignoriert alle
+// Auffaelligkeiten/Regeln, aus denen der Vorschlag entstand. Alle uebrigen Auffaelligkeiten
+// (ohne Feld-Vorschlag, z. B. fehlendes Cover) stehen als Chips in #tagsIssues.
+let TAGS_SUGG_ROW = null;
+// Gleiche Bedingung wie die Spalte "Auffaelligkeiten" (CELL_RENDERERS.ti).
+const tagsCanIgnore = r => !!(r && r.p) && r._id === undefined && !r.ext && !r.gone;
+// Zweizeiliger Inhalt der Vorschlagsknoepfe: klein die Aktion, darunter gross der Wert.
+function tagSuggestHtml(label, value, icon) {
+  return `<span class="tslabel">${icon || ""}${esc(label)}</span><span class="tsval">${esc(value)}</span>`;
+}
+// Knopf + Ignorieren-Knopf in eine gemeinsame Zeile legen (einmal je Knopf).
+function tagSuggestRow(btn) {
+  let row = btn.parentElement;
+  if (row && row.classList.contains("tagsuggestrow")) return row;
+  row = document.createElement("div");
+  row.className = "tagsuggestrow";
+  btn.before(row);
+  row.appendChild(btn);
+  const ign = document.createElement("button");
+  ign.type = "button";
+  ign.className = "tagsuggestign";
+  ign.innerHTML = ICONS.issueIgnore;
+  row.appendChild(ign);
+  return row;
+}
+async function tagsIgnoreIssues(r, codes) {
+  if (!codes.length) return;
+  await issueIgnoreRun([...new Set(codes)].map(code => ({path: r.p, code})), true);
+  if (TAGS_SUGG_ROW === r) renderTagsSuggestions(r);
+}
 function renderTagsSuggestions(r) {
-  const last = {};
-  for (const i of rowIssues(r)) {
-    if (i.suggestion && i.field) last[i.field] = i.suggestion;
+  TAGS_SUGG_ROW = r;
+  const issues = rowIssues(r);
+  const last = {}, lastCodes = {};
+  for (const i of issues) {
+    if (i.suggestion && i.field) {
+      last[i.field] = i.suggestion;
+      (lastCodes[i.field] = lastCodes[i.field] || []).push(i.code);
+    }
   }
   // Einzelpruefungen: derselbe bereinigte Wert wie im Quick Fix (dropCleanValue(), deckt auch
   // Leerraum/Steuerzeichen/NFC ab), der Tooltip nennt die Auffaelligkeiten.
@@ -13147,11 +13418,14 @@ function renderTagsSuggestions(r) {
     if (c && c.value && c.value !== (r[f.rk] || "")) { last[f.key] = c.value; dropIssues[f.key] = c.codes; }
   }
   const withRules = !!(r && r.p);
+  const canIgnore = tagsCanIgnore(r);
   const sync = () => {
     for (const f of replaceFields()) {
       const btn = document.getElementById(f.sug);
       const input = document.getElementById(f.input);
       if (!btn || !input) continue;
+      const row = tagSuggestRow(btn);
+      const ign = row.querySelector(".tagsuggestign");
       input._sugSync = sync;
       if (!input.dataset.sugBound) {
         input.dataset.sugBound = "1";
@@ -13160,20 +13434,54 @@ function renderTagsSuggestions(r) {
       const server = last[f.key] || "";
       const ruled = withRules ? tagsRuleSuggestion(f.key, server || input.value, r) : null;
       const sug = ruled ? ruled.value : server;
-      if (!sug || input.value === sug) { btn.hidden = true; btn.removeAttribute("title"); continue; }
-      btn.hidden = false;
-      btn.innerHTML = `${esc(t("tags.suggest_apply"))} <span class="tsval">${esc(sug)}</span>`;
+      if (!sug || input.value === sug) { row.hidden = btn.hidden = true; btn.removeAttribute("title"); continue; }
+      row.hidden = btn.hidden = false;
+      btn.innerHTML = tagSuggestHtml(t("tags.suggest_apply"), sug);
       const why = [];
-      if (server && dropIssues[f.key]) why.push(t("tags.suggest_issue_title", {issues: dropIssues[f.key].map(issueLabel).join(" · ")}));
+      const codes = dropIssues[f.key] || (server ? lastCodes[f.key] || [] : []);
+      if (server && codes.length) why.push(t("tags.suggest_issue_title", {issues: codes.map(issueLabel).join(" · ")}));
       if (ruled) why.push(t("replace.suggest_rule_title", {rules: ruled.rules.map(ruleLabel).join(" · ")}));
-      if (why.length) btn.title = why.join(" — "); else btn.removeAttribute("title");
+      // Tooltip: voller Vorschlag (die zweite Zeile kuerzt mit "..."), darunter die Herkunft.
+      btn.title = sug;
+      if (why.length) btn.dataset.tipHint = why.join(" · "); else delete btn.dataset.tipHint;
       btn.onclick = () => {
         input.value = sug;
         input.dispatchEvent(new Event("input", {bubbles: true}));
       };
+      const ignCodes = canIgnore ? [...(server ? lastCodes[f.key] || [] : []),
+        ...(ruled ? ruled.rules.map(x => "rule:" + x.id) : [])] : [];
+      ign.hidden = !ignCodes.length;
+      ign.title = t("tags.suggest_ignore");
+      ign.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); tagsIgnoreIssues(r, ignCodes); };
     }
   };
   sync();
+  renderTagsIssueChips(r, issues, new Set(Object.keys(last)));
+}
+// Uebrige Auffaelligkeiten des Tracks (ohne eigenen Feld-Vorschlag): Chips ueber den Feldern,
+// je Chip ein Ignorieren-Knopf. Regeln und der Tempowechsel haben eigene Vorschlagsknoepfe.
+function renderTagsIssueChips(r, issues, suggestedFields) {
+  const box = document.getElementById("tagsIssues");
+  if (!box) return;
+  const canIgnore = tagsCanIgnore(r);
+  const rest = issues.filter(i => !isRuleCode(i.code) && i.code !== "tempo_change_title" &&
+    !(i.field && i.suggestion && suggestedFields.has(i.field)) &&
+    !(isDropRow(r) && i.field && suggestedFields.has(i.field)));
+  const seen = new Set();
+  const list = rest.filter(i => !seen.has(i.code + "|" + (i.field || "")) && seen.add(i.code + "|" + (i.field || "")));
+  if (!list.length) { box.hidden = true; box.innerHTML = ""; return; }
+  box.hidden = false;
+  box.innerHTML = `<span class="tagsissueslabel">${esc(t("tags.issues_label"))}</span>` + list.map(i => {
+    const label = issueLabel(i.code);
+    const fieldName = i.field ? t("field." + i.field) : "";
+    const tip = fieldName && fieldName !== "field." + i.field ? `${label} (${fieldName})` : label;
+    return `<span class="tichip ${isRowAutoFix(r, i) ? "auto" : "manual"}" title="${esc(tip)}"><span>${esc(label)}</span>` +
+      (canIgnore ? `<button type="button" class="tibtn" data-tagsign="${esc(i.code)}" title="${esc(t("tagissue.ignore"))}">${ICONS.issueIgnore}</button>` : "") +
+      `</span>`;
+  }).join("");
+  box.querySelectorAll("[data-tagsign]").forEach(b => {
+    b.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); tagsIgnoreIssues(r, [b.dataset.tagsign]); };
+  });
 }
 
 // Alle offenen Vorschlagslisten des Tags-Dialogs schliessen (Blaettern, Neuaufbau): sonst bleibt
@@ -13293,6 +13601,7 @@ function openTagsPopup(r, isDrop) {
   const img = document.getElementById("tagsCoverImg");
   const empty = document.getElementById("tagsCoverEmpty");
   const zone = document.getElementById("tagsCoverZone");
+  zone.classList.remove("bulkcover");
   const status = document.getElementById("tagsStatus");
   // Liefert der Server kein Bild (Datei inzwischen verschoben o. ae.), Platzhalter
   // statt des kaputten Bild-Symbols zeigen.
@@ -13681,6 +13990,7 @@ function openTagsPopupBulk(rows, isDrop) {
   img.removeAttribute("src");
   img.style.display = "none"; empty.style.display = "";
   empty.textContent = t("tags.cover_varies");
+  zone.classList.add("bulkcover");        // Loeschen bleibt sichtbar, obwohl kein Bild gezeigt wird
 
   let pendingCover = null;        // File/Blob | "delete" | null
   let pendingObjectUrl = null;
@@ -14526,6 +14836,7 @@ async function addToRekordboxPlaylist(rows, btn, opts = {}) {
       throw err;
     }
     targetRows.forEach(r => { if (data.added.includes(r.p)) r.rb = 1; });
+    await reloadTagsAfterPull();
     btn.classList.add("done");
     const partial = Object.keys(data.partial || {}).length;
     if (partial) note(t("toast.rekordbox_created_partial", {count: partial}), "soft", true);
@@ -14538,8 +14849,8 @@ async function addToRekordboxPlaylist(rows, btn, opts = {}) {
     if (data.skipped.length) extra.push(t("toast.rekordbox_skipped_suffix", {count: data.skipped.length}));
     const errCount = Object.keys(data.errors).length;
     if (errCount) extra.push(t("toast.rekordbox_errors_suffix", {count: errCount}));
-    note(t("toast.rekordbox_added", {count: data.added.length, playlist: esc(data.playlist || targetName)})
-       + (extra.length ? `, ${extra.join(", ")}` : "") + ".");
+    note(t("toast.rekordbox_added", {count: data.added.length, track_word: t(data.added.length === 1 ? "tree.track_singular" : "tree.track_plural"), playlist: esc(data.playlist || targetName)})
+       + (extra.length ? `, ${extra.join(", ")}` : ""));
     // My Tags (Einstellung rekordbox_mytags): die Tracks sind trotzdem in der
     // Playlist, deshalb nur ein gelber Hinweis statt eines Fehlers.
     if (data.mytag_error) note(t("toast.rekordbox_mytag_failed", {error: esc(data.mytag_error)}), "soft", true);
@@ -14646,7 +14957,7 @@ async function removeFromRekordboxPlaylist(rows) {
         {playlist_id: pl.id, entry_ids: entries.map(e => e.entryId)});
       state.selected.clear();
       await rbRefreshAfterWrite(pl.id);
-      note(t("rb.removed_entries", {count: data.removed.length, playlist: esc(data.playlist || pl.name)}));
+      note(t("rb.removed_entries", {count: data.removed.length, track_word: t(data.removed.length === 1 ? "tree.track_singular" : "tree.track_plural"), playlist: esc(data.playlist || pl.name)}));
     } catch (err) {
       note(t("rb.edit_failed", {error: err.message}), true, !!err.sticky);
     }
@@ -17271,6 +17582,9 @@ async function postSettings(url, body) {
     // Feld (settings.py GROUPS) statt einer hier gepflegten Liste von Keys.
     const reloadKeys = schema.groups.flatMap(g => g.fields
       .filter(f => f.reload).map(f => f.key));
+    // My-Tag-Einstellung geaendert: Abweichungen zu Rekordbox neu holen.
+    if (["rekordbox_mytags", "rekordbox_mytag_category"].some(k =>
+        JSON.stringify(schema.values[k]) !== JSON.stringify(data.values[k]))) refreshRbDiffSoon();
     if (reloadKeys.some(k => JSON.stringify(schema.values[k]) !== JSON.stringify(data.values[k]))) {
       reloadPage(); return;
     }
@@ -17278,8 +17592,8 @@ async function postSettings(url, body) {
     BPMKEY_AUTO = !!data.values.bpmkey_auto_drops;
     GENREMOOD_AUTO = !!data.values.genremood_auto_drops;
     GENREMOOD_MIN_PERCENT = Number(data.values.genremood_min_percent) || 5;
-    GENREMOOD_WRITES = String(data.values.bpmkey_comment_content || "").includes("energy") ||
-      data.values.genremood_write_mood === "tag";
+    MOOD_FIELD_WRITES = ["yes", "if_empty", "tag"].includes(data.values.genremood_write_mood);
+    GENREMOOD_WRITES = String(data.values.bpmkey_comment_content || "").includes("energy") || MOOD_FIELD_WRITES;
     // Nur der Shops-Reset liefert "shops" mit -- alle anderen Gruppen
     // aendern die Liste nicht, ALL_SHOPS/schema.shops sollen dann unberuehrt
     // bleiben statt auf einen fehlenden Wert zurueckzufallen.
@@ -20595,10 +20909,118 @@ function renderRekordboxSyncButton() {
 function renderSourcesDot() {
   const dot = document.getElementById("sourcesDot");
   if (!dot) return;
-  const attn = RB_PENDING > 0 && !!REKORDBOX_NAME;
+  const mt = MYTAG_GROUPS.length > 0 && !!REKORDBOX_NAME;
+  const attn = (RB_PENDING > 0 && !!REKORDBOX_NAME) || mt;
   dot.hidden = !attn;
-  document.getElementById("btnSources").title = attn
-    ? t("sources.attention", {count: RB_PENDING}) : t("header.sources");
+  document.getElementById("btnSources").title = RB_PENDING > 0 && REKORDBOX_NAME
+    ? t("sources.attention", {count: RB_PENDING})
+    : mt ? t("sources.mytag_attention", {count: MYTAG_GROUPS.length}) : t("header.sources");
+}
+
+// Offene Aenderungen in Rekordbox' TrackTab-Spalte (/api/mytag-changes, je Tag
+// zusammengefasst). TrackTab schreibt My Tags nach Rekordbox; was dort geaendert
+// wurde, entscheidet der Nutzer im Dialog (openMytagDialog()), bis dahin schreibt
+// der Server bei diesen Tracks keine My Tags.
+var MYTAG_GROUPS = [];
+async function refreshMytagChanges() {
+  try {
+    const d = await fetch("/api/mytag-changes", {cache: "no-store"}).then(r => r.json());
+    MYTAG_GROUPS = d.ok && d.available ? (d.groups || []) : [];
+  } catch { /* bleibt auf dem letzten Stand */ }
+  renderMytagButton();
+  return MYTAG_GROUPS;
+}
+function renderMytagButton() {
+  const btn = document.getElementById("btnMytagChanges");
+  if (!btn) return;
+  const n = MYTAG_GROUPS.length;
+  btn.hidden = !n || !REKORDBOX_NAME;
+  btn.classList.toggle("attn", n > 0);
+  btn.innerHTML = `<span class="btnicon">${ICONS.mytagCheck}</span> ${esc(t("mytag.menu"))}`
+    + (n ? ` <span class="countbadge">${n}</span>` : "");
+  renderSourcesDot();
+}
+
+function mytagGroupText(g) {
+  if (g.kind === "renamed") return t("mytag.renamed", {old: g.old, name: g.name});
+  return t(g.kind === "added" ? "mytag.added" : "mytag.removed", {name: g.name});
+}
+function mytagTakeHint(g) {
+  return t(g.kind === "renamed" ? "mytag.take_renamed" : g.kind === "added" ? "mytag.take_added" : "mytag.take_removed",
+    {name: g.name, old: g.old || ""});
+}
+function mytagTrackList(g) {
+  const byPath = new Map(DATA.map(r => [r.p, r]));
+  const names = g.paths.slice(0, 12).map(p => {
+    const r = byPath.get(p);
+    return r ? [r.a, titleOrStem(r)].filter(Boolean).join(" – ") : baseName(p);
+  });
+  if (g.paths.length > 12) names.push(t("mytag.more", {count: g.paths.length - 12}));
+  return names.join("\n");
+}
+
+function openMytagDialog() {
+  const ov = document.getElementById("mytagOverlay");
+  const list = document.getElementById("mytagList");
+  const choice = new Map();                     // id -> take | discard | later
+  const draw = () => {
+    list.innerHTML = MYTAG_GROUPS.map(g => {
+      const c = choice.get(g.id) || "later";
+      const btn = (val, label, hint) => `<button type="button" class="lsbtn${c === val ? " on" : ""}"
+        data-mytag="${g.id}" data-val="${val}" title="${esc(label)}" data-tip-hint="${esc(hint)}">${esc(label)}</button>`;
+      return `<div class="mytagrow">
+        <span class="mytagtext"><b>${esc(mytagGroupText(g))}</b>
+          <small title="${esc(mytagTrackList(g))}" data-tip-plain="1">${esc(t("mytag.tracks", {count: g.paths.length}))}</small></span>
+        <span class="layoutswitch">
+          ${btn("take", t("mytag.take"), mytagTakeHint(g))}
+          ${btn("discard", t("mytag.discard"), t("mytag.discard_hint"))}
+          ${btn("later", t("mytag.later"), t("mytag.later_hint"))}
+        </span></div>`;
+    }).join("") || `<div class="mytagrow"><small>${esc(t("mytag.none"))}</small></div>`;
+    document.getElementById("mytagApply").disabled = ![...choice.values()].some(v => v !== "later");
+  };
+  list.onclick = ev => {
+    const b = ev.target.closest("[data-mytag]");
+    if (!b) return;
+    choice.set(+b.dataset.mytag, b.dataset.val);
+    draw();
+  };
+  const setAll = val => { MYTAG_GROUPS.forEach(g => choice.set(g.id, val)); draw(); };
+  document.getElementById("mytagAllTake").onclick = () => setAll("take");
+  document.getElementById("mytagAllDiscard").onclick = () => setAll("discard");
+  document.getElementById("mytagAllLater").onclick = () => setAll("later");
+  const close = () => { ov.style.display = "none"; document.onkeydown = null; list.innerHTML = ""; };
+  document.getElementById("mytagClose").onclick = close;
+  document.onkeydown = ev => { if (ev.key === "Escape") close(); };
+  document.getElementById("mytagApply").onclick = async () => {
+    const decisions = MYTAG_GROUPS.filter(g => (choice.get(g.id) || "later") !== "later")
+      .map(g => ({kind: g.kind, name: g.name, old: g.old || "", paths: g.paths, action: choice.get(g.id)}));
+    if (!decisions.length) return;
+    const apply = document.getElementById("mytagApply");
+    apply.disabled = true;
+    try {
+      const res = await fetch("/api/mytag-resolve", {method: "POST",
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify({decisions})});
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || t("error.unknown"));
+      adoptUserTags(data.user_tags);
+      adoptMoodEdits(data.mood_edits);
+      MYTAG_GROUPS = data.groups || [];
+      renderMytagButton();
+      refreshRbDiffSoon();
+      invalidateFieldValueCache();
+      recomputeAllSmart(); renderTree(); render();
+      note(t("mytag.done", {count: decisions.length}));
+      if (data.failed && data.failed.length) note(t("tags.mood_file_failed", {count: data.failed.length}), "soft");
+      choice.clear();
+      if (MYTAG_GROUPS.length) draw(); else close();
+    } catch (err) {
+      note(t("mytag.failed", {error: err.message}), true);
+      apply.disabled = false;
+    }
+  };
+  draw();
+  ov.style.display = "flex";
 }
 
 function toggleSourcesMenu(force) {
@@ -20619,6 +21041,7 @@ async function refreshRekordboxPending() {
     RB_PENDING = d.count || 0;
   } catch { /* Zaehler bleibt auf dem letzten Stand */ }
   renderRekordboxSyncButton();
+  refreshMytagChanges();
 }
 
 function applyToolbarLabels() {
@@ -20875,8 +21298,10 @@ document.addEventListener("click", onStatsBarClick);
 const STATS_ACTION_GROUPS = [
   ["analyse", ["scan-analyse", "bpmkey", "genremood"]],
   ["file", ["reencode", "convert", "umbenannt", "papierkorb", "stems", "verschoben", "automatisch verschoben"]],
-  ["tags", ["tags", "cover", "cover-loeschen", "genre-rename", "artist-rename", "album-rename", "auffaelligkeiten-fix"]],
-  ["music", ["import", "music", "music-cover", "music-cover-loeschen", "music-entfernt", "papierkorb-durch-music"]],
+  ["tags", ["tags", "mood-edit", "cover", "cover-loeschen", "genre-rename", "artist-rename", "album-rename",
+            "auffaelligkeiten-fix", "tag-replace", "tag-replace-sync"]],
+  ["music", ["import", "music", "music-tags", "music-cover", "music-cover-loeschen", "music-entfernt",
+             "music-duplikat", "music-karteileiche", "papierkorb-durch-music"]],
   ["rekordbox", ["rekordbox", "rekordbox-korrigiert", "rekordbox-pfad-korrigiert", "rekordbox-genre",
                  "rekordbox-artist", "rekordbox-album", "rekordbox-tags", "rekordbox-tags-sync", "rekordbox-stem",
                  "rekordbox-dj-add", "rekordbox-dj-update", "rekordbox-dj-keep", "rekordbox-dj-load"]],
@@ -20890,6 +21315,50 @@ function statsActionLabel(action) {
   return label === key ? String(action) : label;
 }
 
+// Erklaerung je Aktion fuer den Tooltip ("stats.hint.<schluessel>"), fehlt
+// sie, gibt es keinen Tooltip.
+function statsActionHint(action) {
+  const key = statsActionKey(action).replace("stats.action.", "stats.hint.");
+  const hint = t(key);
+  return hint === key ? "" : hint;
+}
+
+// Farbfolge fuer Ring-Diagramme und die zugehoerigen Listen (Merklisten-/
+// Designfarben, siehe --fl1..--fl12), gut unterscheidbare Nachbarn zuerst.
+const STATS_PALETTE = [6, 4, 2, 9, 5, 3, 8, 10, 7, 12, 11, 1].map(i => `var(--fl${i})`);
+
+// Ring-Diagramm. segs = [{value, color, head, lines}], Klick auf ein Segment
+// zeigt dieselben Tooltips wie die Balken (onStatsBarClick()).
+// center = {value, label} in der Mitte.
+function statsDonutSVG(segs, center) {
+  const total = segs.reduce((a, s) => a + s.value, 0);
+  if (!total) return "";
+  const R = 56, r = 36, c = 60;
+  const pt = (rad, a) => `${(c + rad * Math.cos(a)).toFixed(2)} ${(c + rad * Math.sin(a)).toFixed(2)}`;
+  let a0 = -Math.PI / 2;
+  const paths = segs.filter(s => s.value > 0).map(s => {
+    const span = Math.min(s.value / total * 2 * Math.PI, 2 * Math.PI - 0.0001);
+    const a1 = a0 + span;
+    const large = span > Math.PI ? 1 : 0;
+    const d = `M${pt(R, a0)} A${R} ${R} 0 ${large} 1 ${pt(R, a1)} L${pt(r, a1)} A${r} ${r} 0 ${large} 0 ${pt(r, a0)} Z`;
+    a0 = a1;
+    return `<g class="statschart-col" data-tip-head="${esc(s.head)}" data-tip-lines="${esc((s.lines || []).join("\n"))}">` +
+      `<path class="statschart-bar statsdonut-seg" d="${d}" style="fill:${s.color}"></path></g>`;
+  }).join("");
+  const mid = center ? `<text x="${c}" y="${c - 1}" class="statsdonut-value">${esc(center.value)}</text>` +
+    `<text x="${c}" y="${c + 13}" class="statsdonut-label">${esc(center.label)}</text>` : "";
+  return `<svg class="statschart-svg statsdonut" viewBox="0 0 120 120">${paths}${mid}</svg>`;
+}
+
+// Anteil als Tooltip-Zeile ("12,5 % vom Gesamt").
+function statsShareLine(v, total) {
+  const share = Math.round(v / total * 1000) / 10;
+  return v > 0 && share === 0 ? t("stats.tip_share_tiny")
+    : t("stats.tip_share", {pct: share.toLocaleString(LANG)});
+}
+
+// "Aktionen im Jahr": eine Uebersichtskarte (Ring je Bereich) und je Bereich
+// eine eigene Karte mit Ring ueber die einzelnen Aktionen.
 function statsActionsListHTML(actions) {
   const norm = a => String(a).replace(/_/g, "-");
   const groups = STATS_ACTION_GROUPS.map(([id, names]) => ({id, items: []}));
@@ -20900,15 +21369,57 @@ function statsActionsListHTML(actions) {
   }
   groups.push(other);
   const shown = groups.filter(g => g.items.length);
-  if (!shown.length) return `<div class="stats-empty">${esc(t("stats.no_data"))}</div>`;
-  return `<table class="stats-actiontable"><tbody>` + shown.map(g => {
-    const sum = g.items.reduce((a, [, c]) => a + c, 0);
-    const rows = g.items.sort((a, b) => b[1] - a[1]).map(([action, count]) =>
-      `<tr><td>${esc(statsActionLabel(action))}</td>` +
-      `<td class="stats-actioncount">${count.toLocaleString("de-DE")}</td></tr>`).join("");
-    return `<tr class="stats-actiongroup"><td>${esc(t("stats.group." + g.id))}</td>` +
-      `<td class="stats-actioncount">${sum.toLocaleString("de-DE")}</td></tr>` + rows;
-  }).join("") + `</tbody></table>`;
+  if (!shown.length) return `<div class="stats-section"><div class="stats-empty">${esc(t("stats.no_data"))}</div></div>`;
+  shown.forEach((g, i) => {
+    g.sum = g.items.reduce((a, [, c]) => a + c, 0);
+    g.color = STATS_PALETTE[i % STATS_PALETTE.length];
+    g.items.sort((a, b) => b[1] - a[1]);
+  });
+  shown.sort((a, b) => b.sum - a.sum);
+  const total = shown.reduce((a, g) => a + g.sum, 0);
+  const fmt = v => v.toLocaleString(LANG);
+  const countLine = v => v === 1 ? t("stats.tip_action_one") : t("stats.tip_actions", {count: fmt(v)});
+  const hintSpan = (hint, text) => hint
+    ? `<span title="${esc(hint)}" data-tip-plain class="stats-hashint">${esc(text)}</span>` : esc(text);
+  const dot = color => `<span class="stats-dot" style="background:${color}"></span>`;
+
+  const overviewDonut = statsDonutSVG(shown.map(g => ({
+    value: g.sum, color: g.color, head: t("stats.group." + g.id),
+    lines: [countLine(g.sum), statsShareLine(g.sum, total)],
+  })), {value: fmt(total), label: t("stats.donut_actions")});
+  const overviewRows = shown.map(g =>
+    `<tr><td>${dot(g.color)}${hintSpan(t("stats.group_hint." + g.id), t("stats.group." + g.id))}</td>` +
+    `<td class="stats-actioncount">${fmt(g.sum)}</td>` +
+    `<td class="stats-actionshare">${Math.round(g.sum / total * 100)} %</td></tr>`).join("");
+  const overview = `
+    <div class="stats-section">
+      <h4>${esc(t("stats.actions_list_title"))}</h4>
+      <div class="stats-note stats-note-top">${esc(t("stats.actions_list_hint"))}</div>
+      <div class="stats-donutwrap"><div class="stats-donut">${overviewDonut}</div>
+        <table class="stats-actiontable"><tbody>${overviewRows}</tbody></table></div>
+    </div>`;
+
+  const cards = shown.map(g => {
+    const colors = g.items.map((_, i) => STATS_PALETTE[i % STATS_PALETTE.length]);
+    const donut = g.items.length > 1 ? statsDonutSVG(g.items.map(([action, count], i) => ({
+      value: count, color: colors[i], head: statsActionLabel(action),
+      lines: [countLine(count), statsShareLine(count, g.sum)],
+    })), {value: fmt(g.sum), label: t("stats.donut_actions")}) : "";
+    // Karte ueber die volle Breite: Eintraege fliessen spaltenweise (CSS columns), statt einer schmalen Tabelle.
+    const rows = g.items.map(([action, count], i) =>
+      `<div class="stats-actionitem"><span>${g.items.length > 1 ? dot(colors[i]) : ""}${hintSpan(statsActionHint(action), statsActionLabel(action))}</span>` +
+      `<span class="stats-actioncount">${fmt(count)}</span></div>`).join("");
+    return `
+      <div class="stats-section stats-actioncard">
+        <div class="stats-sectionhead">
+          <h4>${dot(g.color)}${hintSpan(t("stats.group_hint." + g.id), t("stats.group." + g.id))}</h4>
+          <span class="stats-actiontotal">${esc(countLine(g.sum))}</span>
+        </div>
+        <div class="stats-donutwrap">${donut ? `<div class="stats-donut stats-donut-small">${donut}</div>` : ""}
+          <div class="stats-actioncols">${rows}</div></div>
+      </div>`;
+  }).join("");
+  return overview + `<div class="stats-actiongrid">${cards}</div>`;
 }
 
 // Rangliste "vollstaendig gehoert": Anzahl Wiedergaben ab 90 % der Tracklaenge.
@@ -20959,7 +21470,8 @@ function statsRankedList(items, field, opts) {
         <div class="stats-rankbar-wrap">
           <div class="stats-rankname" title="${esc(it[field])}">${esc(it[field])}</div>
           <div class="stats-rankbar"><div class="stats-rankbar-fill" ` +
-          `style="width:${Math.min(100, Math.round(it[valueField] / max * 100))}%"></div></div>
+          `style="width:${Math.min(100, Math.round(it[valueField] / max * 100))}%` +
+          `${opts.colors && opts.colors[i] ? `;background:${opts.colors[i]}` : ""}"></div></div>
         </div>
         <div class="stats-rankvalue">${esc(show(it))}</div>
       </div>`
@@ -21016,8 +21528,8 @@ async function setStatsTab(tab) {
 
 function statsFmtBytes(n) {
   const gb = n / 1e9;
-  return gb >= 1 ? `${gb.toLocaleString("de-DE", {maximumFractionDigits: 1})} GB`
-                 : `${Math.round(n / 1e6).toLocaleString("de-DE")} MB`;
+  return gb >= 1 ? `${gb.toLocaleString(LANG, {maximumFractionDigits: 1})} GB`
+                 : `${Math.round(n / 1e6).toLocaleString(LANG)} MB`;
 }
 
 function renderStatsLibrary() {
@@ -21027,7 +21539,7 @@ function renderStatsLibrary() {
     body.innerHTML = `<div class="stats-empty">${esc(t("stats.no_data"))}</div>`;
     return;
   }
-  const n = v => v.toLocaleString("de-DE");
+  const n = v => v.toLocaleString(LANG);
   const pct = (v, of) => of ? Math.round(v / of * 1000) / 10 : 0;
   const kpi = (value, label) => `<div class="stats-kpi"><div class="stats-kpi-value">${esc(value)}</div>` +
     `<div class="stats-kpi-label">${esc(label)}</div></div>`;
@@ -21060,25 +21572,35 @@ function renderStatsLibrary() {
   const addedLabels = added.months.map(m => m.month.slice(5) + "/" + m.month.slice(2, 4));
   const yearsLabels = L.years.map(y => String(y.year));
 
+  const fmtColors = L.formats.map((_, i) => STATS_PALETTE[i % STATS_PALETTE.length]);
+  const fmtDonut = statsDonutSVG(L.formats.map((f, i) => ({
+    value: f.tracks, color: fmtColors[i], head: f.format,
+    lines: [tracksFmt(f.tracks), statsFmtBytes(f.bytes), statsShareLine(f.tracks, L.total)],
+  })), {value: n(L.total), label: t("stats.donut_tracks")});
+
   body.innerHTML = `
+    ${statsPart("stats.part.lib_stock", `
     <div class="stats-kpis">
       ${kpi(n(L.total), t("stats.lib_tracks"))}
       ${kpi(statsFmtDuration(L.duration_s), t("stats.lib_duration"))}
       ${kpi(statsFmtBytes(L.size_bytes), t("stats.lib_size"))}
       ${kpi(avg + " min", t("stats.lib_avg"))}
     </div>
+    ${statsSourcesHTML(L)}
     <div class="stats-columns">
       <div class="stats-section">
         <h4>${esc(t("stats.lib_formats_title"))}</h4>
-        ${statsRankedList(L.formats, "format", {valueField: "tracks",
-          fmtItem: it => `${n(it.tracks)} · ${statsFmtBytes(it.bytes)}`})}
+        <div class="stats-donutwrap"><div class="stats-donut">${fmtDonut}</div>
+        ${statsRankedList(L.formats, "format", {valueField: "tracks", colors: fmtColors,
+          fmtItem: it => `${n(it.tracks)} · ${statsFmtBytes(it.bytes)}`})}</div>
       </div>
       <div class="stats-section">
         <h4>${esc(t("stats.lib_tags_title"))}</h4>
         ${statsRankedList(complete, "name", {valueField: "pct", max: 100,
-          fmtItem: it => `${it.pct.toLocaleString("de-DE")} % · ${t("stats.lib_missing", {count: n(it.missing)})}`})}
+          fmtItem: it => `${it.pct.toLocaleString(LANG)} % · ${t("stats.lib_missing", {count: n(it.missing)})}`})}
       </div>
-    </div>
+    </div>`)}
+    ${statsPart("stats.part.lib_distribution", `
     <div class="stats-charts">
       <div class="stats-chartbox">
         <h4>${esc(t("stats.lib_years_title"))}</h4>
@@ -21097,6 +21619,9 @@ function renderStatsLibrary() {
         ${statsBarChartSVG(keyVals, {labels: keyOrder.map(k => keyLabel(k)), colors: keyColors, skip: 2, barGap: 2, fmt: tracksFmt,
           tipLabels: keyOrder.map(k => keyLabel(k) === k ? k : `${keyLabel(k)} (${k})`)})}
       </div>
+    </div>`)}
+    ${statsPart("stats.part.lib_added", `
+    <div class="stats-charts">
       <div class="stats-chartbox">
         <h4>${esc(t("stats.lib_added_title"))}</h4>
         ${statsBarChartSVG(added.months.map(m => m.tracks), {labels: addedLabels, skip: 3, barGap: 2, fmt: tracksFmt,
@@ -21107,12 +21632,13 @@ function renderStatsLibrary() {
       <h4>${esc(t("stats.lib_added_years_title"))}</h4>
       ${statsRankedList(added.years.slice().reverse(), "year", {valueField: "tracks", fmt: n})}
       ${added.without_date ? `<div class="stats-note">${esc(t("stats.lib_added_nodate", {count: n(added.without_date)}))}</div>` : ""}
-    </div>
+    </div>`)}
+    ${statsPart("stats.part.lib_care", `
     <div class="stats-columns">
       <div class="stats-section">
         <h4>${esc(t("stats.lib_coverage_title"))}</h4>
         ${statsRankedList(coverage, "name", {valueField: "pct", max: 100,
-          fmtItem: it => `${n(it.count)} · ${it.pct.toLocaleString("de-DE")} %`})}
+          fmtItem: it => `${n(it.count)} · ${it.pct.toLocaleString(LANG)} %`})}
       </div>
       <div class="stats-section">
         <h4>${esc(t("stats.lib_care_title"))}</h4>
@@ -21121,7 +21647,47 @@ function renderStatsLibrary() {
           <tr><td>${esc(t("stats.lib_care_dupes"))}</td><td class="stats-actioncount">${n(L.duplicates.groups)} (${n(L.duplicates.tracks)})</td></tr>
         </tbody></table>
       </div>
-    </div>`;
+    </div>`)}`;
+}
+
+// Trackzahlen je Programm: TrackTab, Music.app, Rekordbox. Music/Rekordbox
+// liefert der Server nur, wenn sie in den Einstellungen ausgewaehlt sind.
+// Wert = TrackTab-Tracks im Programm; die Gesamtzahl des Programms steht
+// darunter, wenn sie bekannt ist (Music.app nur aus dem Zwischenspeicher).
+function statsSourcesHTML(L) {
+  const S = L.sources || {};
+  // Ohne Music.app/Rekordbox waere die Zeile nur die Trackzahl ein zweites Mal.
+  if (!S.music && !S.rekordbox) return "";
+  const n = v => v.toLocaleString(LANG);
+  const pct = v => L.total ? Math.round(v / L.total * 1000) / 10 : 0;
+  // Programmsymbole: TrackTab = Logo der Kopfzeile, sonst /api/appicon.
+  const logo = document.querySelector("#appHome img.app-icon");
+  const icons = {
+    "src-tracktab": logo ? logo.getAttribute("src") : "",
+    "src-music": appIconSrc("music"),
+    "src-rekordbox": appIconSrc("rekordbox"),
+  };
+  const card = (cls, value, label, subs, hint) =>
+    `<div class="stats-kpi stats-source ${cls}"${hint ? ` title="${esc(hint)}" data-tip-plain` : ""}>` +
+    `<div class="stats-sourcehead">${icons[cls] ? `<img class="stats-sourceicon" src="${esc(icons[cls])}" alt="">` : ""}` +
+    `<div class="stats-kpi-value">${esc(value)}</div></div><div class="stats-kpi-label">${esc(label)}</div>` +
+    subs.filter(Boolean).map(x => `<div class="stats-kpi-sub">${esc(x)}</div>`).join("") + `</div>`;
+  const cards = [card("src-tracktab", n(L.total), t("stats.src_tracktab"), [t("stats.src_tracktab_sub")],
+    t("stats.src_tracktab_hint"))];
+  if (S.music) cards.push(card("src-music", n(S.music.tracktab), t("stats.src_music"), [
+    t("stats.src_share", {pct: pct(S.music.tracktab).toLocaleString(LANG)}),
+    S.music.library != null ? t("stats.src_music_total", {count: n(S.music.library)}) : "",
+  ], t("stats.src_music_hint")));
+  if (S.rekordbox) cards.push(card("src-rekordbox", n(S.rekordbox.tracktab), t("stats.src_rekordbox"), [
+    t("stats.src_share", {pct: pct(S.rekordbox.tracktab).toLocaleString(LANG)}),
+    S.rekordbox.collection != null ? t("stats.src_rekordbox_total", {count: n(S.rekordbox.collection)}) : "",
+  ], t("stats.src_rekordbox_hint")));
+  return `<div class="stats-kpis stats-sources">${cards.join("")}</div>`;
+}
+
+// Ein Abschnitt der Statistik: Ueberschrift + Inhalt (Karten darin).
+function statsPart(titleKey, inner) {
+  return `<section class="stats-part"><h3 class="stats-parthead">${esc(t(titleKey))}</h3>${inner}</section>`;
 }
 
 function renderStatsUsage() {
@@ -21136,14 +21702,34 @@ function renderStatsUsage() {
   const monthListen = year.months.map(m => m.listen_seconds);
   const actionsTotal = Object.values(year.actions).reduce((a, b) => a + b, 0);
   const monthNames = year.months.map((_, i) => statsMonthName(statsYear, i + 1));
+  // Genres als Ring: Top-Genres + Rest der Wiedergabezeit (andere Genres und
+  // Tracks ohne Genre), damit die Anteile sich auf die ganze Hoerzeit beziehen.
+  const genres = year.top_genres || [];
+  const genreColors = genres.map((_, i) => STATS_PALETTE[i % STATS_PALETTE.length]);
+  const genreSum = genres.reduce((a, g) => a + g.seconds, 0);
+  const genreRest = Math.max(0, Math.round(year.listen_seconds - genreSum));
+  const genreSegs = genres.map((g, i) => ({value: g.seconds, color: genreColors[i], head: g.genre}));
+  if (genreRest > 0) genreSegs.push({value: genreRest, color: "var(--line)", head: t("stats.donut_rest")});
+  const genreTotal = genreSum + genreRest;
+  genreSegs.forEach(sg => { sg.lines = [statsFmtDuration(sg.value), statsShareLine(sg.value, genreTotal)]; });
+  const genreDonut = genres.length
+    ? statsDonutSVG(genreSegs, {value: statsFmtDuration(year.listen_seconds), label: t("stats.donut_listen")}) : "";
+  const listBtn = (id, label, enabled) =>
+    `<button class="act small" id="${id}"${enabled ? "" : " disabled"}><span class="btnicon">${ICONS.listPlus}</span> ${esc(label)}</button>`;
+
   body.innerHTML = `
+    ${statsPart("stats.part.overview", `
     <div class="stats-kpis">
-      <div class="stats-kpi"><div class="stats-kpi-value">${actionsTotal.toLocaleString("de-DE")}</div>
+      <div class="stats-kpi"><div class="stats-kpi-value">${actionsTotal.toLocaleString(LANG)}</div>
         <div class="stats-kpi-label">${esc(t("stats.actions_total"))}</div></div>
       <div class="stats-kpi"><div class="stats-kpi-value">${esc(statsFmtDuration(year.listen_seconds))}</div>
         <div class="stats-kpi-label">${esc(t("stats.listen_time_total"))}</div></div>
     </div>
     <div class="stats-charts">
+      <div class="stats-chartbox">
+        <h4>${esc(t("stats.chart_listen_title"))}</h4>
+        ${statsBarChartSVG(monthListen, {fmt: statsFmtDuration, tipLabels: monthNames})}
+      </div>
       <div class="stats-chartbox">
         <h4>${esc(t("stats.chart_actions_title"))}</h4>
         ${statsBarChartSVG(monthActions, {tipLabels: monthNames, tipLines: (v, i) => [
@@ -21151,28 +21737,21 @@ function renderStatsUsage() {
           ...Object.entries(year.months[i].actions).sort((a, b) => b[1] - a[1]).slice(0, 5)
             .map(([a, c]) => `${statsActionLabel(a)}: ${c.toLocaleString(LANG)}`)]})}
       </div>
-      <div class="stats-chartbox">
-        <h4>${esc(t("stats.chart_listen_title"))}</h4>
-        ${statsBarChartSVG(monthListen, {fmt: statsFmtDuration, tipLabels: monthNames})}
-      </div>
-    </div>
-    <div class="stats-section">
-      <h4>${esc(t("stats.actions_list_title"))}</h4>
-      ${statsActionsListHTML(year.actions)}
-    </div>
+    </div>`)}
+    ${statsPart("stats.part.listening", `
     <div class="stats-section">
       <div class="stats-sectionhead">
         <h4>${esc(t("stats.top_tracks_title"))}</h4>
-        <button class="act small" id="btnStatsPlaylist"${year.top_tracks.length ? "" : " disabled"}>${esc(t("stats.playlist_button"))}</button>
+        ${listBtn("btnStatsPlaylist", t("stats.playlist_button"), year.top_tracks.length)}
       </div>
       ${statsTopTracksGrid(year.top_tracks)}
     </div>
     <div class="stats-section">
       <div class="stats-sectionhead">
         <h4>${esc(t("stats.top_complete_title"))}</h4>
-        <button class="act small" id="btnStatsPlaylistComplete"${(year.top_tracks_relative || []).length ? "" : " disabled"}>${esc(t("stats.playlist_complete_button"))}</button>
+        ${listBtn("btnStatsPlaylistComplete", t("stats.playlist_complete_button"), (year.top_tracks_relative || []).length)}
       </div>
-      <div class="stats-note">${esc(t("stats.top_complete_hint"))}</div>
+      <div class="stats-note stats-note-top">${esc(t("stats.top_complete_hint"))}</div>
       ${statsCompleteTracksGrid(year.top_tracks_relative || [])}
     </div>
     <div class="stats-columns">
@@ -21182,10 +21761,11 @@ function renderStatsUsage() {
       </div>
       <div class="stats-section">
         <h4>${esc(t("stats.top_genres_title"))}</h4>
-        ${statsRankedList(year.top_genres, "genre")}
+        ${genreDonut ? `<div class="stats-donut stats-donut-center">${genreDonut}</div>` : ""}
+        ${statsRankedList(genres, "genre", {colors: genreColors})}
       </div>
-    </div>
-    ${REKORDBOX_NAME ? `
+    </div>`)}
+    ${REKORDBOX_NAME ? statsPart("stats.part.rekordbox", `
     <div class="stats-section">
       <h4>${esc(t("stats.rekordbox_section_title"))}</h4>
       ${statsTopTracksGrid(year.rekordbox_top_tracks || [])}
@@ -21199,7 +21779,9 @@ function renderStatsUsage() {
         <h4>${esc(t("stats.rekordbox_top_genres_title"))}</h4>
         ${statsRankedList(year.rekordbox_top_genres || [], "genre", {valueField: "plays", fmt: statsFmtPlays})}
       </div>
-    </div>` : ""}`;
+    </div>`) : ""}
+    ${statsPart("stats.part.activity", `
+    ${statsActionsListHTML(year.actions)}`)}`;
   document.getElementById("btnStatsPlaylist").onclick = () => createTopTracksPlaylist("top_tracks");
   document.getElementById("btnStatsPlaylistComplete").onclick = () => createTopTracksPlaylist("top_tracks_relative");
 }
@@ -22513,6 +23095,8 @@ async function runRekordboxImport() {
     render();
     if (DJ && !DJ.closed) djLoad(DJ);
     pt.done(t("sync.rekordbox_import.done", {imported, changed}));
+    // Aenderungen an den My Tags in Rekordbox: gleich fragen.
+    if ((await refreshMytagChanges()).length) openMytagDialog();
     // Verknuepfungen, die auf ein geschlossenes Rekordbox gewartet haben.
     syncAllLinks(true);
   } catch (err) {
@@ -22567,6 +23151,11 @@ async function openRekordboxSyncFlow() {
 }
 
 document.getElementById("btnRekordboxSync").onclick = () => { toggleSourcesMenu(false); openRekordboxSyncFlow(); };
+document.getElementById("btnMytagChanges").onclick = async () => {
+  toggleSourcesMenu(false);
+  await refreshMytagChanges();
+  openMytagDialog();
+};
 document.getElementById("btnSources").onclick = e => { e.stopPropagation(); toggleSourcesMenu(); };
 document.getElementById("sourcesMenu").addEventListener("click", e => {
   if (e.target.closest("button")) toggleSourcesMenu(false);

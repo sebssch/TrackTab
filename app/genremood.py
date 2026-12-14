@@ -24,6 +24,7 @@ die Datei geht (billig, gut pruefbar).
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import threading
 from functools import lru_cache
@@ -403,9 +404,109 @@ def mood_names(moods: dict, edited: list[str] | None = None) -> list[str]:
     return [k.capitalize() for k in effective_mood_keys(moods, edited)]
 
 
-def mood_text(moods: dict, edited: list[str] | None = None) -> str:
-    """Geltende Stimmungen als Tag-Text ("Party, Happy, Energetic")."""
-    return ", ".join(mood_names(moods, edited))
+def mood_text(moods: dict, edited: list[str] | None = None,
+              user_tags: list[str] | None = None) -> str:
+    """Inhalt des Mood-Felds der Datei: erst die geltenden Stimmungen, dann die
+    eigenen Tags ("Party, Happy, Warm-up"), siehe tag_names()."""
+    return ", ".join(tag_names(moods, edited, user_tags))
+
+
+def tag_names(moods: dict, edited: list[str] | None = None,
+              user_tags: list[str] | None = None) -> list[str]:
+    """Die eine Zusammenstellung fuer das Mood-Feld der Datei UND die My Tags in
+    Rekordbox: geltende Stimmungen (englisch), dann eigene Tags in Feld-Form
+    (field_word()). Ein eigener Tag, der wie eine Stimmung heisst (auch in einer
+    anderen Sprache), steht nicht doppelt da."""
+    keys = effective_mood_keys(moods, edited)
+    names = [k.capitalize() for k in keys]
+    seen = {n.casefold() for n in names}
+    for tag in user_tags or []:
+        tag = field_word(tag)
+        # Ein eigener Tag, der eine geltende Stimmung in einer anderen Sprache
+        # nennt ("Froehlich" neben Happy), steht nicht doppelt da.
+        if tag and tag.casefold() not in seen and mood_key_for_word(tag) not in keys:
+            seen.add(tag.casefold())
+            names.append(tag)
+    return names
+
+
+# Trennzeichen mehrerer Werte im Mood-Feld: Komma, Semikolon, Zeilenumbruch und
+# NUL (ID3v2.4-Mehrfachwerte). Bewusst KEIN "/" -- Tags wie "Drum/Bass" waeren
+# sonst nach einem Schreiben und Wiederlesen zwei Tags.
+_FIELD_SPLIT = r"[,;\n\x00]+"
+
+
+def field_word(tag) -> str:
+    """Ein eigener Tag so, wie er im Mood-Feld steht (Trennzeichen zu Leerzeichen).
+    Dieselbe Form vergleicht db.adopt_mood_field_tags() -- sonst kaeme ein Tag
+    mit Trennzeichen bei jeder Analyse als "neuer" Tag zurueck."""
+    return " ".join(re.sub(_FIELD_SPLIT, " ", str(tag or "")).split())
+
+
+def write_mode(cfg: dict) -> str:
+    """genremood_write_mood als "yes" / "if_empty" / "no" (altes "tag" = "yes")."""
+    mode = str(cfg.get("genremood_write_mood") or "no")
+    return "yes" if mode == "tag" else mode if mode in ("yes", "if_empty") else "no"
+
+
+@lru_cache(maxsize=1)
+def _mood_aliases() -> dict[str, str]:
+    """Angezeigte Stimmungsnamen aller Sprachdateien (i18n/*.js, Schluessel
+    "mood.<key>") kleingeschrieben -> Schluessel. Damit wird beim Einlesen auch
+    "Froehlich" oder "Duester" aus einem anderen Programm zur Stimmung, nicht nur
+    der englische Schluessel, den TrackTab selbst schreibt. Die Namen stehen
+    bewusst nur in den Sprachdateien (keine zweite Liste hier); eine neue
+    Sprachdatei wirkt ohne Aenderung. Fehlt der Ordner, bleiben die Schluessel."""
+    out: dict[str, str] = {}
+    try:
+        folder = cfgmod.webui_dir() / "i18n"
+        files = sorted(folder.glob("*.js"))
+    except Exception:                                  # noqa: BLE001
+        return out
+    pattern = re.compile(r'"mood\.([a-z_]+)"\s*:\s*"((?:[^"\\]|\\.)*)"')
+    for f in files:
+        try:
+            text = f.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for key, label in pattern.findall(text):
+            if key in ALL_MOODS:
+                name = " ".join(json.loads(f'"{label}"').split()).casefold()
+                if name:
+                    out.setdefault(name, key)
+    return out
+
+
+def mood_key_for_word(word: str) -> str:
+    """Stimmungs-Schluessel zu einem Wort (Schluessel oder angezeigter Name in
+    einer der Sprachen, Gross/Klein egal), sonst "" -- wie moodKeyForText() in app.js."""
+    w = " ".join(str(word or "").split()).casefold()
+    if not w:
+        return ""
+    if w in ALL_MOODS:
+        return w
+    return _mood_aliases().get(w, "")
+
+
+def split_mood_text(text: str) -> tuple[list[str], list[str]]:
+    """Mood-Feld einer Datei lesen (Einlesen beim Hinzufuegen): bekannte Woerter
+    (Gross/Klein egal) werden Stimmungen, alle anderen eigene Tags. Getrennt
+    wird an Komma, Semikolon, Zeilenumbruch und NUL (_FIELD_SPLIT)."""
+    keys: list[str] = []
+    others: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(_FIELD_SPLIT, str(text or "")):
+        word = " ".join(part.split())[:60]
+        if not word or word.casefold() in seen:
+            continue
+        seen.add(word.casefold())
+        key = mood_key_for_word(word)
+        if key:
+            if key not in keys:
+                keys.append(key)
+        else:
+            others.append(word)
+    return keys, others
 
 
 def restrict(result: dict, cfg: dict) -> dict:
@@ -422,7 +523,7 @@ def restrict(result: dict, cfg: dict) -> dict:
 
 
 def plan_fields(cfg: dict, result: dict, existing: dict, existing_mood: str,
-                edited: list[str] | None = None) -> dict:
+                edited: list[str] | None = None, user_tags: list[str] | None = None) -> dict:
     """Entscheidet, was in die Datei geschrieben wird -- im Format von
     tags.write_tags() (nur geaenderte Felder, leer = nichts zu tun).
 
@@ -442,8 +543,11 @@ def plan_fields(cfg: dict, result: dict, existing: dict, existing_mood: str,
                                 bpm, float(result.get("energy") or 0), {"energy"})
     if comment is not None:
         fields["comment"] = comment
-    if cfg.get("genremood_write_mood", "no") == "tag":
-        text = mood_text(result.get("moods") or {}, edited)
+    mode = write_mode(cfg)
+    # "Nur wenn leer" gilt nur fuer die Analyse (Nutzervorgabe): ein Feld mit
+    # Inhalt bleibt stehen. Von Hand geaendert schreibt server._write_mood_field().
+    if mode == "yes" or (mode == "if_empty" and not (existing_mood or "").strip()):
+        text = mood_text(result.get("moods") or {}, edited, user_tags)
         if (text or edited is not None) and text != (existing_mood or "").strip():
             fields["mood"] = text
     return fields

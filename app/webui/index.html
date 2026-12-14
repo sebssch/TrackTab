@@ -44,6 +44,7 @@
 <div id="sourcesMenu" class="sourcesmenu" role="menu">
   <button class="act" id="btnScan">Bibliothek scannen</button>
   <button class="act" id="btnRekordboxSync">Rekordbox abgleichen</button>
+  <button class="act" id="btnMytagChanges" hidden></button>
   <button class="act" id="btnMusicAddedSync">Music.app abgleichen</button>
 </div>
 
@@ -422,6 +423,23 @@
 
 <!-- Tracks, die schon in Rekordbox stehen: welche bekommen TrackTabs Fassung
      (askRekordboxOverwrite() in app.js). -->
+<div id="mytagOverlay" class="overlay">
+  <div class="confirmbox rbpushbox mytagbox">
+    <h3 data-i18n="mytag.title">My Tags in Rekordbox geändert</h3>
+    <p class="confirmnote" data-i18n="mytag.note">In der TrackTab-Spalte von Rekordbox wurde etwas geändert. Übernehmen ändert die Tags in TrackTab, Verwerfen schreibt beim nächsten Update den TrackTab-Stand zurück. Bis du entscheidest, schreibt TrackTab bei diesen Tracks keine My Tags.</p>
+    <div class="rbpushtools">
+      <button class="act small" id="mytagAllTake" data-i18n="mytag.all_take">Alle übernehmen</button>
+      <button class="act small" id="mytagAllDiscard" data-i18n="mytag.all_discard">Alle verwerfen</button>
+      <button class="act small" id="mytagAllLater" data-i18n="mytag.all_later">Alle später</button>
+    </div>
+    <div class="rbpushlist mytaglist" id="mytagList"></div>
+    <div class="confirmbtns">
+      <button class="act" id="mytagClose" data-i18n="action.close">Schließen</button>
+      <button class="act" id="mytagApply" data-i18n="mytag.apply">Anwenden</button>
+    </div>
+  </div>
+</div>
+
 <div id="rbPushOverlay" class="overlay">
   <div class="confirmbox rbpushbox">
     <h3 id="rbPushTitle"></h3>
@@ -899,8 +917,11 @@
     <div class="tagsbody">
     <!-- Schreibschutz der Datei (setTagsWriteLock() in app.js). -->
     <div class="fieldhint info tagslock" id="tagsLockHint" hidden role="note"><span id="tagsLockIcon"></span><span id="tagsLockText"></span></div>
+    <!-- Auffaelligkeiten ohne Feld-Vorschlag (renderTagsIssueChips() in app.js). -->
+    <div class="tagsissues" id="tagsIssues" hidden></div>
     <div class="tagsmain">
       <div class="tagscover" id="tagsCoverZone">
+        <button class="act iconbtn danger" id="tagsCoverDeleteBtn" data-i18n-title="tags.cover_delete" title="Cover löschen"><span class="btnicon" id="tagsCoverDeleteIcon"></span></button>
         <img id="tagsCoverImg" alt="" style="display:none">
         <div id="tagsCoverEmpty" class="tagscover-empty" data-i18n="tags.cover_empty">kein Cover<br>Bild hierher ziehen</div>
         <input type="file" id="tagsCoverInput" accept="image/*" hidden>
@@ -909,7 +930,6 @@
           <button class="act iconbtn" id="tagsCoverCopyBtn" data-i18n-title="tags.cover_copy" title="Cover in die Zwischenablage kopieren"><span class="btnicon" id="tagsCoverCopyIcon"></span></button>
           <button class="act iconbtn" id="tagsCoverPasteBtn" data-i18n-title="tags.cover_paste" title="Zwischenablage einfügen"><span class="btnicon" id="tagsCoverPasteIcon"></span></button>
           <button class="act iconbtn" id="tagsCoverResetBtn" hidden><span class="btnicon" id="tagsCoverResetIcon"></span></button>
-          <button class="act iconbtn danger" id="tagsCoverDeleteBtn" data-i18n-title="tags.cover_delete" title="Cover löschen"><span class="btnicon" id="tagsCoverDeleteIcon"></span></button>
         </div>
       </div>
       <div class="setfields">
@@ -955,13 +975,12 @@
         <div class="setfield full"><label for="tagsComment" data-i18n="tags.comment_label">Kommentare</label>
           <textarea id="tagsComment" rows="2"></textarea>
           <button type="button" class="tagsuggest" id="tagsSuggestComment" data-field="comment" hidden></button></div>
-        <div class="setfield full"><label for="tagsMoodAdd" data-i18n="tags.moods">Stimmung</label>
-          <div class="utagbox moodbox"><span id="tagsMoodChips"></span>
-            <select id="tagsMoodAdd"></select>
+        <!-- Ein Feld fuer Stimmungen (farbig, zuerst) und eigene Tags (neutral), siehe setupMoodEditor()/setupUserTagEditor(). -->
+        <div class="setfield full"><label for="tagsUserTagInput" data-i18n="tags.tags_label">Tags</label>
+          <div class="utagbox moodbox"><span id="tagsMoodChips"></span><span id="tagsUserTagChips"></span>
+            <span class="moodaddpill"><span data-i18n="tags.mood_add">+ Stimmung hinzufügen</span><select id="tagsMoodAdd" data-i18n-title="tags.mood_add" title="+ Stimmung hinzufügen"></select></span>
+            <input type="text" id="tagsUserTagInput" autocomplete="off">
             <button type="button" class="linkbtn" id="tagsMoodMeasured" hidden data-i18n="tags.mood_measured">Messung übernehmen</button></div></div>
-        <div class="setfield full"><label for="tagsUserTagInput" data-i18n="tags.user_tags">Eigene Tags</label>
-          <div class="utagbox"><span id="tagsUserTagChips"></span>
-            <input type="text" id="tagsUserTagInput" autocomplete="off"></div></div>
       </div>
     </div>
     <div class="tagslookup">

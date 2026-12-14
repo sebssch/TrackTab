@@ -800,6 +800,14 @@ class _MusicIndex:
                 self._tracks, self._ts = tracks, time.monotonic()
             return list(tracks)
 
+    def peek_count(self) -> int | None:
+        """Zahl der Datei-Tracks, nur wenn der Zwischenspeicher frisch ist --
+        liest nie selbst (Statistik)."""
+        with self._lock:
+            if self._tracks is not None and time.monotonic() - self._ts <= self.TTL_S:
+                return len(self._tracks)
+        return None
+
     def drop(self, pids) -> None:
         gone = set(pids)
         with self._lock:
@@ -862,10 +870,13 @@ class _RekordboxTagsSync:
             with rekordbox_mod.backup_session(session):
                 for i in range(0, len(todo), self.CHUNK):
                     chunk = todo[i:i + self.CHUNK]
+                    mytag_of = _mytag_items(cfg, chunk)
                     items = [{"path": p, "cues": None, "beats": None, "phrases": None,
-                              "audio_start_ms": 0, "tags": rows[p]} for p in chunk]
+                              "audio_start_ms": 0, "tags": rows[p], "mytags": mytag_of.get(p)}
+                             for p in chunk]
                     with rekordbox_lock:
                         result = rekordbox_mod.update_tracks(items)
+                    _mytag_base_from_results(cfg, items, result["results"])
                     written = 0
                     for p, res in result["results"].items():
                         if res.get("written"):
@@ -960,6 +971,36 @@ def _music_remove_path(path: str, titles: list[str], in_music: bool = True) -> t
     removed = media.music_delete_tracks(pids)
     MUSIC_INDEX.drop(removed)
     return len(removed), False
+
+
+def _music_find_pids(path: str, titles: list[str]) -> list[str]:
+    """Persistent IDs der Music.app-Eintraege einer noch vorhandenen Datei: ueber
+    die Titel, sonst ueber den Pfad im Index (wie _music_remove_path())."""
+    pids = [pid for pid, _ in media.music_find_tracks([{"path": path, "titles": titles}])[0]]
+    if pids:
+        return pids
+    key = db_mod.path_norm_key(path)
+    return [t["pid"] for t in MUSIC_INDEX.get() if t["path"] and db_mod.path_norm_key(t["path"]) == key]
+
+
+def _music_delete_keeping(pids: list[str], keep: str) -> None:
+    """Eintraege entfernen, ohne die Datei 'keep' zu verlieren: traegt sie den Namen
+    der alten Datei, kann Music.app den Eintrag auf sie beziehen und sie beim
+    Loeschen in den Papierkorb legen (wie _music_drop_duplicates())."""
+    safe = Path(keep).with_name(f".{Path(keep).name}.aqc-keep")
+    safe.unlink(missing_ok=True)
+    try:
+        os.link(keep, safe)
+    except OSError:
+        shutil.copy2(keep, safe)
+    try:
+        MUSIC_INDEX.drop(media.music_delete_tracks(pids))
+        time.sleep(0.5)                         # Music.app legt zeitversetzt in den Papierkorb
+    finally:
+        if not os.path.lexists(keep):
+            os.makedirs(os.path.dirname(keep), exist_ok=True)
+            os.rename(safe, keep)
+        safe.unlink(missing_ok=True)
 
 
 def _music_tags_apply(items: list[dict]) -> dict[str, dict]:
@@ -1231,6 +1272,9 @@ def _rekordbox_relocate(cfg: dict, moves: list[dict]) -> dict:
                 for m in moves:
                     if m["prior_path"] != m["path"]:
                         db_mod.rekordbox_pending_add_rename(conn, m["path"], m["prior_path"])
+                    else:
+                        # Gleicher Pfad, neuer Inhalt (Formatwechsel ALAC -> AAC).
+                        db_mod.rekordbox_pending_add(conn, [m["path"]])
                 pending = (db_mod.rekordbox_pending_count(conn)
                            + db_mod.rekordbox_stem_pending_count(conn))
             finally:
@@ -1531,6 +1575,163 @@ def _tag_update_needed(fields: list) -> bool:
     return any(f != "bpm_half" for f in fields)
 
 
+def _mytag_names(cfg: dict, paths: list[str]) -> dict | None:
+    """My Tags je Pfad fuer Rekordbox: dieselbe Zusammenstellung wie das Mood-Feld
+    der Datei (genremood.tag_names()). None = Einstellung rekordbox_mytags aus,
+    die My Tags in Rekordbox bleiben dann unberuehrt. Kurz lesend, ohne self.lock
+    (WAL erlaubt paralleles Lesen)."""
+    if not cfg.get("rekordbox_mytags") or not paths:
+        return None
+    conn = db_mod.connect(cfg)
+    try:
+        if len(paths) <= 20:
+            # Wenige Pfade (DJ-Editor, je Track der Sammelaktion): gezielt lesen
+            # statt drei ganze Tabellen.
+            moods, user_tags, mood_edits = {}, {}, {}
+            for p in paths:
+                r = conn.execute("SELECT moods FROM genremood WHERE path = ?", (p,)).fetchone()
+                try:
+                    moods[p] = {"m": json.loads(r["moods"] or "{}")} if r else {}
+                except (TypeError, ValueError):
+                    moods[p] = {}
+                user_tags[p] = db_mod.user_tags_of(conn, p)
+                edited = db_mod.mood_edit(conn, p)
+                if edited is not None:
+                    mood_edits[p] = edited
+        else:
+            moods = db_mod.genremood_map(conn)
+            user_tags = db_mod.user_tags_map(conn)
+            mood_edits = db_mod.mood_edits_map(conn)
+    finally:
+        conn.close()
+    return {p: genremood_mod.tag_names((moods.get(p) or {}).get("m") or {},
+                                       mood_edits.get(p), user_tags.get(p, []))
+            for p in paths}
+
+
+def _mytag_category(cfg: dict) -> str:
+    return str(cfg.get("rekordbox_mytag_category") or "").strip() or "TrackTab"
+
+
+def _mytag_set_base(cfg: dict, items: dict) -> None:
+    """Nach erfolgreichem Schreiben der My Tags: Abgleich-Stand festhalten
+    (db.mytag_base, je Spalte), {pfad: Namen}. Kurz unter dem globalen Lock."""
+    if not items:
+        return
+    with _Handler.lock:
+        conn = db_mod.connect(cfg)
+        try:
+            db_mod.set_mytag_base(conn, items, _mytag_category(cfg))
+        finally:
+            conn.close()
+
+
+def _mytag_changes(cfg: dict, paths=None) -> dict | None:
+    """Was wurde in Rekordbox' TrackTab-Spalte seit dem letzten Abgleich geaendert?
+    {pfad: {"added": [Name], "removed": [Name]}}, nur Tracks mit Aenderung.
+    TrackTab schreibt nach Rekordbox (Quelle); Aenderungen dort werden nie still
+    uebernommen, sondern im Dialog entschieden (/api/mytag-changes, -resolve).
+    Bis dahin bekommt der Track keine My Tags geschrieben (_mytag_open_paths()).
+
+      added   = in Rekordbox, nicht im Stand, in TrackTab nicht geltend
+      removed = im Stand, nicht mehr in Rekordbox, in TrackTab noch geltend
+    Ohne Stand (nie abgeglichen oder andere Spalte): Stand = Rekordbox & TrackTab,
+    also nur "added". Was beide Seiten gleich geaendert haben, ist keine Aenderung.
+    None = Einstellung aus, Rekordbox nicht lesbar oder Spalte fehlt."""
+    if not cfg.get("rekordbox_mytags"):
+        return None
+    category = _mytag_category(cfg)
+    try:
+        values = rekordbox_mod.mytag_values(category)
+    except Exception:                                  # noqa: BLE001
+        values = None
+    if values is None:
+        return None
+    conn = db_mod.connect(cfg)
+    try:
+        known = {r["path"] for r in conn.execute("SELECT path FROM files")}
+        base = db_mod.mytag_base_map(conn, category)
+    finally:
+        conn.close()
+    todo = [p for p in (paths if paths is not None else values) if p in values and p in known]
+    if not todo:
+        return {}
+    mine_all = _mytag_names(cfg, todo) or {}
+    out: dict = {}
+    for p in todo:
+        rb = values[p]                                   # klein -> Name
+        mine = {genremood_mod.field_word(n).casefold(): n for n in mine_all.get(p, [])}
+        b = base.get(p)
+        if b is None:
+            b = set(rb) & set(mine)
+        added = [rb[k] for k in rb if k not in b and k not in mine]
+        removed = [mine[k] for k in b if k not in rb and k in mine]
+        if added or removed:
+            out[p] = {"added": sorted(added, key=str.casefold), "removed": sorted(removed, key=str.casefold)}
+    return out
+
+
+def _mytag_open_paths(cfg: dict, paths=None) -> set:
+    """Tracks mit offenen Aenderungen in Rekordbox: deren My Tags schreibt TrackTab
+    nicht, bis im Dialog entschieden ist (sonst ueberschriebe ein Update sie)."""
+    return set(_mytag_changes(cfg, paths) or {})
+
+
+def _mytag_groups(changes: dict) -> list[dict]:
+    """Aenderungen je Tag zusammenfassen statt je Track. Eine Umbenennung in
+    Rekordbox erscheint dort als "alt weg, neu da" auf denselben Tracks: verschwindet
+    ein Name auf GENAU den Tracks, auf denen genau ein neuer Name auftaucht, wird
+    daraus eine Gruppe "renamed"."""
+    added: dict = {}
+    removed: dict = {}
+    for p, ch in changes.items():
+        for n in ch["added"]:
+            g = added.setdefault(n.casefold(), {"name": n, "paths": []})
+            g["paths"].append(p)
+        for n in ch["removed"]:
+            g = removed.setdefault(n.casefold(), {"name": n, "paths": []})
+            g["paths"].append(p)
+    groups: list[dict] = []
+    for rk, rg in list(removed.items()):
+        rset = set(rg["paths"])
+        hits = [ak for ak, ag in added.items() if set(ag["paths"]) == rset]
+        if len(hits) == 1:
+            ag = added.pop(hits[0])
+            removed.pop(rk)
+            groups.append({"kind": "renamed", "old": rg["name"], "name": ag["name"],
+                           "paths": sorted(rset)})
+    groups += [{"kind": "added", "name": g["name"], "paths": sorted(g["paths"])} for g in added.values()]
+    groups += [{"kind": "removed", "name": g["name"], "paths": sorted(g["paths"])} for g in removed.values()]
+    order = {"renamed": 0, "added": 1, "removed": 2}
+    groups.sort(key=lambda g: (order[g["kind"]], -len(g["paths"]), g["name"].casefold()))
+    for i, g in enumerate(groups):
+        g["id"] = i
+    return groups
+
+
+def _mytag_base_from_results(cfg: dict, items: list[dict], results: dict) -> None:
+    """Abgleich-Stand nach rekordbox.update_tracks()/update_track(): nur Tracks,
+    deren My Tags ohne Fehler geschrieben wurden."""
+    done = {}
+    for it in items:
+        res = results.get(it["path"]) or {}
+        mt = it.get("mytags")
+        if mt is not None and isinstance(res.get("mytags"), dict) and "error" not in res["mytags"]:
+            done[it["path"]] = mt.get("names") or []
+    _mytag_set_base(cfg, done)
+
+
+def _mytag_items(cfg: dict, paths: list[str]) -> dict:
+    """{pfad: {"category", "names"}} fuer rekordbox.update_track(s)(); leer = aus.
+    Tracks mit offenen Aenderungen in Rekordbox fehlen (_mytag_open_paths())."""
+    names = _mytag_names(cfg, paths)
+    if names is None:
+        return {}
+    blocked = _mytag_open_paths(cfg, paths)
+    category = _mytag_category(cfg)
+    return {p: {"category": category, "names": n} for p, n in names.items() if p not in blocked}
+
+
 def _tag_rows(cfg: dict, path: str | None = None) -> dict:
     """Pfad -> Zeile mit den Metadaten, die nach Rekordbox gehen (rekordbox.TAG_FIELDS)."""
     conn = db_mod.connect(cfg)
@@ -1551,9 +1752,21 @@ def _tag_rows(cfg: dict, path: str | None = None) -> dict:
             if row["path"] in grid_edited:
                 row["bpm"] = None
             rows[row["path"]] = row
-        return rows
     finally:
         conn.close()
+    # My Tags gehoeren zum Abgleich der Metadaten (rekordbox.tag_diff_map(), Feld
+    # "mytags"): eine Aenderung nur an Stimmungen/eigenen Tags gilt als Abweichung.
+    # Offene Aenderungen in Rekordbox (Dialog) zaehlen dort nicht als Abweichung.
+    names = _mytag_names(cfg, list(rows))
+    if names is not None:
+        category = _mytag_category(cfg)
+        blocked = _mytag_open_paths(cfg, None if path is None else [path])
+        for p, row in rows.items():
+            if p in blocked:
+                continue
+            row["mytags"] = names.get(p, [])
+            row["mytag_category"] = category
+    return rows
 
 
 def _dj_tempo_lookup(grid, stored):
@@ -2230,6 +2443,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._get_ignored()
         elif route == "/api/user-tags":
             self._get_user_tags()
+        elif route == "/api/mytag-changes":
+            self._get_mytag_changes()
         elif route == "/api/mood-edit":
             self._get_mood_edits()
         elif route == "/api/corrected":
@@ -2387,6 +2602,116 @@ class _Handler(BaseHTTPRequestHandler):
             conn.close()
         self._json({"ignored": paths})
 
+    def _get_mytag_changes(self) -> None:
+        """Offene Aenderungen in Rekordbox' TrackTab-Spalte, je Tag zusammengefasst
+        (_mytag_groups()). available False = Einstellung aus, Rekordbox nicht lesbar
+        oder Spalte fehlt. Nur lesend."""
+        cfg = cfgmod.load()
+        changes = _mytag_changes(cfg)
+        if changes is None:
+            self._json({"ok": True, "available": False, "groups": [], "tracks": 0})
+            return
+        self._json({"ok": True, "available": True, "groups": _mytag_groups(changes),
+                    "tracks": len(changes)})
+
+    def _post_mytag_resolve(self) -> None:
+        """Entscheidungen aus dem Dialog. decisions: [{kind, name, old, paths,
+        action: "take"|"discard"}] ("Spaeter" schickt der Client nicht).
+        take    = Aenderung in TrackTab uebernehmen (Stimmungsname -> mood_edit,
+                  sonst eigener Tag; renamed = alt entfernen, neu hinzufuegen)
+        discard = TrackTab-Stand gilt, das naechste Schreiben setzt ihn in Rekordbox
+        In BEIDEN Faellen wandert der Name in den Abgleich-Stand (added/renamed neu:
+        hinein, removed/renamed alt: hinaus) -- danach ist die Aenderung nicht mehr
+        offen. Fehlt der Stand, beginnt er bei Rekordbox & TrackTab, damit nicht
+        entschiedene Aenderungen offen bleiben. Mood-Feld der Dateien nach Einstellung."""
+        payload = self._json_payload()
+        if payload is None:
+            return
+        decisions = [d for d in (payload.get("decisions") or [])
+                     if isinstance(d, dict) and d.get("action") in ("take", "discard")
+                     and d.get("kind") in ("added", "removed", "renamed")]
+        cfg = cfgmod.load()
+        category = _mytag_category(cfg)
+        values = rekordbox_mod.mytag_values(category) if cfg.get("rekordbox_mytags") else None
+        if values is None:
+            self._fail("Rekordbox-My-Tags sind nicht verfügbar")
+            return
+        paths = sorted({str(p) for d in decisions for p in (d.get("paths") or []) if str(p) in values})
+        mine_all = _mytag_names(cfg, paths) or {}
+        changed: set = set()
+        now = time.time()
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                base = db_mod.mytag_base_map(conn, category)
+                new_base: dict = {}
+                for p in paths:
+                    b = base.get(p)
+                    if b is None:
+                        mine = {genremood_mod.field_word(n).casefold() for n in mine_all.get(p, [])}
+                        b = set(values[p]) & mine
+                    new_base[p] = set(b)
+
+                def add_tag(p, name):
+                    key = genremood_mod.mood_key_for_word(name)
+                    if key:
+                        cur = genremood_mod.effective_mood_keys(
+                            db_mod.genremood_moods(conn, p), db_mod.mood_edit(conn, p))
+                        if key not in cur:
+                            db_mod.set_mood_edit(conn, p, [*cur, key])
+                    else:
+                        conn.execute("INSERT OR IGNORE INTO user_tags (path, tag, ts) VALUES (?, ?, ?)",
+                                     (p, genremood_mod.field_word(name)[:self._USER_TAG_MAX], now))
+                    changed.add(p)
+
+                def remove_tag(p, name):
+                    key = genremood_mod.mood_key_for_word(name)
+                    want = genremood_mod.field_word(name).casefold()
+                    if key:
+                        cur = genremood_mod.effective_mood_keys(
+                            db_mod.genremood_moods(conn, p), db_mod.mood_edit(conn, p))
+                        if key in cur:
+                            db_mod.set_mood_edit(conn, p, [k for k in cur if k != key])
+                    for (tag,) in conn.execute("SELECT tag FROM user_tags WHERE path = ?", (p,)).fetchall():
+                        if genremood_mod.field_word(tag).casefold() == want:
+                            conn.execute("DELETE FROM user_tags WHERE path = ? AND tag = ?", (p, tag))
+                    changed.add(p)
+
+                for d in decisions:
+                    name = str(d.get("name") or "").strip()
+                    old = str(d.get("old") or "").strip()
+                    take = d["action"] == "take"
+                    for p in (str(x) for x in d.get("paths") or []):
+                        if p not in new_base:
+                            continue
+                        if d["kind"] in ("added", "renamed") and name:
+                            new_base[p].add(name.casefold())
+                            if take:
+                                add_tag(p, name)
+                        gone = name if d["kind"] == "removed" else old if d["kind"] == "renamed" else ""
+                        if gone:
+                            new_base[p].discard(gone.casefold())
+                            if take:
+                                remove_tag(p, gone)
+                conn.commit()
+                db_mod.set_mytag_base(conn, new_base, category)
+                tags = db_mod.user_tags_map(conn)
+                edits = db_mod.mood_edits_map(conn)
+            finally:
+                conn.close()
+        for d in decisions:
+            audit_log.log("rekordbox-mytags", d.get("kind"), f"{d['action']}: {d.get('old') or ''} {d.get('name') or ''} ({len(d.get('paths') or [])})")
+        failed: list = []
+        if changed:
+            rows = {p: self._known_file(p) for p in changed}
+            _written, failed = self._write_mood_field(cfg, sorted(changed),
+                                                      {p: r for p, r in rows.items() if r is not None})
+            self._rebuild(cfg)
+        rest = _mytag_changes(cfg) or {}
+        self._json({"ok": True, "changed": len(changed), "failed": failed,
+                    "user_tags": tags, "mood_edits": edits,
+                    "groups": _mytag_groups(rest), "tracks": len(rest)})
+
     def _get_user_tags(self) -> None:
         conn = db_mod.connect(cfgmod.load())
         try:
@@ -2403,15 +2728,33 @@ class _Handler(BaseHTTPRequestHandler):
         (Gross/Klein egal), hoechstens _USER_TAG_MAX Zeichen."""
         out, seen = [], set()
         for item in raw or []:
-            tag = " ".join(str(item).split())[:cls._USER_TAG_MAX]
+            # Komma/Semikolon trennen im Mood-Feld der Datei Werte (genremood.field_word()).
+            tag = " ".join(str(item).replace(",", " ").replace(";", " ").split())[:cls._USER_TAG_MAX]
             if tag and tag.casefold() not in seen:
                 seen.add(tag.casefold())
                 out.append(tag)
         return out
 
+    def _adopt_mood_field(self, cfg: dict, paths: list[str]) -> None:
+        """Vor einer Aenderung, die das Mood-Feld neu schreibt: fremde Woerter
+        darin als eigene Tags uebernehmen (db.adopt_mood_field_tags()), sonst
+        gingen sie verloren. Dateien ohne self.lock lesen."""
+        if genremood_mod.write_mode(cfg) == "no":
+            return
+        texts = {p: tags_mod.read_mood(p) for p in paths}
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                for p, text in texts.items():
+                    if text:
+                        db_mod.adopt_mood_field_tags(conn, p, text)
+            finally:
+                conn.close()
+
     def _post_user_tags(self) -> None:
-        """Eigene Tags setzen. {path, tags}: ersetzt die Tags eines Tracks
-        (Tags-Dialog). {paths, add, remove}: Sammelaktion, uebrige Tags
+        """Eigene Tags setzen. {path, tags, base}: ersetzt die Tags eines Tracks
+        (Tags-Dialog); base = Stand, den der Dialog kannte -- was seither dazukam
+        (Rekordbox' My Tags, Mood-Feld), bleibt. {paths, add, remove}: Sammelaktion, uebrige Tags
         bleiben. Wie Merklisten reine Nutzer-Angabe in der DB, nie in der
         Datei; erlaubt sind Bibliothekspfade und eigene Dateiauswahl
         (_authorize_path). Antwort: alle Tags (wie GET), der Client uebernimmt
@@ -2422,27 +2765,45 @@ class _Handler(BaseHTTPRequestHandler):
             paths = [str(payload["path"])] if single else [str(p) for p in payload["paths"]]
             tags = self._clean_user_tags(payload.get("tags") if single else payload.get("add"))
             remove = [] if single else self._clean_user_tags(payload.get("remove"))
+            base = payload.get("base") if single else None
+            base = None if base is None else self._clean_user_tags(base)
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
+        rows: dict = {}
         for p in paths:
-            if not self._authorize_path(p)[1]:
+            row, ok = self._authorize_path(p)
+            if not ok:
                 self._fail("Unbekannter Pfad")
                 return
+            rows[p] = row
+        cfg = cfgmod.load()
+        self._adopt_mood_field(cfg, paths)
         with self.lock:
-            conn = db_mod.connect(cfgmod.load())
+            conn = db_mod.connect(cfg)
             try:
                 if single:
+                    if base is not None:
+                        seen = {t.casefold() for t in [*base, *tags]}
+                        tags += [t for t in db_mod.user_tags_of(conn, paths[0])
+                                 if t.casefold() not in seen]
                     db_mod.set_user_tags(conn, paths[0], tags)
                 else:
                     db_mod.change_user_tags(conn, paths, tags, remove)
+            finally:
+                conn.close()
+        # Eigene Tags stehen nach der Einstellung mit im Mood-Feld der Datei.
+        written, failed = self._write_mood_field(cfg, paths, rows)
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
                 all_tags = db_mod.user_tags_map(conn)
             finally:
                 conn.close()
             # Die Tags stecken auch gebacken in META.userTags -- ohne Neubau
             # stuende nach einem Neuladen der alte Stand da.
-            self._rebuild(cfgmod.load())
-        self._json({"ok": True, "tags": all_tags})
+            self._rebuild(cfg)
+        self._json({"ok": True, "tags": all_tags, "written": written, "failed": failed})
 
     def _get_mood_edits(self) -> None:
         conn = db_mod.connect(cfgmod.load())
@@ -2480,7 +2841,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             rows[p] = row
         cfg = cfgmod.load()
-        effective: dict[str, list[str]] = {}
+        self._adopt_mood_field(cfg, paths)
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
@@ -2495,30 +2856,43 @@ class _Handler(BaseHTTPRequestHandler):
                     if new is not None and set(new) == set(measured):
                         new = None
                     db_mod.set_mood_edit(conn, p, new)
-                    effective[p] = new if new is not None else measured
                 conn.commit()
             finally:
                 conn.close()
-        written, failed = self._write_mood_tags(cfg, effective, rows)
+        written, failed = self._write_mood_field(cfg, paths, rows)
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
                 edits = db_mod.mood_edits_map(conn)
+                all_tags = db_mod.user_tags_map(conn)
             finally:
                 conn.close()
             # Die Bearbeitungen stecken gebacken in META.moodEdits.
             self._rebuild(cfg)
-        self._json({"ok": True, "edits": edits, "written": written, "failed": failed})
+        self._json({"ok": True, "edits": edits, "tags": all_tags,
+                    "written": written, "failed": failed})
 
-    def _write_mood_tags(self, cfg: dict, effective: dict, rows: dict):
-        """Geltende Stimmungen ins Mood-Feld der Dateien, wenn
-        genremood_write_mood es vorsieht. Schreiben ausserhalb von self.lock, nur
-        das DB-Update darin. Gibt (geschrieben, [Pfade mit Fehler]) zurueck."""
-        if cfg.get("genremood_write_mood", "no") != "tag":
+    def _write_mood_field(self, cfg: dict, paths: list[str], rows: dict):
+        """Mood-Feld der Dateien nach einer Aenderung von Hand (Stimmungen oder
+        eigene Tags): geltende Stimmungen, dann eigene Tags (genremood.mood_text()),
+        Stand aus der DB. Schreibt bei "Ja" UND "Ja, nur wenn leer" -- "nur wenn
+        leer" gilt nur fuer die Analyse (Nutzervorgabe). Schreiben ausserhalb von
+        self.lock, nur das DB-Update darin. Gibt (geschrieben, [Pfade mit Fehler])
+        zurueck."""
+        if genremood_mod.write_mode(cfg) == "no":
             return 0, []
+        texts: dict[str, str] = {}
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                for p in paths:
+                    texts[p] = genremood_mod.mood_text(db_mod.genremood_moods(conn, p),
+                                                       db_mod.mood_edit(conn, p),
+                                                       db_mod.user_tags_of(conn, p))
+            finally:
+                conn.close()
         written, failed = 0, []
-        for path, keys in effective.items():
-            text = ", ".join(k.capitalize() for k in keys)
+        for path, text in texts.items():
             try:
                 if text == tags_mod.read_mood(path).strip():
                     continue
@@ -2914,6 +3288,20 @@ class _Handler(BaseHTTPRequestHandler):
             data = stats_mod.library(cfg, conn)
         finally:
             conn.close()
+        # Gesamtzahlen der anderen Programme, nur wenn sie eingestellt sind.
+        # Music.app nur aus dem Zwischenspeicher (ein frisches Lesen kostet
+        # ~22 s und startet Music.app), Rekordbox ueber die gecachte Verbindung.
+        sources = data["sources"]
+        if cfg.get("external_music"):
+            sources["music"]["library"] = MUSIC_INDEX.peek_count()
+        else:
+            sources.pop("music")
+        # Bewusst nur ausgewaehlt, kein automatisch gefundenes Rekordbox --
+        # dieselbe Bedingung wie app.js:REKORDBOX_NAME.
+        if cfg.get("external_rekordbox"):
+            sources["rekordbox"]["collection"] = rekordbox_mod.collection_count()
+        else:
+            sources.pop("rekordbox")
         self._json({"ok": True, **data})
 
     def _post_stats_rebuild(self) -> None:
@@ -3468,6 +3856,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._post_dj_ramp_fit()
         elif route == "/api/dj-rekordbox":
             self._post_dj_rekordbox()
+        elif route == "/api/mytag-resolve":
+            self._post_mytag_resolve()
         elif route == "/api/user-tags":
             self._post_user_tags()
         elif route == "/api/mood-edit":
@@ -4545,7 +4935,9 @@ class _Handler(BaseHTTPRequestHandler):
                     with self._rekordbox_lock:
                         res = rekordbox_mod.add_stems(
                             [{"path": final, "source": source, "kind": kind}], metadata,
-                            cues=rb_mode == "cues")
+                            cues=rb_mode == "cues", mytags=_mytag_items(cfg, [final]))
+                    _mytag_set_base(cfg, {p: (_mytag_items(cfg, [p]).get(p) or {}).get("names") or []
+                                          for p in res.get("mytags_ok") or []})
                     if res["added"]:
                         rb = {"status": "added", "grid": bool(res["grid"].get(final)),
                               "errors": res["errors"]}
@@ -4634,22 +5026,13 @@ class _Handler(BaseHTTPRequestHandler):
         # Ziel nur noch ueber die ID (Drag & Drop, verknuepfte Playlisten); die
         # fruehere feste Ziel-Playlist aus den Einstellungen gibt es nicht mehr.
         playlist_name = ""
-        # My Tags: erkannte Stimmungen (dieselbe Regel wie die Tags-Spalte,
-        # genremood.mood_names()) und eigene Tags je Pfad. None = Einstellung
-        # aus, die My Tags in Rekordbox bleiben dann unberuehrt.
-        mytags: dict | None = None
-        if cfg.get("rekordbox_mytags"):
-            with self.lock:
-                conn = db_mod.connect(cfg)
-                try:
-                    moods = db_mod.genremood_map(conn)
-                    user_tags = db_mod.user_tags_map(conn)
-                    mood_edits = db_mod.mood_edits_map(conn)
-                finally:
-                    conn.close()
-            mytags = {p: genremood_mod.mood_names((moods.get(p) or {}).get("m") or {},
-                                                  mood_edits.get(p))
-                         + user_tags.get(p, []) for p in paths}
+        # My Tags: dieselbe Zusammenstellung wie das Mood-Feld der Datei
+        # (_mytag_names()). None = Einstellung aus, My Tags bleiben unberuehrt.
+        # Tracks mit offenen Aenderungen in Rekordbox (Dialog) bleiben aussen vor.
+        mytags = _mytag_names(cfg, paths)
+        if mytags is not None:
+            blocked = _mytag_open_paths(cfg, paths)
+            mytags = {p: n for p, n in mytags.items() if p not in blocked}
         # Tracks, die Rekordbox noch nicht kennt, kommen wie ueber den DJ-Knopf
         # "Zu Rekordbox hinzufuegen" mit TrackTabs Beatgrid, Phrasen und Cues an
         # (ein Weg nach Rekordbox). Vorbereiten misst (ffmpeg), also ohne Lock.
@@ -4682,6 +5065,9 @@ class _Handler(BaseHTTPRequestHandler):
                     db_mod.mark_rekordbox_present(conn, result["added"])
                 finally:
                     conn.close()
+        if mytags is not None and not result.get("mytag_error"):
+            done = set(result.get("added") or []) | set(result.get("skipped") or [])
+            _mytag_set_base(cfg, {p: n for p, n in mytags.items() if p in done})
         names = list(db_mod.DJ_TRACK_FIELDS)
         for p, fields in (result.get("written") or {}).items():
             # Wie nach dem DJ-Knopf: Pruefsummen, Sperren, Praesenz.
@@ -5318,9 +5704,13 @@ class _Handler(BaseHTTPRequestHandler):
                     for i in todo:
                         i["kind"] = stemjob_mod.guess_kind(stem_meta.get(i["path"]), cfg)
                     if todo:
+                        stem_mytags = _mytag_items(cfg, [i["path"] for i in todo])
                         stem_result = rekordbox_mod.add_stems(
                             todo, {k: v for k, v in stem_meta.items() if v is not None},
-                            cues=(cfg.get("stems_rekordbox") or "cues") == "cues")
+                            cues=(cfg.get("stems_rekordbox") or "cues") == "cues",
+                            mytags=stem_mytags)
+                        _mytag_set_base(cfg, {p: stem_mytags[p]["names"]
+                                              for p in stem_result.get("mytags_ok") or [] if p in stem_mytags})
         except rekordbox_mod.RekordboxRunning as exc:
             self._json({"ok": False, "error": str(exc), "sticky": True}, 500)
             return
@@ -5970,6 +6360,16 @@ class _Handler(BaseHTTPRequestHandler):
                     finally:
                         conn.close()
 
+            # Music.app findet den Eintrag nur, solange die Datei noch an ihrem
+            # Platz liegt (siehe _post_trash()) -- deshalb vorher merken.
+            old_pids: list[str] = []
+            music_find_error = ""
+            if cfg.get("external_music") and trash_original and was_music_added:
+                try:
+                    old_pids = _music_find_pids(path, [row["title"] or "", Path(path).stem])
+                except Exception as exc:                 # noqa: BLE001
+                    music_find_error = str(exc)
+
             try:
                 outcome = convert_mod.convert_format(
                     path, target, cfg, db_fallback, trash_original=trash_original)
@@ -6037,10 +6437,10 @@ class _Handler(BaseHTTPRequestHandler):
             # komplett unangetastet, auch fuer eine vorher schon dort
             # bekannte Zeile.
             if cfg.get("external_music"):
-                title = row["title"] or Path(path).stem
                 try:
-                    if trash_original and was_music_added:
-                        media.remove_from_music_library(path, title)
+                    if old_pids:
+                        MUSIC_TAGS.forget(path)
+                        _music_delete_keeping(old_pids, new_path)
                     locations = media.add_to_music_library([new_path])
                     MUSIC_INDEX.invalidate()  # Pfade in Music.app geaendert -> Index veraltet (_music_dates_checked())
                     final_path = locations[0] if locations and locations[0] else new_path
@@ -6063,6 +6463,8 @@ class _Handler(BaseHTTPRequestHandler):
                     entry["music_relinked"] = True
                 except Exception as exc:                     # noqa: BLE001
                     entry["music_error"] = str(exc)
+                if music_find_error:
+                    entry["music_error"] = music_find_error
 
             # Rekordbox-Pfadkorrektur nur, wenn tatsaechlich etwas umgezogen
             # ist -- bleibt das Original stehen, gibt es dort nichts zu
@@ -6494,10 +6896,13 @@ class _Handler(BaseHTTPRequestHandler):
             with rekordbox_mod.backup_session(session):
                 for i in range(0, len(paths), 50):
                     chunk = [p for p in paths[i:i + 50] if p in rows]
+                    mytag_of = _mytag_items(cfg, chunk)
                     items = [{"path": p, "cues": None, "beats": None, "phrases": None,
-                              "audio_start_ms": 0, "tags": rows[p]} for p in chunk]
+                              "audio_start_ms": 0, "tags": rows[p], "mytags": mytag_of.get(p)}
+                             for p in chunk]
                     with self._rekordbox_lock:
                         result = rekordbox_mod.update_tracks(items)
+                    _mytag_base_from_results(cfg, items, result["results"])
                     for p, res in result["results"].items():
                         written.append(p)
                         if res.get("written"):
@@ -7202,17 +7607,22 @@ class _Handler(BaseHTTPRequestHandler):
             self._fail(f"Wellenform fehlgeschlagen: {exc}", 500)
             return None
         try:
+            mytags = _mytag_items(cfg, [path]).get(path)
             with self._rekordbox_lock:
                 if action == "add":
-                    return rekordbox_mod.add_track(path, row, prep["cues"], beats=prep["beats"],
-                                                   phrases=prep["phrases"], lead=prep["lead"],
-                                                   audio_start_ms=prep["audio_start_ms"],
-                                                   vocals=prep["vocals"])
-                tag_row = self._tag_row(path) if "tags" in names else None
-                return rekordbox_mod.update_track(path, cues=prep["cues"], beats=prep["beats"],
-                                                  phrases=prep["phrases"], tags=tag_row,
+                    res = rekordbox_mod.add_track(path, row, prep["cues"], beats=prep["beats"],
+                                                  phrases=prep["phrases"], lead=prep["lead"],
                                                   audio_start_ms=prep["audio_start_ms"],
-                                                  lead=prep["lead"], row=row, vocals=prep["vocals"])
+                                                  vocals=prep["vocals"], mytags=mytags)
+                else:
+                    tag_row = self._tag_row(path) if "tags" in names else None
+                    res = rekordbox_mod.update_track(path, cues=prep["cues"], beats=prep["beats"],
+                                                     phrases=prep["phrases"], tags=tag_row,
+                                                     audio_start_ms=prep["audio_start_ms"],
+                                                     lead=prep["lead"], row=row, vocals=prep["vocals"],
+                                                     mytags=mytags)
+            _mytag_base_from_results(cfg, [{"path": path, "mytags": mytags}], {path: res})
+            return res
         except rekordbox_mod.RekordboxRunning as exc:
             self._json({"ok": False, "error": str(exc), "sticky": True}, 409)
         except Exception as exc:                       # noqa: BLE001
@@ -7295,11 +7705,15 @@ class _Handler(BaseHTTPRequestHandler):
                 continue
             items.append({"path": p, **prep, "fields": fields, "row": row,
                           "tags": self._tag_row(p) if "tags" in fields else None})
+        mytag_of = _mytag_items(cfg, [it["path"] for it in items])
+        for it in items:
+            it["mytags"] = mytag_of.get(it["path"])
         result = {"results": {}, "errors": {}, "stopped": ""}
         if items:
             try:
                 with rekordbox_mod.backup_session(session), self._rekordbox_lock:
                     result = rekordbox_mod.update_tracks(items)
+                _mytag_base_from_results(cfg, items, result["results"])
             except rekordbox_mod.RekordboxRunning as exc:
                 self._json({"ok": False, "error": str(exc), "sticky": True}, 409)
                 return
@@ -7613,13 +8027,19 @@ class _Handler(BaseHTTPRequestHandler):
             self._fail(f"Analyse fehlgeschlagen: {exc}", 500)
             return
 
-        conn = db_mod.connect(cfg)
-        try:
-            edited = db_mod.mood_edit(conn, path)
-        finally:
-            conn.close()
+        file_mood = tags_mod.read_mood(path)
+        # Fremde Woerter im Mood-Feld werden vorher eigene Tags -- die Analyse
+        # ueberschreibt sie so nie (db.adopt_mood_field_tags()).
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                edited = db_mod.mood_edit(conn, path)
+                own_tags = (db_mod.adopt_mood_field_tags(conn, path, file_mood)
+                            if genremood_mod.write_mode(cfg) != "no" else db_mod.user_tags_of(conn, path))
+            finally:
+                conn.close()
         fields = genremood_mod.plan_fields(cfg, result, tags_mod.read_extra(path),
-                                           tags_mod.read_mood(path), edited)
+                                           file_mood, edited, own_tags)
         new_issues = None
         if fields:
             try:
@@ -7655,10 +8075,10 @@ class _Handler(BaseHTTPRequestHandler):
             if row is not None:
                 self._rebuild(cfg)
         if row is None:
-            self._json({**base, "row": None,
+            self._json({**base, "row": None, "user_tags": own_tags,
                         **({"issues": new_issues} if new_issues is not None else {})})
             return
-        self._json({**base, "row": compact,
+        self._json({**base, "row": compact, "user_tags": own_tags,
                     "music_queued": self._queue_music_tags(cfg, path, row, fields)})
 
     def _post_fix_tag_issues(self) -> None:

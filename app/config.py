@@ -795,6 +795,9 @@ def load() -> dict:
     _normalize_columns(cfg)
     _migrate_energy_comment(cfg)
     _migrate_autocue_conf(cfg)
+    # Stimmungs-Feld: frueher "tag" (immer schreiben), jetzt Ja / nur wenn leer / Nein.
+    if cfg.get("genremood_write_mood") == "tag":
+        cfg["genremood_write_mood"] = "yes"
     # "Nur Rekordbox" gibt es nicht mehr.
     if cfg.get("dj_waveform_source") == "rekordbox":
         cfg["dj_waveform_source"] = "fallback"

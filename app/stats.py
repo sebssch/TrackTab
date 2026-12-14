@@ -493,8 +493,17 @@ def library(cfg: dict, conn: sqlite3.Connection) -> dict:
             y, m = y - 1, 12
     month_axis.reverse()
 
+    in_music = conn.execute(
+        "SELECT COUNT(*) FROM music_added m WHERE m.path IN (SELECT path FROM files)").fetchone()[0]
+
     return {
         "total": total,
+        # Verteilung auf die Programme: wie viele TrackTab-Tracks dort stehen
+        # (Praesenz-Caches). Gesamtzahlen der Programme traegt der Server nach.
+        "sources": {
+            "music": {"tracktab": in_music, "library": None},
+            "rekordbox": {"tracktab": cover["in_rekordbox"], "collection": None},
+        },
         "size_bytes": size_sum,
         "duration_s": round(dur_sum),
         "avg_duration_s": round(dur_sum / dur_n) if dur_n else 0,

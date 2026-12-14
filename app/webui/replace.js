@@ -387,6 +387,7 @@ async function runTagSync(paths, quiet) {
     }
     const rb = data.rekordbox;
     if (rb) {
+      await reloadTagsAfterPull();
       if (rb.error) note(t("replace.rb_failed", {error: rb.error}), "soft");
       else if (rb.queued) noteRekordboxQueued({running: true, queued: rb.queued, pending: rb.pending}, quiet);
     }
@@ -937,29 +938,202 @@ async function runQuickFixPreview() {
 }
 
 // ── Einstellungen: Block "Ersetzungsregeln" ──────────────────────────────
-// Je Regel eine Karte: Kopfzeile (aktiv, Suchen → Ersetzen durch, Loeschen),
-// darunter die Felder und die Optionen als Chips (wie im Dialog).
+// Kompakte Liste (eine Zeile je Regel: aktiv, Begriffe -> Ersatz, Felder als
+// Kuerzel, Optionen, Treffer), darueber Suche, Filter und Sortierung. Nur die
+// geoeffnete Regel (rrOpen) zeigt den Editor (Eingaben + Feld-/Options-Chips +
+// Beispiele). Alle Zeilen arbeiten auf rrDraft (Index = data-rr), gespeichert
+// wird wie bisher ueber den Knopf bzw. den Speichern-Knopf des Dialogs.
+// Treffer: je Regel EINZELN gerechnet (ohne die Kette der anderen Regeln, auch
+// fuer abgeschaltete und ungespeicherte), im Leerlauf, Ergebnis je Signatur in
+// RR_HITS -- dieselbe Treffer-Regel wie ruleEval() (Ergebnis nicht leer, anders).
+var rrOpen;               // Index der geoeffneten Regel in rrDraft oder null
+var rrView;               // {q, filter, sort}
+var RR_HITS;              // Map Signatur -> {count, examples}
+var rrHitTimer;
+
+function rrSig(r) {
+  return JSON.stringify([String(r.terms || "").trim(), r.replace || "", r.fields, !!r.case, !!r.accents]);
+}
+// Kurzname eines Felds fuer die Zeile (voller Name im Tooltip).
+function rrFieldShort(key) { return t("settings.rr_short_" + key); }
+// Doppelte: gleiche Begriffe (Reihenfolge, Gross/Klein egal), gleicher Ersatz, gleiche Optionen.
+function rrDupKey(r) {
+  const terms = parseReplaceTerms(r.terms).map(x => x.mode + ":" + (r.case ? x.needle : x.needle.toLowerCase())).sort();
+  return terms.length ? JSON.stringify([terms, r.replace || "", !!r.case, !!r.accents]) : null;
+}
+function rrDupGroups() {
+  const m = new Map();
+  rrDraft.forEach((r, i) => {
+    const k = rrDupKey(r);
+    if (k) (m.get(k) || m.set(k, []).get(k)).push(i);
+  });
+  return [...m.values()].filter(g => g.length > 1);
+}
+// Treffer einer Regel ueber die Bibliothek: {count, examples: [{field, old, new}]} (max. 3 Beispiele).
+function rrCountHits(rule) {
+  const terms = parseReplaceTerms(rule.terms);
+  const out = {count: 0, examples: []};
+  if (!terms.length || !rule.fields.length || typeof DATA === "undefined") return out;
+  const opts = ruleOpts(rule), repl = rule.replace || "";
+  const fields = replaceFields().filter(f => rule.fields.includes(f.key));
+  const withTags = rule.fields.includes(REPLACE_TAGS_KEY);
+  for (const r of DATA) {
+    if (!r || r.removed || r.gone || r.ext || !r.p) continue;
+    let hit = null;
+    for (const f of fields) {
+      const cur = (r[f.rk] || "").trim();
+      if (!cur) continue;
+      const res = replaceInValue(cur, terms, repl, opts);
+      const nv = res.value.trim();
+      if (res.hits.length && nv && nv !== cur) { hit = {field: f.key, old: cur, new: nv}; break; }
+    }
+    if (!hit && withTags) {
+      for (const tag of USER_TAGS.get(r.p) || []) {
+        const res = replaceInValue(tag, terms, repl, opts);
+        const nv = res.value.trim().replace(/\s+/g, " ");
+        if (res.hits.length && nv && nv !== tag) { hit = {field: REPLACE_TAGS_KEY, old: tag, new: nv}; break; }
+      }
+    }
+    if (!hit) continue;
+    out.count++;
+    if (out.examples.length < 3) out.examples.push(hit);
+  }
+  return out;
+}
+function rrHitsOf(r) { return RR_HITS ? RR_HITS.get(rrSig(r)) : null; }
+// Fehlende Trefferzahlen im Leerlauf nachrechnen, je Regel ein Schritt.
+function rrScheduleHits() {
+  if (!RR_HITS) RR_HITS = new Map();
+  clearTimeout(rrHitTimer);
+  const step = () => {
+    if (!document.getElementById("rrRows") || !rrDraft) return;
+    const i = rrDraft.findIndex(r => !RR_HITS.has(rrSig(r)));
+    if (i < 0) {
+      // Fertig: Zaehler der Filter und (bei Sortierung nach Treffern) die Liste nachziehen.
+      rrRenderTabs();
+      if (rrView.sort === "hits" && !document.getElementById("rrRows").contains(document.activeElement)) redrawReplaceRules();
+      return;
+    }
+    RR_HITS.set(rrSig(rrDraft[i]), rrCountHits(rrDraft[i]));
+    rrUpdateRow(i);
+    rrHitTimer = setTimeout(() => {
+      if (typeof requestIdleCallback === "function") requestIdleCallback(step, {timeout: 500}); else step();
+    }, 0);
+  };
+  rrHitTimer = setTimeout(step, 30);
+}
+
 function renderReplaceRulesBlock() {
   rrDraft = (schema.replace_rules || replaceRules()).map(normalizeRule);
+  rrOpen = null;
+  if (!rrView) rrView = {q: "", filter: "all", sort: "order"};
+  RR_HITS = new Map();   // Bibliothek kann sich seit dem letzten Oeffnen geaendert haben
   return `<div class="setgroup" data-sg="replacerules">
     <div class="sethead"><div class="sethead-top"><b>${esc(t("settings.replace_rules_title"))}</b></div></div>
     <div class="setbody">
       <div class="sethint">${esc(t("settings.replace_rules_note"))}</div>
       <div class="setpad">
-        <div id="rrRows"></div>
-        <div class="setactions">
+        <div class="rrtools">
+          <input type="search" id="rrSearch" placeholder="${esc(t("settings.rr_search"))}" value="${esc(rrView.q)}">
+          <select id="rrSort" title="${esc(t("settings.rr_sort"))}">
+            ${["order", "hits", "az"].map(k => `<option value="${k}"${rrView.sort === k ? " selected" : ""}>${esc(t("settings.rr_sort_" + k))}</option>`).join("")}
+          </select>
           <button class="act" id="btnAddRule"><span class="btnicon">${SVG(LUCIDE_ICONS["plus"])}</span> ${esc(t("settings.rr_add"))}</button>
-          <button class="act" id="btnSaveRules"><span class="btnicon">${ICONS.save}</span> ${esc(t("settings.rr_save"))}</button>
         </div>
-        <div id="rrStatus"></div>
+        <div class="rrtabs" id="rrTabs"></div>
+        <div id="rrDups"></div>
+        <div class="rrlist">
+          <div class="rrhead"><span></span><span>${esc(t("settings.rr_col_rule"))}</span><span>${esc(t("replace.fields_label"))}</span>
+            <span></span><span class="rrhits">${esc(t("settings.rr_col_hits"))}</span><span></span></div>
+          <div id="rrRows"></div>
+        </div>
+        <div class="setactions">
+          <button class="act" id="btnSaveRules"><span class="btnicon">${ICONS.save}</span> ${esc(t("settings.rr_save"))}</button>
+          <span id="rrStatus"></span>
+        </div>
       </div>
     </div>
   </div>`;
 }
-function rrRowHtml(r, i) {
-  return `<div class="rrcard${r.on ? "" : " off"}" data-rr="${i}">
+function rrMatchesView(r, i, dupIdx) {
+  const q = rrView.q.trim().toLowerCase();
+  if (q && !`${r.terms} ${r.replace}`.toLowerCase().includes(q)) return false;
+  const f = rrView.filter, h = rrHitsOf(r);
+  if (f === "on") return r.on;
+  if (f === "off") return !r.on;
+  if (f === "hits") return !!(h && h.count);
+  if (f === "dead") return !!(h && !h.count);
+  if (f === "dup") return dupIdx.has(i);
+  if (f.startsWith("f:")) return r.fields.includes(f.slice(2));
+  return true;
+}
+function rrRenderTabs() {
+  const host = document.getElementById("rrTabs");
+  if (!host) return;
+  const dupIdx = new Set(rrDupGroups().flat());
+  const known = rrDraft.map(rrHitsOf);
+  const cnt = {
+    all: rrDraft.length, on: rrDraft.filter(r => r.on).length, off: rrDraft.filter(r => !r.on).length,
+    hits: known.filter(h => h && h.count).length, dead: known.filter(h => h && !h.count).length, dup: dupIdx.size,
+  };
+  const tab = (k, label, n) => `<button type="button" class="rpchip${rrView.filter === k ? " on" : ""}" data-rrt="${k}">` +
+    `${esc(label)}${n == null ? "" : ` <span class="rrtabn">${n}</span>`}</button>`;
+  host.innerHTML = ["all", "on", "off", "hits", "dead", "dup"]
+      .filter(k => k === "all" || k === rrView.filter || cnt[k])
+      .map(k => tab(k, t("settings.rr_filter_" + k), cnt[k])).join("") +
+    `<span class="rpchipsep"></span>` +
+    replaceFieldKeys().filter(k => rrDraft.some(r => r.fields.includes(k)) || rrView.filter === "f:" + k)
+      .map(k => tab("f:" + k, replaceFieldLabel(k), null)).join("");
+  const dups = rrDupGroups();
+  const bar = document.getElementById("rrDups");
+  bar.innerHTML = dups.length ? `<div class="rrdupbar"><span class="btnicon">${SVG(LUCIDE_ICONS["copy"])}</span>
+      <span>${esc(t("settings.rr_dups", {count: dups.length}))}</span>
+      <button class="act" id="rrMerge">${esc(t("settings.rr_merge"))}</button></div>` : "";
+  if (dups.length) document.getElementById("rrMerge").onclick = rrMergeDups;
+}
+function rrTermsHtml(r) {
+  const terms = parseReplaceTerms(r.terms);
+  if (!terms.length) return `<span class="rrempty">${esc(t("settings.rr_empty_terms"))}</span>`;
+  return terms.map(x => `<span class="rrterm">${esc(x.mode === "part" ? `*${x.needle}*` : x.mode === "prefix" ? `${x.needle}*`
+    : x.mode === "suffix" ? `*${x.needle}` : x.needle)}</span>`).join("");
+}
+function rrHitCellHtml(r) {
+  const h = rrHitsOf(r);
+  if (!h) return `<span class="rrhitn wait">…</span>`;
+  if (!h.count) return `<span class="rrhitn none" title="${esc(t("settings.rr_hits_none"))}">–</span>`;
+  const saved = r.id && r.on && replaceRules().some(s => s.id === r.id && s.on && rrSig(s) === rrSig(r));
+  return saved
+    ? `<button type="button" class="rrhitn link" data-rrshow="${esc(r.id)}" title="${esc(t("settings.rr_hits_show"))}">${h.count}</button>`
+    : `<span class="rrhitn" title="${esc(t("settings.rr_hits_unsaved"))}">${h.count}</span>`;
+}
+function rrSummaryHtml(r, i, dup) {
+  const all = replaceFieldKeys().every(k => r.fields.includes(k));
+  const fields = all ? `<span class="rrf">${esc(t("settings.rr_short_all"))}</span>`
+    : r.fields.map(k => `<span class="rrf">${esc(rrFieldShort(k))}</span>`).join("");
+  const opts = replaceOptionDefs().filter(o => r[o.key]).map(o => `<span class="rrf" title="${esc(o.label)}">${esc(o.short)}</span>`).join("");
+  const open = rrOpen === i;
+  return `<div class="rrrow${r.on ? "" : " off"}${open ? " open" : ""}" data-rrrow="${i}">
+    <input type="checkbox" data-rron${r.on ? " checked" : ""} title="${esc(t("settings.rr_on"))}">
+    <div class="rrsum">${rrTermsHtml(r)}<span class="rrarrow">→</span>${r.replace
+      ? `<b class="rrrepl">${esc(r.replace)}</b>` : `<span class="rrremove">${esc(t("replace.remove_label"))}</span>`}${dup
+      ? ` <span class="rrdupmark" title="${esc(t("settings.rr_dup_tip"))}">${SVG(LUCIDE_ICONS["copy"])}</span>` : ""}</div>
+    <div class="rrfields" title="${esc(replaceFieldsLabel(r.fields))}">${r.fields.length ? fields : `<span class="rrempty">${esc(t("settings.rr_no_fields"))}</span>`}</div>
+    <div class="rropts">${opts}</div>
+    <div class="rrhits" data-rrhits>${rrHitCellHtml(r)}</div>
+    <span class="rrchev">${SVG(LUCIDE_ICONS[open ? "chevron-up" : "chevron-down"])}</span>
+  </div>`;
+}
+function rrExamplesHtml(r) {
+  const h = rrHitsOf(r);
+  if (!h) return `<div class="rrex dim">${esc(t("settings.rr_counting"))}</div>`;
+  if (!h.count) return `<div class="rrex dim">${esc(t("settings.rr_hits_none"))}</div>`;
+  return `<div class="rrex"><span class="dim">${esc(t("settings.rr_examples", {count: h.count}))}</span>` +
+    h.examples.map(e => `<div class="rrexline"><span class="dim">${esc(replaceFieldLabel(e.field))}</span>
+      <mark class="rpold">${esc(e.old)}</mark><span class="dim">→</span><mark class="rpnew">${esc(e.new)}</mark></div>`).join("") + `</div>`;
+}
+function rrEditorHtml(r, i) {
+  return `<div class="rreditor" data-rred="${i}">
     <div class="rrline">
-      <input type="checkbox" data-rf="on"${r.on ? " checked" : ""} title="${esc(t("settings.rr_on"))}">
       <input type="text" data-rf="terms" value="${esc(r.terms || "")}" placeholder="${esc(t("replace.find_placeholder"))}">
       <span class="rrarrow">→</span>
       <input type="text" data-rf="replace" value="${esc(r.replace || "")}" placeholder="${esc(t("replace.with_placeholder"))}">
@@ -969,43 +1143,129 @@ function rrRowHtml(r, i) {
       <div class="rpchips" data-rr-fields>${fieldChipsHtml("rrf", r.fields)}</div></div>
     <div class="rrgroup"><span class="rrlabel">${esc(t("replace.options_label"))}</span>
       <div class="rpchips" data-rr-options>${optionChipsHtml("rro", r)}</div></div>
+    <div data-rrex>${rrExamplesHtml(r)}</div>
   </div>`;
 }
 function redrawReplaceRules() {
   const host = document.getElementById("rrRows");
   if (!host) return;
-  host.innerHTML = rrDraft.length ? rrDraft.map(rrRowHtml).join("")
-    : `<div class="rpempty">${esc(t("settings.rr_none"))}</div>`;
-  host.querySelectorAll(".rrcard").forEach(card => {
-    const i = +card.dataset.rr;
-    card.querySelectorAll("[data-rf]").forEach(el => {
-      const f = el.dataset.rf;
-      if (f === "remove") el.onclick = () => { rrDraft.splice(i, 1); redrawReplaceRules(); };
-      else if (el.type === "checkbox") el.onchange = () => { rrDraft[i][f] = el.checked; card.classList.toggle("off", !el.checked); };
-      else el.oninput = () => { rrDraft[i][f] = el.value; };
-    });
-    card.querySelector("[data-rr-fields]").onclick = e => {
-      const el = e.target.closest(".rpchip");
-      if (!el) return;
-      rrDraft[i].fields = toggleFieldSelection(rrDraft[i].fields, el, "rrf");
-      card.querySelector("[data-rr-fields]").innerHTML = fieldChipsHtml("rrf", rrDraft[i].fields);
-    };
-    card.querySelector("[data-rr-options]").onclick = e => {
-      const el = e.target.closest(".rpchip");
-      if (!el) return;
-      rrDraft[i][el.dataset.rro] = !rrDraft[i][el.dataset.rro];
-      card.querySelector("[data-rr-options]").innerHTML = optionChipsHtml("rro", rrDraft[i]);
-    };
+  rrRenderTabs();
+  if (!rrDraft.length) { host.innerHTML = `<div class="rpempty">${esc(t("settings.rr_none"))}</div>`; return; }
+  const dupIdx = new Set(rrDupGroups().flat());
+  let idx = rrDraft.map((r, i) => i).filter(i => i === rrOpen || rrMatchesView(rrDraft[i], i, dupIdx));
+  if (rrView.sort === "hits") {
+    const n = i => { const h = rrHitsOf(rrDraft[i]); return h ? h.count : -1; };
+    idx.sort((a, b) => n(b) - n(a) || a - b);
+  } else if (rrView.sort === "az") {
+    idx.sort((a, b) => cmpText(rrDraft[a].terms.trim(), rrDraft[b].terms.trim()) || a - b);
+  }
+  host.innerHTML = idx.length
+    ? idx.map(i => rrSummaryHtml(rrDraft[i], i, dupIdx.has(i)) + (rrOpen === i ? rrEditorHtml(rrDraft[i], i) : "")).join("")
+    : `<div class="rpempty">${esc(t("settings.rr_no_match"))}</div>`;
+  const ed = host.querySelector(".rreditor");
+  if (ed) rrWireEditor(ed, +ed.dataset.rred);
+  rrScheduleHits();
+}
+// Nur die Zeile i (und ihr Editor-Beispiel) neu -- beim Tippen bleibt der Fokus im Editor.
+function rrUpdateRow(i) {
+  const row = document.querySelector(`#rrRows [data-rrrow="${i}"]`);
+  if (!row) return;
+  const dupIdx = new Set(rrDupGroups().flat());
+  const tmp = document.createElement("div");
+  tmp.innerHTML = rrSummaryHtml(rrDraft[i], i, dupIdx.has(i));
+  row.replaceWith(tmp.firstElementChild);
+  const ex = document.querySelector(`#rrRows [data-rred="${i}"] [data-rrex]`);
+  if (ex) ex.innerHTML = rrExamplesHtml(rrDraft[i]);
+}
+function rrChanged(i) {
+  rrUpdateRow(i);
+  rrRenderTabs();
+  rrScheduleHits();
+}
+function rrWireEditor(ed, i) {
+  ed.querySelectorAll("[data-rf]").forEach(el => {
+    const f = el.dataset.rf;
+    if (f === "remove") el.onclick = () => { rrDraft.splice(i, 1); rrOpen = null; redrawReplaceRules(); };
+    else el.oninput = () => { rrDraft[i][f] = el.value; rrChanged(i); };
   });
+  ed.querySelector("[data-rr-fields]").onclick = e => {
+    const el = e.target.closest(".rpchip");
+    if (!el) return;
+    rrDraft[i].fields = toggleFieldSelection(rrDraft[i].fields, el, "rrf");
+    ed.querySelector("[data-rr-fields]").innerHTML = fieldChipsHtml("rrf", rrDraft[i].fields);
+    rrChanged(i);
+  };
+  ed.querySelector("[data-rr-options]").onclick = e => {
+    const el = e.target.closest(".rpchip");
+    if (!el) return;
+    rrDraft[i][el.dataset.rro] = !rrDraft[i][el.dataset.rro];
+    ed.querySelector("[data-rr-options]").innerHTML = optionChipsHtml("rro", rrDraft[i]);
+    rrChanged(i);
+  };
+}
+// Doppelte zusammenfuehren: erste Regel je Gruppe bleibt, Felder vereinigt, aktiv wenn eine aktiv war.
+function rrMergeDups() {
+  const drop = new Set();
+  for (const g of rrDupGroups()) {
+    const keep = rrDraft[g[0]];
+    const fields = new Set(keep.fields);
+    for (const i of g.slice(1)) {
+      rrDraft[i].fields.forEach(k => fields.add(k));
+      keep.on = keep.on || rrDraft[i].on;
+      drop.add(i);
+    }
+    keep.fields = replaceFieldKeys().filter(k => fields.has(k));
+  }
+  rrDraft = rrDraft.filter((r, i) => !drop.has(i));
+  rrOpen = null;
+  if (rrView.filter === "dup") rrView.filter = "all";
+  redrawReplaceRules();
+  const st = document.getElementById("rrStatus");
+  st.textContent = t("settings.rr_merged", {count: drop.size}); st.className = "";
+}
+function rrShowIssues(id) {
+  document.getElementById("btnCloseSettings").click();
+  if (state.layout !== "edit") applyLayout("edit");
+  selectView("tag_issues");
+  state.tagIssueFilter = "rule:" + id;
+  saveFilters(); render();
 }
 function wireReplaceRulesBlock() {
   const add = document.getElementById("btnAddRule");
   if (!add) return;
   add.onclick = () => {
     rrDraft.push({id: "", on: true, terms: "", fields: replaceFieldKeys(), replace: "", case: false, accents: false});
+    rrOpen = rrDraft.length - 1;
+    rrView.q = ""; rrView.filter = "all";
+    document.getElementById("rrSearch").value = "";
     redrawReplaceRules();
-    const inputs = document.querySelectorAll('#rrRows [data-rf="terms"]');
-    if (inputs.length) inputs[inputs.length - 1].focus();
+    const inp = document.querySelector('#rrRows .rreditor [data-rf="terms"]');
+    if (inp) { inp.scrollIntoView({block: "nearest"}); inp.focus(); }
+  };
+  document.getElementById("rrSearch").oninput = e => { rrView.q = e.target.value; redrawReplaceRules(); };
+  document.getElementById("rrSort").onchange = e => { rrView.sort = e.target.value; redrawReplaceRules(); };
+  document.getElementById("rrTabs").onclick = e => {
+    const b = e.target.closest("[data-rrt]");
+    if (!b) return;
+    rrView.filter = rrView.filter === b.dataset.rrt && b.dataset.rrt !== "all" ? "all" : b.dataset.rrt;
+    redrawReplaceRules();
+  };
+  const rows = document.getElementById("rrRows");
+  rows.onchange = e => {
+    if (!e.target.matches("[data-rron]")) return;
+    const i = +e.target.closest("[data-rrrow]").dataset.rrrow;
+    rrDraft[i].on = e.target.checked;
+    rrChanged(i);
+  };
+  rows.onclick = e => {
+    const show = e.target.closest("[data-rrshow]");
+    if (show) { rrShowIssues(show.dataset.rrshow); return; }
+    if (e.target.matches("[data-rron]")) return;
+    const row = e.target.closest("[data-rrrow]");
+    if (!row) return;
+    const i = +row.dataset.rrrow;
+    rrOpen = rrOpen === i ? null : i;
+    redrawReplaceRules();
   };
   document.getElementById("btnSaveRules").onclick = saveReplaceRulesFromSettings;
   redrawReplaceRules();
@@ -1022,7 +1282,8 @@ async function saveReplaceRulesFromSettings() {
   try {
     const rules = await postReplaceRules(rrDraft);
     schema.replace_rules = rules;
-    rrDraft = rules.map(r => ({...r}));
+    rrDraft = rules.map(r => ({...r, fields: r.fields.slice()}));
+    rrOpen = null;
     redrawReplaceRules();
     st.textContent = t("settings.rr_saved");
     return true;

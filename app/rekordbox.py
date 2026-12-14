@@ -1388,8 +1388,32 @@ def _grid_from_start(beats: list[list], audio_start_ms: int = 0) -> list[list]:
     return head + beats
 
 
+def _update_mytags(db, content, mytags: dict, now, cache: dict) -> dict:
+    """My Tags eines Tracks beim Update abgleichen (wie add_tracks_to_playlist()).
+    mytags = {"category": Spaltenname, "names": [...]}. Kategorie und ihre Tags je
+    Sitzung nur einmal lesen ('cache'). Fehler (Spalte fehlt) kosten nur die My
+    Tags, nie den Track: Rueckgabe {"added", "removed"} oder {"error"}."""
+    try:
+        name = str(mytags.get("category") or "TrackTab")
+        if cache.get("name") != name:
+            cache.clear()
+            cache["name"] = name
+            try:
+                cache["category"] = _mytag_category(db, name)
+                cache["children"] = _mytag_children(db, cache["category"])
+            except MyTagCategoryNotFound as exc:
+                cache["error"] = str(exc)
+        if cache.get("error"):
+            return {"error": cache["error"]}
+        return _sync_mytags(db, cache["category"], cache["children"], content,
+                            list(mytags.get("names") or []), now)
+    except Exception as exc:                          # noqa: BLE001
+        return {"error": str(exc)[:300]}
+
+
 def _update_in(db, path: str, cues, beats, phrases, now, tags=None,
-               authored: dict | None = None, row=None, made: list | None = None) -> dict:
+               authored: dict | None = None, row=None, made: list | None = None,
+               mytags: dict | None = None, mytag_cache: dict | None = None) -> dict:
     """Kern von update_track() in einer offenen Sitzung, ohne commit. beats schon
     ueber _grid_from_start() auf Rekordbox' Achse. authored (_prepare_new_track()):
     eigene Analysedateien fuer einen Track, den Rekordbox noch nicht analysiert hat --
@@ -1440,7 +1464,12 @@ def _update_in(db, path: str, cues, beats, phrases, now, tags=None,
     if ([w for w in written if w != "tags"] and was_analysed
             and not int(content.Analysed) & _ANALYSIS_LOCK_BIT):
         _touch(db, [content], now, Analysed=int(content.Analysed) | _ANALYSIS_LOCK_BIT)
-    return {"written": written, "skipped": skipped}
+    out = {"written": written, "skipped": skipped}
+    # My Tags bewusst NICHT in 'written' (kein DJ-Feld, kein rb_base/Snapshot).
+    if mytags is not None:
+        out["mytags"] = _update_mytags(db, content, mytags, now,
+                                       mytag_cache if mytag_cache is not None else {})
+    return out
 
 
 def _prepare_update(path: str, beats, phrases, lead: int | None, audio_start_ms: int,
@@ -1458,7 +1487,7 @@ def _prepare_update(path: str, beats, phrases, lead: int | None, audio_start_ms:
 def update_track(path: str, *, cues: list[dict] | None = None,
                  beats: list[list] | None = None, phrases: list[dict] | None = None,
                  audio_start_ms: int = 0, tags=None, lead: int | None = None, row=None,
-                 vocals: bytes | None = None) -> dict:
+                 vocals: bytes | None = None, mytags: dict | None = None) -> dict:
     """
     Schreibt Bearbeitungen aus der DJ-Ansicht nach Rekordbox. Alle Zeiten schon auf
     Rekordbox' Achse; None = Feld nicht anfassen. beats: [[ms, Nummer, BPM], ...].
@@ -1469,6 +1498,7 @@ def update_track(path: str, *, cues: list[dict] | None = None,
     sonst stehen Grid und Phrasen in "skipped".
     audio_start_ms: wo der Ton auf Rekordbox' Achse beginnt, siehe _grid_from_start().
     vocals: Vocal-Stufen (PVDI, vocals.py) auf Rekordbox' Achse.
+    mytags: {"category", "names"} = My Tags abgleichen (_update_mytags()), None = nicht.
     Viele Tracks auf einmal: update_tracks().
     """
     _check_writable()
@@ -1481,7 +1511,7 @@ def update_track(path: str, *, cues: list[dict] | None = None,
         made: list[Path] = []
         try:
             result = _update_in(db, path, cues, beats, phrases, datetime.datetime.now(), tags,
-                                prep, row, made)
+                                prep, row, made, mytags)
             db.commit()
         except Exception:
             for folder in made:
@@ -1497,7 +1527,8 @@ def update_tracks(items: list[dict]) -> dict:
     update_track() fuer viele Tracks in EINER Sitzung: einmal oeffnen, einmal
     sichern, je Track eine eigene Transaktion (wie rbxport: ein Fehler kostet nur
     diesen Track, und pyrekordbox' commit() prueft vor jedem Track erneut, ob
-    Rekordbox gestartet wurde). items: {path, cues, beats, phrases, audio_start_ms}.
+    Rekordbox gestartet wurde). items: {path, cues, beats, phrases, audio_start_ms, mytags}
+    (mytags siehe update_track()).
     Liefert {"results": {pfad: {written, skipped}}, "errors": {pfad: meldung},
     "stopped": meldung oder ""} -- "stopped": Rekordbox laeuft, Rest nicht geschrieben.
     """
@@ -1508,14 +1539,15 @@ def update_tracks(items: list[dict]) -> dict:
         prep = _prepare_update(item["path"], item.get("beats"), item.get("phrases"),
                                item.get("lead"), item.get("audio_start_ms") or 0, item.get("vocals"))
         prepared.append((item["path"], item.get("cues"), prep["beats"], item.get("phrases"),
-                         item.get("tags"), prep, item.get("row")))
+                         item.get("tags"), prep, item.get("row"), item.get("mytags")))
 
     def _run(db):
         import datetime
         results: dict = {}
         errors: dict = {}
         stopped = ""
-        for path, cues, beats, phrases, tags, prep, row in prepared:
+        mytag_cache: dict = {}
+        for path, cues, beats, phrases, tags, prep, row, mytags in prepared:
             if path in results:
                 continue
             made: list[Path] = []
@@ -1524,7 +1556,7 @@ def update_tracks(items: list[dict]) -> dict:
                     raise RekordboxRunning(
                         "Rekordbox wurde zwischendurch gestartet. Rekordbox beenden und erneut versuchen.")
                 results[path] = _update_in(db, path, cues, beats, phrases, datetime.datetime.now(),
-                                           tags, prep, row, made)
+                                           tags, prep, row, made, mytags, mytag_cache)
                 db.commit()
             except RekordboxRunning as exc:
                 for folder in made:
@@ -1708,7 +1740,8 @@ def _new_track_skipped(prep: dict, written: list[str]) -> list[str]:
 
 def add_track(path: str, row, cues: list[dict] | None, *, beats: list[list] | None = None,
               phrases: list[dict] | None = None, lead: int | None = None,
-              audio_start_ms: int = 0, vocals: bytes | None = None) -> dict:
+              audio_start_ms: int = 0, vocals: bytes | None = None,
+              mytags: dict | None = None) -> dict:
     """Nimmt einen Track in die Rekordbox-Sammlung auf (keine Playlist), mit Tags aus
     unserer DB-Zeile und unseren Cues. Mit beats und bekanntem lead (Samples,
     anlzwrite.lead_samples()) auch mit eigenen Analysedateien und Cover, Rekordbox muss
@@ -1725,13 +1758,18 @@ def add_track(path: str, row, cues: list[dict] | None, *, beats: list[list] | No
             return {"added": False, "written": [], "skipped": []}
         made: list[Path] = []
         try:
-            _, written = _insert_track(db, path, row, cues, prep, made)
+            content, written = _insert_track(db, path, row, cues, prep, made)
+            out = {"added": True, "written": written, "skipped": _new_track_skipped(prep, written)}
+            if mytags is not None:
+                import datetime
+                db.flush()
+                out["mytags"] = _update_mytags(db, content, mytags, datetime.datetime.now(), {})
             db.commit()
         except Exception:
             for folder in made:
                 shutil.rmtree(folder, ignore_errors=True)
             raise
-        return {"added": True, "written": written, "skipped": _new_track_skipped(prep, written)}
+        return out
 
     return _with_malformed_retry(pyrekordbox_mod, _run)
 
@@ -1790,6 +1828,25 @@ def content_present(path: str) -> bool:
             lambda db: _live_content(db, path) is not None))
     except Exception:                                  # noqa: BLE001
         return False
+
+
+def collection_count() -> int | None:
+    """Anzahl lebender Tracks in der Rekordbox-Sammlung (Statistik). Ueber die
+    gecachte Verbindung, ohne Sicherung wie collection_paths(). None bei
+    jedem Fehler -- die Statistik laesst die Zahl dann weg."""
+    try:
+        pyrekordbox_mod = _import_pyrekordbox()
+
+        def count(db):
+            query = db.get_content()
+            try:
+                return int(query.filter_by(rb_local_deleted=0).count())
+            except Exception:                          # noqa: BLE001
+                return sum(1 for c in query if _live(c))
+
+        return _query_cached(pyrekordbox_mod, count)
+    except Exception:                                  # noqa: BLE001
+        return None
 
 
 def master_db_mtime() -> float | None:
@@ -2073,6 +2130,21 @@ def _rb_tag_values() -> dict:
         albums = {a.ID: a.Name for a in db.get_album() if _live(a)}
         genres = {g.ID: g.Name for g in db.get_genre() if _live(g)}
         keys = {k.ID: k.ScaleName for k in db.get_key() if _live(k)}
+        # My Tags je Track und Spalte (Namen kleingeschrieben), fuer tag_diff_map().
+        my_cats: dict = {}
+        my_tags: dict = {}
+        for t in db.get_my_tag():
+            if not _live(t):
+                continue
+            if t.Attribute == _RB_MYTAG_CATEGORY and str(t.ParentID) == "root":
+                my_cats[str(t.ID)] = (t.Name or "").strip().casefold()
+            elif t.Attribute == _RB_MYTAG_TAG and (t.Name or "").strip():
+                my_tags[str(t.ID)] = (str(t.ParentID), t.Name.strip().casefold(), t.Name.strip())
+        song_tags: dict = {}
+        for s in db.get_my_tag_songs():
+            hit = my_tags.get(str(s.MyTagID)) if _live(s) else None
+            if hit and hit[0] in my_cats:
+                song_tags.setdefault(str(s.ContentID), {}).setdefault(my_cats[hit[0]], {})[hit[1]] = hit[2]
         out: dict = {}
         stamps: dict = {}
         for c in db.get_content():
@@ -2086,15 +2158,29 @@ def _rb_tag_values() -> dict:
                          "composer": _tag_norm(artists.get(c.ComposerID)), "comment": _tag_norm(c.Commnt),
                          "year": str(c.ReleaseYear) if c.ReleaseYear else "",
                          "key": tags_mod.normalize_key(keys.get(c.KeyID) or ""),
-                         "bpm": (c.BPM or 0) / 100}
-        return out, stamps
+                         "bpm": (c.BPM or 0) / 100,
+                         "mytags": song_tags.get(str(c.ID), {})}
+        return out, (stamps, set(my_cats.values()))
 
     try:
-        value, stamps = _query_cached(_import_pyrekordbox(), _query)
+        value, (stamps, my_cats) = _query_cached(_import_pyrekordbox(), _query)
     except Exception:                                   # noqa: BLE001
         return {}
-    _rb_tags_cache.update(stamp=stamp, value=value, stamps=stamps)
+    _rb_tags_cache.update(stamp=stamp, value=value, stamps=stamps, mytag_categories=my_cats)
     return value
+
+
+def mytag_values(category: str) -> dict | None:
+    """{pfad: {name_klein: Name}} der My Tags in einer Spalte fuer alle lebenden
+    Tracks (aus demselben Durchlauf wie _rb_tag_values()). None = Rekordbox nicht
+    lesbar oder die Spalte gibt es dort nicht."""
+    have = _rb_tag_values()
+    if not have:
+        return None
+    cat = (category or "").strip().casefold()
+    if cat not in (_rb_tags_cache.get("mytag_categories") or set()):
+        return None
+    return {p: dict((v.get("mytags") or {}).get(cat, {})) for p, v in have.items()}
 
 
 def track_stamps() -> dict:
@@ -2110,8 +2196,13 @@ def track_stamps() -> dict:
 
 def tag_diff_map(rows: dict) -> dict:
     """{pfad: [Felder]} der Tracks, deren Metadaten in Rekordbox von TrackTab abweichen.
-    rows: Pfad -> Zeile mit TAG_FIELDS. Nur Tracks in der Sammlung."""
+    rows: Pfad -> Zeile mit TAG_FIELDS. Nur Tracks in der Sammlung.
+    Traegt die Zeile "mytags" (Namensliste) und "mytag_category" (server._tag_rows(),
+    nur bei eingeschalteter Einstellung), zaehlt eine abweichende My-Tag-Spalte als
+    Feld "mytags" -- Gross/Klein egal, Reihenfolge egal. Gibt es die Spalte in
+    Rekordbox nicht, wird nicht verglichen (sonst bliebe die Abweichung fuer immer)."""
     have = _rb_tag_values()
+    categories = _rb_tags_cache.get("mytag_categories") or set()
     out: dict = {}
     for path, row in rows.items():
         mine, theirs = _tag_wanted(row), have.get(path)
@@ -2121,6 +2212,12 @@ def tag_diff_map(rows: dict) -> dict:
             abs(mine[f] - theirs[f]) >= _BPM_TOLERANCE if f == "bpm" else mine[f] != theirs[f])]
         if "bpm" in diff and bpm_half_double(mine["bpm"], theirs["bpm"]):
             diff[diff.index("bpm")] = "bpm_half"
+        names = row.get("mytags") if isinstance(row, dict) else None
+        category = str((row.get("mytag_category") if isinstance(row, dict) else "") or "").strip().casefold()
+        if names is not None and category in categories:
+            want = {str(n).strip().casefold() for n in names if str(n).strip()}
+            if want != set((theirs.get("mytags") or {}).get(category, {})):
+                diff.append("mytags")
         if diff:
             out[path] = diff
     return out
@@ -2271,6 +2368,19 @@ def _sync_mytags(db, category, children: dict, content, names: list[str], now) -
             UUID=str(uuid4()), created_at=now, updated_at=now))
         added += 1
     _soft_delete(db, stale, now)
+    # Tags der TrackTab-Spalte, die danach keinem Track mehr zugeordnet sind
+    # (eigener Tag entfernt/umbenannt), ebenfalls weich loeschen -- sonst sammeln
+    # sich in Rekordbox' My-Tag-Liste leere Eintraege. Nur die eben geloesten.
+    if stale:
+        db.flush()
+        for tag_id in {str(link.MyTagID) for link in stale}:
+            if any(_live(s) for s in db.get_my_tag_songs(MyTagID=tag_id)):
+                continue
+            tag = by_id.get(tag_id)
+            if tag is None or not _live(tag):
+                continue
+            _soft_delete(db, [tag], now)
+            children.pop((tag.Name or "").strip().casefold(), None)
     return {"added": added, "removed": len(stale)}
 
 
@@ -2558,7 +2668,9 @@ def add_tracks_to_playlist(paths: list[str], playlist_name: str,
                     content = _add_content_fresh(
                         db, path, **_content_tag_kwargs(db, metadata.get(path)))
                     created.append(path)
-                if category is not None:
+                # Pfad fehlt in mytags = offene Aenderung in Rekordbox (server.
+                # _mytag_open_paths()): My Tags dort nicht anfassen.
+                if category is not None and path in mytags:
                     # Eigener try: ein Fehler bei den My Tags soll den Track
                     # nicht aus der Playlist halten.
                     try:
@@ -3360,7 +3472,8 @@ def _clone_cues(db, source, content) -> int:
     return n
 
 
-def add_stems(items: list[dict], metadata: dict, cues: bool = True) -> dict:
+def add_stems(items: list[dict], metadata: dict, cues: bool = True,
+              mytags: dict | None = None) -> dict:
     """
     Nimmt freigegebene Stem-Dateien in die Rekordbox-Sammlung auf: neue
     DjmdContent-Zeile (Tags aus unserer DB-Zeile, BPM/Tonart/Dauer vom
@@ -3373,6 +3486,7 @@ def add_stems(items: list[dict], metadata: dict, cues: bool = True) -> dict:
     Stem-Pfad -> unsere DB-Zeile (wie bei add_tracks_to_playlist()).
     'cues': Hot/Memory Cues und Loops mit uebernehmen (Einstellung
     stems_rekordbox); ohne bleiben die Cue-Listen der ANLZ-Dateien leer.
+    'mytags': Stem-Pfad -> {"category", "names"} (wie update_track()), None = keine.
 
     Liefert {"added": [...], "skipped": [...], "errors": {pfad: meldung},
     "grid": {pfad: True/False}}. Ein Stem, dessen Haupttrack Rekordbox nicht
@@ -3389,6 +3503,8 @@ def add_stems(items: list[dict], metadata: dict, cues: bool = True) -> dict:
         errors: dict[str, str] = {}
         grid: dict[str, bool] = {}
         touched: dict[str, object] = {}
+        mytag_cache: dict = {}
+        mytag_ok: dict[str, bool] = {}
         for item in items:
             path, src_path = item["path"], item.get("source") or ""
             try:
@@ -3434,6 +3550,10 @@ def add_stems(items: list[dict], metadata: dict, cues: bool = True) -> dict:
                         errors[path] = "; ".join(problems)
                 grid[path] = bool(analysis)
                 added.append(path)
+                if mytags and mytags.get(path):
+                    db.flush()
+                    res = _update_mytags(db, content, mytags[path], now, mytag_cache)
+                    mytag_ok[path] = "error" not in res
                 if source is not None:
                     for song in db.get_playlist_songs(ContentID=source.ID):
                         if not _live(song):
@@ -3456,7 +3576,8 @@ def add_stems(items: list[dict], metadata: dict, cues: bool = True) -> dict:
             for pid in touched:
                 _renumber(db, _live_songs(db, pid), now)
         db.commit()
-        return {"added": added, "skipped": skipped, "errors": errors, "grid": grid}
+        return {"added": added, "skipped": skipped, "errors": errors, "grid": grid,
+                "mytags_ok": [p for p, ok in mytag_ok.items() if ok]}
 
     return _with_malformed_retry(pyrekordbox_mod, _run)
 

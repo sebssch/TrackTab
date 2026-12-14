@@ -306,14 +306,19 @@ GROUPS = [
              "min": 1, "max": 90, "step": 1,
              "help": "Schwächere Treffer werden nicht vorgeschlagen. Es "
                      "erscheinen höchstens fünf Vorschläge."},
+            # Ohne requires: eigene Tags und Stimmungen von Hand brauchen keine Analyse.
             {"key": "genremood_write_mood", "type": "select", "width": "half",
-             "requires": ["genremood", "on:measure_mood"],
-             "label": "Stimmung in die Datei schreiben",
-             "options": [{"value": "no", "label": "Nein"},
-                         {"value": "tag", "label": "Als Mood-Tag (z. B. Party, Happy)"}],
-             "help": "Schreibt die zutreffenden Stimmungen in das Mood-Feld "
-                     "(MP3/WAV/AIFF: TXXX:MOOD, FLAC: MOOD, M4A: Freiform-Atom). "
-                     "Lesbar z. B. in Mp3tag und MusicBrainz Picard."},
+             "label": "Stimmung & eigene Tags in die Datei schreiben",
+             "options": [{"value": "yes", "label": "Ja"},
+                         {"value": "if_empty", "label": "Ja, nur wenn leer"},
+                         {"value": "no", "label": "Nein"}],
+             "help": "Schreibt erst die Stimmungen, dann die eigenen Tags in das Mood-Feld "
+                     "(MP3/WAV/AIFF: TXXX:MOOD, FLAC: MOOD, M4A: Freiform-Atom), z. B. "
+                     "„Party, Happy, Warm-up“. Lesbar z. B. in Mp3tag und MusicBrainz Picard. "
+                     "„Nur wenn leer“ gilt für die Analyse: ein vorhandener Inhalt bleibt "
+                     "stehen. Änderungen von Hand im Tags-Dialog werden immer geschrieben. "
+                     "Beim Hinzufügen einer Datei liest TrackTab das Feld ein (bekannte "
+                     "Stimmungen als Stimmung, alles andere als eigener Tag)."},
         ],
     },
     {

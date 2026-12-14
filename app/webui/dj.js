@@ -3004,6 +3004,7 @@ async function djRekordbox(ed, action, fields) {
     const data = await res.json();
     if (!res.ok || !data.ok) { note(data.error || String(res.status), true, !!data.sticky); return null; }
     if (!ed.closed) djAdopt(ed, data);
+    await reloadTagsAfterPull();
     return data;
   } catch (err) {
     note(t("dj.save_failed", {error: err.message}), true);

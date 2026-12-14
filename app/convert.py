@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -146,7 +147,8 @@ def convert_format(path: str, target: str, cfg: dict,
 
     orig_duration = orig_probe.duration_s
     target_suffix = {TARGET_MP3_320: ".mp3", TARGET_AAC_256: ".m4a"}.get(target, ".aiff")
-    new_path = _unique_target(src.parent, src.stem, target_suffix)
+    new_path = _unique_target(src.parent, src.stem, target_suffix,
+                              replaces=src if trash_original else None)
 
     tmp = src.with_name(f".{src.stem}.aqc-{uuid.uuid4().hex[:8]}{target_suffix}")
     try:
@@ -180,13 +182,16 @@ def convert_format(path: str, target: str, cfg: dict,
             "row": row, "trashed": trash_original}
 
 
-def _unique_target(folder: Path, stem: str, suffix: str) -> Path:
+def _unique_target(folder: Path, stem: str, suffix: str,
+                   replaces: Path | None = None) -> Path:
     """Zielpfad, der noch frei ist -- wie rename._unique_target(), aber fuer
-    einen Endungswechsel statt eines Namenswechsels (die Quelle selbst hat ja
-    eine andere Endung und zaehlt nie als eigene Kollision)."""
+    einen Endungswechsel. 'replaces' = Quelle, die ersetzt wird: bei gleicher
+    Endung (ALAC -> AAC in .m4a) zaehlt sie nicht als Kollision."""
     candidate = folder / f"{stem}{suffix}"
     n = 2
-    while candidate.exists():
+    while candidate.exists() and not (
+            replaces is not None and candidate.name.casefold() == replaces.name.casefold()
+            and candidate.samefile(replaces)):
         candidate = folder / f"{stem}-{n}{suffix}"
         n += 1
     return candidate
@@ -242,14 +247,16 @@ def _encode_mp3_lame(lame: str, src: Path, dst: Path, sample_rate: int) -> None:
     ]
     enc = [lame, "--quiet", "-V0", "-q", "0", "-b", "320", "-B", "320",
            "-", str(dst)]
-    dec_proc = subprocess.Popen(dec, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # ffmpegs stderr in eine Datei: eine Pipe, die erst nach lame gelesen wird,
+    # laeuft bei defekten Quellen voll und beide warten aufeinander.
+    err_file = tempfile.TemporaryFile()
+    dec_proc = subprocess.Popen(dec, stdout=subprocess.PIPE, stderr=err_file)
     try:
         enc_proc = subprocess.Popen(enc, stdin=dec_proc.stdout,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         dec_proc.stdout.close()      # lame bekommt EOF, sobald ffmpeg fertig ist
         try:
             _, enc_err = enc_proc.communicate(timeout=_ENCODE_TIMEOUT_S)
-            dec_err = dec_proc.stderr.read()
             dec_proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
             enc_proc.kill()
@@ -257,6 +264,9 @@ def _encode_mp3_lame(lame: str, src: Path, dst: Path, sample_rate: int) -> None:
     finally:
         dec_proc.kill()
         dec_proc.wait()
+        err_file.seek(0)
+        dec_err = err_file.read(4000)
+        err_file.close()
     if enc_proc.returncode != 0 or not dst.is_file():
         raise ConvertError(
             enc_err.decode("utf-8", "replace").strip()[:300]

@@ -295,7 +295,8 @@ autocue_conf_outro_start: normal
 # Ebenso das geltende Modell (autocue_model): die id eines eigenen Modells der
 # Bibliothek (Einstellungen -> Auto Cue -> Modelle). Ein mitgeliefertes Modell
 # gibt es nicht -- jede Installation trainiert nach ihren eigenen Cues.
-# Stimmungen als Mood-Tag schreiben (TXXX:MOOD bzw. MOOD): no | tag.
+# Stimmungen und eigene Tags als Mood-Tag schreiben (TXXX:MOOD bzw. MOOD):
+# yes | if_empty (nur die Analyse, und nur in ein leeres Feld) | no.
 genremood_write_mood: "no"
 
 # Stem-Trennung (Acapella / Instrumental, app/stems.py). Der Titel der neuen

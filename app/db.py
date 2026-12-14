@@ -340,6 +340,17 @@ CREATE TABLE IF NOT EXISTS user_tags (
     PRIMARY KEY (path, tag)
 );
 
+-- Rekordbox-My-Tags je Track beim letzten Abgleich (Namen kleingeschrieben, JSON-
+-- Liste) und die Spalte, zu der der Stand gehoert (klein): zuletzt geschrieben
+-- oder per Entscheidung im Dialog uebernommen/verworfen. Daran erkennt
+-- server._mytag_changes(), was in Rekordbox seither geaendert wurde.
+CREATE TABLE IF NOT EXISTS mytag_base (
+    path     TEXT PRIMARY KEY,
+    names    TEXT NOT NULL,
+    category TEXT,
+    ts       REAL
+);
+
 -- Von Hand bearbeitete Stimmungen (Tags-Dialog): ersetzen die aus der
 -- Messung (genremood.moods) abgeleitete Liste, bis der Nutzer sie
 -- zuruecksetzt. moods = JSON-Liste der Schluessel aus genremood.MOODS/THEMES
@@ -505,6 +516,9 @@ def _ensure_playlist_columns(conn: sqlite3.Connection) -> None:
     """'fav_slot' kam nach dem urspruenglichen Release von 'playlists' dazu --
     wie bei _ensure_columns()/'files' legt 'CREATE TABLE IF NOT EXISTS' sie auf
     einer bestehenden Datenbank nicht nach."""
+    mb = {row["name"] for row in conn.execute("PRAGMA table_info(mytag_base)")}
+    if mb and "category" not in mb:
+        conn.execute("ALTER TABLE mytag_base ADD COLUMN category TEXT")
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(playlists)")}
     if "fav_slot" not in existing:
         conn.execute("ALTER TABLE playlists ADD COLUMN fav_slot INTEGER")
@@ -762,6 +776,13 @@ def save(conn: sqlite3.Connection, rows: list[dict],
     if not rows:
         return []
     replaced = drop_replaced_measurements(conn, rows) if drop_replaced else []
+    # Neue Pfade mit Inhalt im Mood-Feld: vor dem Einfuegen feststellen, danach einlesen.
+    moods_in = [(r["path"], r["file_mood"]) for r in rows if r.get("file_mood") and r.get("path")]
+    if moods_in:
+        known = {p for (p,) in conn.execute(
+            f"SELECT path FROM files WHERE path IN ({','.join('?' * len(moods_in))})",
+            [p for p, _ in moods_in])}
+        moods_in = [(p, t) for p, t in moods_in if p not in known]
     now = time.time()
     payload = []
     for r in rows:
@@ -777,8 +798,51 @@ def save(conn: sqlite3.Connection, rows: list[dict],
         f"INSERT OR REPLACE INTO files ({','.join(_COLUMNS)}) VALUES ({placeholders})",
         payload,
     )
+    for p, text in moods_in:
+        import_file_moods(conn, p, text)
     conn.commit()
     return replaced
+
+
+def adopt_mood_field_tags(conn: sqlite3.Connection, path: str, text: str) -> list[str]:
+    """Vor dem Schreiben einer Analyse ins Mood-Feld: Woerter, die keine Stimmung
+    sind und noch nicht als eigener Tag gefuehrt werden, als eigene Tags
+    uebernehmen (Nutzervorgabe: eine Analyse ueberschreibt nie eigene Tags --
+    auch nicht solche aus einem anderen Programm in Dateien, die vor dem
+    Einlesen beim Hinzufuegen gescannt wurden). Auch ohne files-Zeile
+    (Einzelpruefung). Liefert die eigenen Tags danach. Mit commit."""
+    from .genremood import field_word, split_mood_text
+    from .tags import write_blocker
+    tags = user_tags_of(conn, path)
+    # Geschuetzte Datei: die Analyse kann ohnehin nicht schreiben, und ein von Hand
+    # entfernter Tag (nur in der DB, Datei nicht beschreibbar) kaeme sonst zurueck.
+    if write_blocker(path):
+        return tags
+    _keys, others = split_mood_text(text)
+    have = {field_word(t).casefold() for t in tags}
+    new = [t for t in others if t.casefold() not in have]
+    if new:
+        now = time.time()
+        conn.executemany("INSERT OR IGNORE INTO user_tags (path, tag, ts) VALUES (?, ?, ?)",
+                         [(path, t, now) for t in new])
+        conn.commit()
+        tags = user_tags_of(conn, path)
+    return tags
+
+
+def import_file_moods(conn: sqlite3.Connection, path: str, text: str) -> None:
+    """Mood-Feld einer neu hinzugekommenen Datei uebernehmen (Nutzervorgabe):
+    bekannte Woerter werden die geltenden Stimmungen (mood_edit, gelten dann
+    statt der Messung), alle anderen eigene Tags. Eine schon vorhandene
+    Bearbeitung bleibt stehen, eigene Tags kommen nur dazu. Ohne commit."""
+    from .genremood import split_mood_text
+    keys, others = split_mood_text(text)
+    if keys and mood_edit(conn, path) is None:
+        set_mood_edit(conn, path, keys)
+    if others:
+        now = time.time()
+        conn.executemany("INSERT OR IGNORE INTO user_tags (path, tag, ts) VALUES (?, ?, ?)",
+                         [(path, t, now) for t in others])
 
 
 _TAG_FIELDS = ("artist", "title", "album", "album_artist", "composer",
@@ -885,8 +949,39 @@ def refresh_stat(conn: sqlite3.Connection, path: str) -> None:
     conn.commit()
 
 
+# Cover-Auffaelligkeiten, die allein an "hat ein Cover" haengen (taganomaly._check_cover()).
+_COVER_PRESENT_CODES = ("oversized_cover", "corrupt_cover")
+
+
+def _sync_cover_issues(conn: sqlite3.Connection, path: str, flag: bool) -> None:
+    """Gespeicherte Auffaelligkeiten an ein geaendertes Cover-Kennzeichen angleichen.
+
+    tag_issues entsteht beim Scan; setzt spaeter jemand ein Cover (Tags-Dialog,
+    coverfill, Music.app ueber refresh_external()), blieb "missing_cover" stehen
+    und der Track meldete "Kein Cover eingebettet" neben einem sichtbaren Cover.
+    Mit Cover faellt missing_cover weg, ohne Cover kommt es dazu und die
+    Bild-Pruefungen (zu gross, beschaedigt) fallen weg. Kein commit."""
+    row = conn.execute("SELECT tag_issues FROM files WHERE path = ?", (path,)).fetchone()
+    if row is None:
+        return
+    try:
+        issues = json.loads(row[0] or "[]")
+    except (TypeError, ValueError):
+        return
+    if flag:
+        new = [i for i in issues if i.get("code") != "missing_cover"]
+    else:
+        new = [i for i in issues if i.get("code") not in _COVER_PRESENT_CODES]
+        if not any(i.get("code") == "missing_cover" for i in new):
+            new.append({"code": "missing_cover", "field": "", "value": None, "suggestion": None})
+    if new != issues:
+        conn.execute("UPDATE files SET tag_issues = ? WHERE path = ?",
+                     (json.dumps(new, ensure_ascii=False), path))
+
+
 def set_has_cover(conn: sqlite3.Connection, path: str, flag: bool) -> None:
     conn.execute("UPDATE files SET has_cover = ? WHERE path = ?", (1 if flag else 0, path))
+    _sync_cover_issues(conn, path, flag)
     conn.commit()
 
 
@@ -963,7 +1058,7 @@ _PATH_TABLES = ("files", "ignored", "corrected", "waveform",
                 "rekordbox", "rekordbox_pending", "rekordbox_stem_pending",
                 "music_added", "cover_cache", "playlist_items", "dup_dismissed", "ignored_issues", "genremood", "user_tags", "mood_edit",
                 "phrases", "dj_track", "waveform_color", "grid_tempo", "rb_snapshot", "autocue_log",
-                "playlist_link_items", "vocals")
+                "playlist_link_items", "vocals", "mytag_base")
 
 
 def move_path(conn: sqlite3.Connection, old_path: str, new_path: str) -> bool:
@@ -1052,6 +1147,7 @@ def _reread_tags(conn: sqlite3.Connection, path: str) -> None:
     update_tags(conn, path, fields)
     conn.execute("UPDATE files SET has_cover = ?, cover_hash = ? WHERE path = ?",
                  (1 if extra.get("has_cover") else 0, extra.get("cover_hash", ""), path))
+    _sync_cover_issues(conn, path, bool(extra.get("has_cover")))
 
 
 def path_norm_key(path: str) -> str:
@@ -1121,7 +1217,7 @@ def reconcile_case_renames(conn: sqlite3.Connection,
 # sich jederzeit neu berechnen bzw. abgleichen.
 _PRUNE_TABLES = ("files", "waveform", "rekordbox", "rekordbox_pending",
                   "rekordbox_stem_pending", "music_added", "genremood", "phrases", "waveform_color", "grid_tempo", "rb_snapshot",
-                  "vocals")
+                  "vocals", "mytag_base")
 
 
 def prune_missing(conn: sqlite3.Connection, existing: set[str]) -> list[str]:
@@ -1325,6 +1421,39 @@ def user_tags_map(conn: sqlite3.Connection) -> dict[str, list[str]]:
     for r in conn.execute("SELECT path, tag FROM user_tags ORDER BY tag COLLATE NOCASE"):
         out.setdefault(r["path"], []).append(r["tag"])
     return out
+
+
+def mytag_base_map(conn: sqlite3.Connection, category: str) -> dict[str, set[str]]:
+    """Pfad -> Menge der My-Tag-Namen (klein) beim letzten Abgleich mit Rekordbox,
+    nur Staende DIESER Spalte -- nach einem Spaltenwechsel gilt ein Track als
+    noch nie abgeglichen."""
+    cat = (category or "").strip().casefold()
+    out: dict[str, set[str]] = {}
+    for r in conn.execute("SELECT path, names FROM mytag_base WHERE category = ?", (cat,)):
+        try:
+            out[r["path"]] = {str(n) for n in json.loads(r["names"] or "[]")}
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def set_mytag_base(conn: sqlite3.Connection, items: dict, category: str) -> None:
+    """Abgleich-Stand je Pfad festhalten ({pfad: Namen}) fuer eine Spalte. Mit commit."""
+    if not items:
+        return
+    now = time.time()
+    cat = (category or "").strip().casefold()
+    conn.executemany(
+        "INSERT OR REPLACE INTO mytag_base (path, names, category, ts) VALUES (?, ?, ?, ?)",
+        [(p, json.dumps(sorted({str(n).strip().casefold() for n in names if str(n).strip()}),
+                        ensure_ascii=False), cat, now) for p, names in items.items()])
+    conn.commit()
+
+
+def user_tags_of(conn: sqlite3.Connection, path: str) -> list[str]:
+    """Eigene Tags eines Pfads (alphabetisch, wie user_tags_map())."""
+    return [r["tag"] for r in conn.execute(
+        "SELECT tag FROM user_tags WHERE path = ? ORDER BY tag COLLATE NOCASE", (path,))]
 
 
 def set_user_tags(conn: sqlite3.Connection, path: str, tags: list[str]) -> None:
