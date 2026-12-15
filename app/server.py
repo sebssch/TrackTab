@@ -1928,9 +1928,84 @@ def _rb_snapshot_sync(snap: dict | None, state: dict, take: list = (), seen: lis
             out["seen"][f] = digest
         elif f in seen:
             out["seen"][f] = digest
-    out["changed"] = [f for f in db_mod.DJ_TRACK_FIELDS
-                      if out[f] is not None and out["seen"].get(f) != _dj_hash(state[f])]
+    _rb_reround_settle(out, state)
+    out["changed"] = _rb_snapshot_changed(out, state)
     return out
+
+
+def _rb_snapshot_changed(snap: dict, state: dict) -> list:
+    return [f for f in db_mod.DJ_TRACK_FIELDS
+            if snap[f] is not None and snap["seen"].get(f) != _dj_hash(state[f])]
+
+
+def _base_note_rb(base: dict, field: str, state: dict) -> None:
+    """Abgleich-Stand eines bearbeiteten Felds auf Rekordbox' jetzigen Stand setzen:
+    Pruefsumme in base["rb"], bei Grid/Phrasen dazu der Inhalt in base["held"] -- nur
+    daran erkennt _rb_reround_settle() spaeter eine reine Neurundung durch Rekordbox,
+    ohne dass es einen festgehaltenen Stand (rb_snapshot) geben muss."""
+    base["rb"][field] = _dj_hash(state[field])
+    held = base.setdefault("held", {})
+    if field in gridstore.REROUND_FIELDS:
+        held[field] = state[field]
+    else:
+        held.pop(field, None)
+
+
+def _base_drop_rb(base: dict, field: str) -> None:
+    base["rb"].pop(field, None)
+    base.setdefault("held", {}).pop(field, None)
+
+
+def _rb_reround_settle(snap: dict | None, state: dict, base: dict | None = None) -> list:
+    """Felder (Grid, Phrasen), in denen Rekordbox seit dem gemerkten Stand nur neu
+    gerundet hat (gridstore.same_after_reround(), z. B. Nachanalyse fuer die RGB-
+    Wellenform): den Stand still nachziehen statt "in Rekordbox geaendert" zu melden.
+    Getrennt fuer den festgehaltenen Stand (snap: Inhalt + seen, nur wenn er den
+    gesehenen Stand selbst haelt -- nach "Behalten" fehlt der Inhalt, dann bleibt die
+    Rueckfrage) und den Abgleich-Stand eines bearbeiteten Tracks (base["rb"]; Inhalt aus
+    base["held"], sonst aus dem Snapshot, wenn der genau auf diesem Stand steht).
+    Verglichen wird immer Rekordbox gegen Rekordbox. Aendert snap/base in place,
+    liefert die Felder, bei denen etwas nachgezogen wurde."""
+    if not state.get("available") or not state.get("present"):
+        return []
+
+    def base_held(f):
+        """Rekordbox' Inhalt zur Pruefsumme in base["rb"][f], sonst None."""
+        if base is None or f not in base["rb"]:
+            return None
+        held = (base.get("held") or {}).get(f)
+        if held is not None and _dj_hash(held) == base["rb"][f]:
+            return held
+        if snap and snap.get(f) is not None and _dj_hash(snap[f]) == base["rb"][f]:
+            return snap[f]
+        return None
+
+    # Vor dem ersten Nachziehen festhalten: die Phrasen brauchen das ALTE Grid
+    # (Ende der letzten Phrase folgt dem letzten Schlag).
+    old_base = {f: base_held(f) for f in gridstore.REROUND_FIELDS}
+    old_snap = {f: (snap.get(f) if snap else None) for f in gridstore.REROUND_FIELDS}
+    done = []
+    for f in gridstore.REROUND_FIELDS:
+        digest = _dj_hash(state[f])
+        touched = False
+        held = old_base[f]
+        if held is not None and base["rb"][f] != digest and gridstore.same_after_reround(
+                f, held, state[f], grids=(old_base["grid"], state["grid"])):
+            _base_note_rb(base, f, state)
+            touched = True
+        snap_held = old_snap[f]
+        snap_known = _dj_hash(snap_held) if snap_held is not None else None
+        if (snap_held is not None and snap_known != digest and snap["seen"].get(f) == snap_known
+                and gridstore.same_after_reround(f, snap_held, state[f],
+                                                 grids=(old_snap["grid"], state["grid"]))):
+            snap[f] = state[f]
+            snap["seen"][f] = digest
+            touched = True
+        if touched:
+            done.append(f)
+    if done and snap:
+        snap["changed"] = _rb_snapshot_changed(snap, state)
+    return done
 
 
 def _rb_stamp(rb_stamp: str | None) -> str | None:
@@ -1975,6 +2050,9 @@ _dj_rb_compare_cache: dict = {}
 _dj_rb_compare_lock = threading.Lock()
 _dj_rb_compare_loaded = False
 _DJ_RB_COMPARE_FILE = "data/rb-compare-cache.json"
+# Aendert sich, WIE verglichen wird (2 = Neurundung durch Rekordbox zaehlt nicht),
+# erhoehen: der gespeicherte Cache traegt sonst alte Ergebnisse weiter.
+_DJ_RB_COMPARE_VERSION = 2
 
 
 def _dj_rb_compare_load() -> None:
@@ -1987,7 +2065,7 @@ def _dj_rb_compare_load() -> None:
         _dj_rb_compare_loaded = True
         try:
             data = json.loads(cfgmod.resolve(_DJ_RB_COMPARE_FILE).read_text(encoding="utf-8"))
-            if data.get("reader") != rekordbox_mod.READER_VERSION:
+            if data.get("reader") != rekordbox_mod.READER_VERSION or data.get("v") != _DJ_RB_COMPARE_VERSION:
                 return
             for path, (stamp, digest, result) in data["tracks"].items():
                 _dj_rb_compare_cache.setdefault(path, (str(stamp), str(digest), list(result)))
@@ -2008,16 +2086,20 @@ def _dj_rb_compare_save(keep: set) -> None:
         target = cfgmod.resolve(_DJ_RB_COMPARE_FILE)
         target.parent.mkdir(parents=True, exist_ok=True)
         cfgmod.atomic_write_text(target, json.dumps(
-            {"reader": rekordbox_mod.READER_VERSION, "tracks": tracks}, ensure_ascii=False), fsync=False)
+            {"reader": rekordbox_mod.READER_VERSION, "v": _DJ_RB_COMPARE_VERSION, "tracks": tracks}, ensure_ascii=False), fsync=False)
     except OSError:
         pass
 
 
-def _dj_rb_diff(path: str, edits: dict, base: dict, stamps: dict | None = None) -> tuple[list, bool]:
+def _dj_rb_diff(path: str, edits: dict, base: dict, stamps: dict | None = None,
+                settled: list | None = None) -> tuple[list, bool]:
     """Worin weicht die Bearbeitung eines Tracks von Rekordbox ab? Noch nicht dorthin
     geschrieben: diese Felder, ohne Rekordbox zu lesen. Sonst: seither dort geaendert.
     stamps: rekordbox.track_stamps(). Zweiter Wert: wurde Rekordbox dafuer gelesen
-    (dann hat sich der Cache geaendert)."""
+    (dann hat sich der Cache geaendert). Hat Rekordbox Grid/Phrasen nur neu gerundet
+    (_rb_reround_settle()), zaehlt das nicht; solche Tracks landen als (pfad, state) in
+    settled -- speichern muss der Aufrufer, unter self.lock und auf frisch gelesenem
+    Stand (base/snapshot koennen sich seit dem Lesen geaendert haben)."""
     fields = [f for f in db_mod.DJ_TRACK_FIELDS if edits[f] is not None]
     pending = [f for f in fields if base["pushed"].get(f) != _dj_hash(edits[f])]
     if pending:
@@ -2035,27 +2117,45 @@ def _dj_rb_diff(path: str, edits: dict, base: dict, stamps: dict | None = None) 
         return [], False
     hashes = _dj_rb_hashes(state)
     result = [f for f in fields if f in base["rb"] and base["rb"][f] != hashes[f]]
+    if settled is not None and any(f in gridstore.REROUND_FIELDS for f in result):
+        conn = db_mod.connect(cfgmod.load())
+        try:
+            snap = db_mod.get_rb_snapshot(conn, path)
+        finally:
+            conn.close()
+        if _rb_reround_settle(snap, state, base):
+            # Gespeichert wird erst unter self.lock, dort frisch gelesen (_get_dj_bpms()).
+            settled.append((path, state))
+            result = [f for f in fields if f in base["rb"] and base["rb"][f] != hashes[f]]
+            digest = _dj_hash([edits, base["rb"]])
     _dj_rb_compare_cache[path] = (stamp, digest, result)
     return result, True
 
 
-def _hot_cue_paths(cfg: dict) -> set:
-    """Tracks mit mindestens einem Hot Cue, nach derselben Regel wie die DJ-Ansicht
+def _cue_counts(cfg: dict) -> dict:
+    """{Pfad: (Hot Cues, Memory Cues)} nach derselben Regel wie die DJ-Ansicht
     (_dj_track_payload()): eine Bearbeitung in TrackTab (DJ-Editor, Auto Cue) gilt
     vor allem anderen; ohne sie die Cues aus Rekordbox, zuerst der festgehaltene
     Stand (rb_snapshot), sonst der aktuelle -- ausser beatgrid_source ist
-    "tracktab", dann zaehlt nur TrackTabs eigener Stand. Fuer /HotCues der Suche."""
+    "tracktab", dann zaehlt nur TrackTabs eigener Stand. Fuer /HotCues der Suche und
+    die Smart-Regeln Hot Cues/Memory Cues. Nur Pfade mit mindestens einem Cue."""
     conn = db_mod.connect(cfg)
     try:
-        edited, snap = db_mod.hot_cue_maps(conn)
+        edited, snap = db_mod.cue_count_maps(conn)
+        in_rb = db_mod.rekordbox_paths(conn)
     finally:
         conn.close()
-    out = {p for p, hot in edited.items() if hot}
+    out = {p: n for p, n in edited.items() if any(n)}
     if str(cfg.get("beatgrid_source") or "fallback") == "tracktab":
         return out
-    live = rekordbox_mod.hot_cue_paths()
-    out |= {p for p, hot in snap.items() if hot and p not in edited}
-    out |= {p for p in live if p not in edited and p not in snap}
+    # Rekordbox' FolderPath kann in anderer Unicode-Form/Schreibweise stehen als
+    # TrackTabs Pfad (Umlaute in NFD): auf die DB-Schreibweise umschluesseln.
+    by_key = {db_mod.path_norm_key(p): p for p in in_rb}
+    live = {}
+    for p, n in rekordbox_mod.cue_counts().items():
+        live[p if p in in_rb else by_key.get(db_mod.path_norm_key(p), p)] = n
+    out.update({p: n for p, n in snap.items() if any(n) and p not in edited})
+    out.update({p: n for p, n in live.items() if p not in edited and p not in snap})
     return out
 
 
@@ -4554,6 +4654,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._post_rekordbox_scan()
         elif route == "/api/rekordbox-fix-paths":
             self._post_rekordbox_fix_paths()
+        elif route == "/api/rekordbox-fix-preview":
+            self._post_rekordbox_fix_preview()
         elif route == "/api/music-refresh-paths":
             self._post_music_refresh_paths()
         elif route == "/api/music-added-sync":
@@ -6252,11 +6354,17 @@ class _Handler(BaseHTTPRequestHandler):
         for path, snap in todo:
             rb_stamp = rekordbox_mod.track_stamp(path)
             stamp = _rb_stamp(rb_stamp)
-            if stamp is None or (snap and snap["stamp"] == stamp):
+            # Gemeldete Abweichungen an Grid/Phrasen werden auch bei gleichem Stempel neu
+            # geprueft: eine reine Neurundung durch Rekordbox (_rb_reround_settle()) loest
+            # sich so auch bei Tracks, die schon vorher so markiert waren.
+            same = bool(snap) and snap["stamp"] == stamp
+            recheck = same and any(f in gridstore.REROUND_FIELDS for f in snap["changed"])
+            if stamp is None or (same and not recheck):
                 changed += bool(snap and snap["changed"])
                 continue
             state = rekordbox_mod.track_state(path)
             if not state["available"] or not state["present"]:
+                changed += bool(snap and snap["changed"])
                 continue
             reread = _rb_snapshot_reread(snap, state, rb_stamp)
             if reread is not None:
@@ -6548,39 +6656,99 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "moved": moved, "ambiguous": ambiguous,
                     "duplicates": duplicates, "missing": missing, "checked": checked})
 
+    def _post_rekordbox_fix_preview(self) -> None:
+        """Daten fuer die Wellen-Vorschau im Abgleich-Popup: Cues/Laenge der toten
+        Rekordbox-Zeilen ('ids') und der lebenden Zeilen zu den Kandidaten
+        ('paths'), dazu je Kandidat unsere Dauer/Bitrate. Nur Pfade mit
+        files-Zeile -- die Wellenform holt der Client ueber /api/waveform.
+        Schreibt nichts, kein Lock (Rekordbox nur lesend ueber den Cache)."""
+        try:
+            raw = json.loads(self._body(1_000_000).decode("utf-8") or "{}")
+            ids = [str(i) for i in raw.get("ids") or []][:200]
+            paths = [str(p) for p in raw.get("paths") or []][:400]
+        except (ValueError, TypeError) as exc:
+            self._fail(f"Ungültige Anfrage: {exc}")
+            return
+        files: dict[str, dict] = {}
+        conn = db_mod.connect(cfgmod.load())
+        try:
+            for p in paths:
+                row = db_mod.row_for_path(conn, p)
+                if row is not None:
+                    files[p] = {"duration_s": float(row["duration_s"] or 0),
+                                "kbps": int(row["declared_kbps"] or 0),
+                                "size": int(row["size"] or 0)}
+        finally:
+            conn.close()
+        try:
+            rb = rekordbox_mod.fix_preview(ids, list(files))
+        except Exception as exc:                     # noqa: BLE001
+            self._json({"ok": True, "stale": {}, "live": {}, "files": files,
+                        "error": str(exc) or exc.__class__.__name__})
+            return
+        self._json({"ok": True, **rb, "files": files})
+
     def _post_rekordbox_fix_paths(self) -> None:
-        """Zweiter Schritt: schreibt die im Popup bestaetigten Pfad-
-        Korrekturen nach master.db -- ueber dieselbe
-        rekordbox.update_relocated_tracks(), die auch _post_relink() fuer
-        verschobene Music.app-Dateien nutzt."""
+        """Zweiter Schritt: schreibt die im Popup bestaetigten Aenderungen nach
+        master.db -- Eintraege ohne Datei entfernen, Doppelte zusammenfuehren,
+        Pfade korrigieren (ueber dieselbe rekordbox.update_relocated_tracks(),
+        die auch _post_relink() fuer verschobene Music.app-Dateien nutzt).
+
+        Alles in EINER backup_session (eine Sicherung je Nutzeraktion). Scheitert
+        ein spaeterer Schritt, bleibt das schon Geschriebene geschrieben -- die
+        Antwort nennt es trotzdem ('removed'/'merged'), damit der Client nicht
+        "nichts passiert" meldet."""
         try:
             raw = json.loads(self._body(1_000_000).decode("utf-8") or "{}")
             moves = [{"path": str(f["new_path"]), "prior_path": str(f["old_path"]),
                       "content_id": str(f.get("id") or "") or None}
                      for f in raw.get("fixes") or []]
             merges = [{"stale_id": str(m["stale_id"]), "live_id": str(m["live_id"]),
-                       "path": str(m.get("path") or "")}
+                       "path": str(m.get("path") or ""),
+                       "keep_cues": "stale" if m.get("keep_cues") == "stale" else "live"}
                       for m in raw.get("merges") or []]
+            # "Ohne Datei" -> aus der Sammlung entfernen (nur ausdruecklich angehakte).
+            removes = [str(i) for i in raw.get("removes") or [] if str(i)]
+            session = str(raw.get("rb_session") or "") or uuid.uuid4().hex
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
-        if not moves and not merges:
-            self._json({"ok": True, "updated": [], "not_found": [], "errors": {},
-                        "merged": []})
+        done = {"updated": [], "not_found": [], "errors": {}, "merged": [], "removed": []}
+        if not moves and not merges and not removes:
+            self._json({"ok": True, **done})
             return
         cfg = cfgmod.load()
-        merged: list[str] = []
+        try:
+            with rekordbox_mod.backup_session(session):
+                self._rekordbox_fix_run(cfg, moves, merges, removes, done)
+        except rekordbox_mod.RekordboxRunning as exc:
+            self._json({"ok": False, "error": str(exc), "sticky": True, **done}, 500)
+            return
+        except Exception as exc:                          # noqa: BLE001
+            errlog.log("rekordbox-fix-paths", exc)
+            self._json({"ok": False, "error": str(exc), **done}, 500)
+            return
+        self._json({"ok": True, **done})
+
+    def _rekordbox_fix_run(self, cfg: dict, moves: list, merges: list, removes: list,
+                           done: dict) -> None:
+        """Die drei Schreibschritte von _post_rekordbox_fix_paths(); traegt jedes
+        Ergebnis sofort in 'done' ein (Teilerfolg bei einer Ausnahme)."""
+        if removes:
+            with self._rekordbox_lock:
+                rres = rekordbox_mod.remove_from_collection(removes)
+            gone = {str(item["content_id"]): item.get("path") or "" for item in rres.get("removed") or []}
+            done["removed"] = list(gone)
+            for cid, path in gone.items():
+                audit_log.log("rekordbox-entfernt", path,
+                              f"Eintrag {cid} ohne Datei ueber Abgleich-Popup")
+            self._forget_removed_rekordbox_ids(cfg, gone)
         if merges:
-            try:
-                with self._rekordbox_lock:
-                    mres = rekordbox_mod.merge_duplicate_contents(merges)
-            except rekordbox_mod.RekordboxRunning as exc:
-                self._json({"ok": False, "error": str(exc), "sticky": True}, 500)
-                return
-            except Exception as exc:                      # noqa: BLE001
-                self._fail(str(exc), 500)
-                return
+            self._merge_cue_shifts(merges, done)
+            with self._rekordbox_lock:
+                mres = rekordbox_mod.merge_duplicate_contents(merges)
             merged = mres["merged"]
+            done["merged"] = merged
             by_stale = {m["stale_id"]: m for m in merges}
             keep = {by_stale[s]["path"]: by_stale[s]["live_id"] for s in merged if by_stale[s]["path"]}
             if keep:
@@ -6590,34 +6758,75 @@ class _Handler(BaseHTTPRequestHandler):
                         db_mod.mark_rekordbox_present(conn, list(keep), keep)
                     finally:
                         conn.close()
+            taken = set(mres.get("cues_taken") or [])
             for s_id in merged:
                 audit_log.log("rekordbox-zusammengefuehrt", by_stale[s_id]["path"],
-                              f"tote Zeile {s_id} in {by_stale[s_id]['live_id']}")
+                              f"tote Zeile {s_id} in {by_stale[s_id]['live_id']}"
+                              + (", Cues der toten Zeile uebernommen" if s_id in taken else ""))
         if not moves:
-            self._json({"ok": True, "updated": [], "not_found": [], "errors": {},
-                        "merged": merged})
             return
-
-        conn = db_mod.connect(cfgmod.load())
+        conn = db_mod.connect(cfg)
         try:
             metadata = {m["path"]: db_mod.row_for_path(conn, m["path"]) for m in moves}
             metadata = {k: v for k, v in metadata.items() if v is not None}
         finally:
             conn.close()
-
-        try:
-            # Lief bisher ohne jeden Lock -- zwei Rekordbox-Schreibzugriffe
-            # konnten sich ueberholen (siehe _rekordbox_lock).
-            with self._rekordbox_lock:
-                result = rekordbox_mod.update_relocated_tracks(moves, metadata)
-        except rekordbox_mod.RekordboxRunning as exc:
-            self._json({"ok": False, "error": str(exc), "sticky": True}, 500)
-            return
-        except Exception as exc:                      # noqa: BLE001
-            self._fail(str(exc), 500)
-            return
+        # Lief bisher ohne jeden Lock -- zwei Rekordbox-Schreibzugriffe
+        # konnten sich ueberholen (siehe _rekordbox_lock).
+        with self._rekordbox_lock:
+            result = rekordbox_mod.update_relocated_tracks(moves, metadata)
         _note_relocate_result(cfg, result, "ueber Abgleich-Popup")
-        self._json({"ok": True, **result, "merged": merged})
+        done.update(result)
+
+    @staticmethod
+    def _merge_cue_shifts(merges: list, done: dict) -> None:
+        """Cues der toten Zeile uebernehmen ("keep_cues": "stale") nur auf der Zeitachse
+        der lebenden: Rekordbox' Versatz haengt an der Datei (MP3 je nach Kopf, auch bei
+        gleicher Endung). Beide Versaetze werden an ihrer PWV3 gegen dieselbe Dekodierung
+        der lebenden Datei gemessen (rekordbox.content_lead(), wie _rekordbox_replace_plan());
+        die Verschiebung steht danach in "cue_shift_s". Nicht messbar (Datei fehlt, nicht
+        derselbe Ton) -> Cues der lebenden Zeile bleiben, Pfad in done["cues_kept"].
+        Dekodiert ohne Lock, vor dem Schreiben."""
+        for m in merges:
+            if m.get("keep_cues") != "stale":
+                continue
+            shift = None
+            path = m.get("path") or ""
+            try:
+                if path and os.path.isfile(path):
+                    mono, sr, _depth = anlzwrite_mod._decode(path)
+                    stale = rekordbox_mod.content_lead(m["stale_id"], mono, sr)
+                    live = rekordbox_mod.content_lead(m["live_id"], mono, sr)
+                    if stale is not None and live is not None:
+                        shift = (live - stale) / sr
+            except Exception as exc:                  # noqa: BLE001
+                errlog.log("rekordbox-merge-cues", exc)
+            if shift is None:
+                m["keep_cues"] = "live"
+                done.setdefault("cues_kept", []).append(path)
+            else:
+                m["cue_shift_s"] = shift
+
+    def _forget_removed_rekordbox_ids(self, cfg: dict, gone: dict[str, str]) -> None:
+        """Nach dem Entfernen aus der Sammlung TrackTabs Stand zu diesen Eintraegen
+        abraeumen (Praesenz, gemerkte ID, Warteschlangen, rb_snapshot), sonst zeigt
+        die Oberflaeche sie weiter als "in Rekordbox" und Auto-Relocate sucht ueber
+        eine tote ID. Betroffen sind Pfade, deren gemerkte ID entfernt wurde, und
+        der alte Rekordbox-Pfad selbst, wenn fuer ihn keine ANDERE ID gemerkt ist."""
+        if not gone:
+            return
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                ids = db_mod.rekordbox_content_ids(conn)
+                paths = {p for p, cid in ids.items() if str(cid) in gone}
+                for path in gone.values():
+                    if path and str(ids.get(path) or "") in ("", *gone):
+                        paths.add(path)
+                if paths:
+                    db_mod.forget_rekordbox_tracks(conn, sorted(paths))
+            finally:
+                conn.close()
 
     def _post_music_added_sync(self) -> None:
         """Voller Abgleich gegen Music.app -- wie _post_rekordbox_sync darf
@@ -7987,6 +8196,23 @@ class _Handler(BaseHTTPRequestHandler):
                         db_mod.save_rb_snapshot(conn, path, reread)
                     finally:
                         conn.close()
+            else:
+                # Hat Rekordbox nur neu gerundet (Nachanalyse, z. B. fuer die RGB-Wellenform
+                # eines hinzugefuegten Tracks), still nachziehen -- festgehaltener Stand UND
+                # Abgleich-Stand einer Bearbeitung, unabhaengig davon, ob schon "changed"
+                # vermerkt ist (nach dem Hinzufuegen steht dort noch nichts).
+                with self.lock:
+                    conn = db_mod.connect(cfg)
+                    try:
+                        snap = db_mod.get_rb_snapshot(conn, path)
+                        base = db_mod.get_dj_base(conn, path)
+                        if _rb_reround_settle(snap, state, base):
+                            if snap:
+                                db_mod.save_rb_snapshot(conn, path, snap)
+                            if base["rb"]:
+                                db_mod.save_dj_track(conn, path, {}, base)
+                    finally:
+                        conn.close()
         # Fehlt der eigene Stand, gilt Rekordbox' Grid ab jetzt als TrackTabs (gridstore);
         # eine fruehere Uebernahme folgt einer neuen Lesart.
         gridstore.seed_from_rekordbox(cfg, path, self.lock, state, refresh=reread is not None)
@@ -8158,12 +8384,33 @@ class _Handler(BaseHTTPRequestHandler):
             conn.close()
         _dj_rb_compare_load()
         stamps = rekordbox_mod.track_stamps()
-        rb_diff, reread = dict(rb_changed), False
+        own_diff, reread, settled = {}, False, []
         for p, (e, b) in edited.items():
-            d, read = _dj_rb_diff(p, e, b, stamps)
+            d, read = _dj_rb_diff(p, e, b, stamps, settled)
             reread = reread or read
             if d:
-                rb_diff[p] = d
+                own_diff[p] = d
+        if settled:
+            # Rekordbox hat nur neu gerundet: Stand still nachziehen (_rb_reround_settle()).
+            # Unter dem Lock frisch gelesen und erneut geprueft -- ein "Rekordbox Update",
+            # das seit dem Lesen oben fertig wurde, darf nicht ueberschrieben werden.
+            with self.lock:
+                conn = db_mod.connect(cfg)
+                try:
+                    for p, state in settled:
+                        snap = db_mod.get_rb_snapshot(conn, p)
+                        base = db_mod.get_dj_base(conn, p)
+                        if not _rb_reround_settle(snap, state, base):
+                            continue
+                        if snap:
+                            db_mod.save_rb_snapshot(conn, p, snap)
+                            rb_changed[p] = list(snap["changed"])
+                        if base["rb"]:
+                            db_mod.save_dj_track(conn, p, {}, base)
+                finally:
+                    conn.close()
+        rb_diff = {p: f for p, f in rb_changed.items() if f}
+        rb_diff.update(own_diff)
         if reread:
             _dj_rb_compare_save(set(edited))
         # Eigene Acapella-Analyse, die Rekordbox noch nicht hat (nur Tracks in Rekordbox).
@@ -8179,7 +8426,7 @@ class _Handler(BaseHTTPRequestHandler):
             if _tag_update_needed(fields):
                 rb_tag_fields[p] = [f for f in fields if f != "bpm_half"]
         self._json({"bpms": bpms, "tempo": tempo, "tempo_seq": tempo_seq,
-                    "rb_diff": rb_diff, "rb_tag_fields": rb_tag_fields, "hot_cues": sorted(_hot_cue_paths(cfg)),
+                    "rb_diff": rb_diff, "rb_tag_fields": rb_tag_fields, "cue_counts": {p: list(n) for p, n in _cue_counts(cfg).items()},
                     "rb_compare": str(cfg.get("beatgrid_source") or "fallback") != "tracktab"})
 
     def _get_dj_pcm(self) -> None:
@@ -8290,11 +8537,12 @@ class _Handler(BaseHTTPRequestHandler):
             conn.close()
         missing = [f for f, v in fields.items() if v is not None and f not in base["rb"]]
         if missing:
-            hashes = _dj_rb_hashes(rekordbox_mod.track_state(path))
-            base["rb"].update({f: hashes[f] for f in missing})
+            state = rekordbox_mod.track_state(path)
+            for f in missing:
+                _base_note_rb(base, f, state)
         for f, v in fields.items():
             if v is None:
-                base["rb"].pop(f, None)
+                _base_drop_rb(base, f)
                 base["pushed"].pop(f, None)
         with self.lock:
             conn = db_mod.connect(cfg)
@@ -8377,19 +8625,19 @@ class _Handler(BaseHTTPRequestHandler):
                     for f in names:
                         if f == "tags":
                             continue
-                        base["rb"].pop(f, None)
+                        _base_drop_rb(base, f)
                         base["pushed"].pop(f, None)
                     db_mod.save_dj_track(conn, path, {f: None for f in names if f != "tags"}, base)
                 elif action == "keep":
                     for f in names:
                         if f in hashes and edits[f] is not None:
-                            base["rb"][f] = hashes[f]
+                            _base_note_rb(base, f, state)
                     db_mod.save_dj_track(conn, path, {}, base)
                 else:
                     for f in result.get("written", []):
                         if f not in hashes:
                             continue
-                        base["rb"][f] = hashes[f]
+                        _base_note_rb(base, f, state)
                         if edits[f] is not None:
                             base["pushed"][f] = _dj_hash(edits[f])
                     db_mod.save_dj_track(conn, path, {}, base)
@@ -8709,14 +8957,16 @@ class _Handler(BaseHTTPRequestHandler):
                     fields["phrases"] = result["phrases"]
                 elif current["phrases"]["items"]:
                     fields["phrases"] = _snap_phrases(current["phrases"]["items"], result["beats"], False)
-        hashes = _dj_rb_hashes(rekordbox_mod.track_state(path)) if fields else {}
+        rb_state = rekordbox_mod.track_state(path) if fields else None
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
                 db_mod.save_phrases(conn, path, _merge_phrase_result(db_mod.get_phrases(conn, path), result, wanted))
                 if fields:
                     base = db_mod.get_dj_base(conn, path)
-                    base["rb"].update({f: hashes[f] for f in fields if f not in base["rb"]})
+                    for f in fields:
+                        if f not in base["rb"]:
+                            _base_note_rb(base, f, rb_state)
                     db_mod.save_dj_track(conn, path, fields, base, auto_lock=False)
             finally:
                 conn.close()

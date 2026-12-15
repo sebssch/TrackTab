@@ -137,6 +137,89 @@ def beats_with_tempo(beats: list, segments: list, lead: float, bpm: float = 0) -
     return out
 
 
+# Rekordbox rundet Grid und Phrasen beim Nachanalysieren neu (z. B. fuer die RGB-
+# Wellenform eines von TrackTab angelegten Tracks): Schlaege um +-1 ms, der erste
+# bis zu 3 ms, am Ende manchmal ein Schlag mehr. Nachbauen laesst sich die Rundung
+# nicht (an 283 Grids getestet, keine Formel trifft mehr als ~40 %), deshalb gilt so
+# etwas beim Abgleich als unveraendert. Echte Aenderungen in Rekordbox lagen ab 9 ms
+# bzw. aendern Taktnummern oder Phrasen. Verglichen wird immer Rekordbox gegen
+# Rekordbox (festgehaltener Stand, gleiche Achse) -- TrackTabs Bearbeitung zaehlt
+# Phrasen anders und endet am Trackende, taugt dafuer nicht. Cues rundet Rekordbox
+# nicht neu, die bleiben exakt verglichen.
+REROUND_FIELDS = ("grid", "phrases")
+REROUND_TOL_MS = 3
+
+
+def _grid_beats(value) -> list:
+    if isinstance(value, dict):
+        value = value.get("beats")
+    return value if isinstance(value, list) else []
+
+
+# Neurundung streut um 0; eine gewollte Verschiebung in Rekordbox (auch eine kleine)
+# verschiebt alle Schlaege gleich. Der Median der Abweichungen trennt beides: an echter
+# Bibliothek lag er bei Neurundung bei 0-1 ms, eine ganze Verschiebung ab 2 ms.
+REROUND_MEDIAN_MS = 1
+
+
+def _median(values: list) -> float:
+    v = sorted(values)
+    n = len(v)
+    return 0.0 if not n else (v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2)
+
+
+def same_grid(a, b, tol_ms: float = REROUND_TOL_MS) -> bool:
+    """Gleiches Beatgrid bis auf Rekordbox' Neurundung: gleiche Taktnummern, jede
+    Zeit hoechstens tol_ms daneben, im Median hoechstens REROUND_MEDIAN_MS (sonst ist
+    es eine Verschiebung), hoechstens ein Schlag mehr am Ende. a/b: [[ms, Nummer], ...]
+    oder {"beats": ...}, beide auf derselben Zeitachse."""
+    a, b = _grid_beats(a), _grid_beats(b)
+    if not a or not b or abs(len(a) - len(b)) > 1:
+        return False
+    if not all(int(x[1]) == int(y[1]) and abs(float(x[0]) - float(y[0])) <= tol_ms
+               for x, y in zip(a, b)):
+        return False
+    return abs(_median([float(y[0]) - float(x[0]) for x, y in zip(a, b)])) <= REROUND_MEDIAN_MS + 1e-6
+
+
+def same_phrases(a, b, tol_ms: float = REROUND_TOL_MS, grids: tuple | None = None) -> bool:
+    """Gleiche Phrasen bis auf Neurundung: gleiche Anzahl und Art/Nummer, Grenzen
+    hoechstens tol_ms daneben (Zeiten in s), Anfaenge im Median hoechstens
+    REROUND_MEDIAN_MS. Das Ende der letzten Phrase folgt dem letzten Schlag: es darf
+    zusaetzlich so weit wandern wie der letzte Schlag zwischen den beiden Grids
+    (grids = (Grid zu a, Grid zu b)); ohne beide Grids gilt auch dort tol_ms."""
+    if not isinstance(a, list) or not isinstance(b, list) or len(a) != len(b) or not a:
+        return False
+    tol = tol_ms / 1000 + 1e-6
+    end_extra = 0.0
+    if grids:
+        ga, gb = _grid_beats(grids[0]), _grid_beats(grids[1])
+        if ga and gb:
+            end_extra = abs(float(gb[-1][0]) - float(ga[-1][0])) / 1000
+    for k, (x, y) in enumerate(zip(a, b)):
+        if {key: v for key, v in x.items() if key not in ("start", "end")} != \
+                {key: v for key, v in y.items() if key not in ("start", "end")}:
+            return False
+        if abs(float(x["start"]) - float(y["start"])) > tol:
+            return False
+        end_tol = tol + end_extra if k == len(a) - 1 else tol
+        if abs(float(x["end"]) - float(y["end"])) > end_tol:
+            return False
+    starts = [(float(y["start"]) - float(x["start"])) * 1000 for x, y in zip(a, b)]
+    return abs(_median(starts)) <= REROUND_MEDIAN_MS + 1e-6     # s -> ms rechnet ungenau
+
+
+def same_after_reround(field: str, a, b, grids: tuple | None = None) -> bool:
+    """Unterscheiden sich a und b (Feld grid/phrases, gleiche Zeitachse) nur durch
+    Rekordbox' Neurundung? grids: (Grid zu a, Grid zu b), nur fuer Phrasen. Fuer
+    andere Felder immer False."""
+    if field == "grid":
+        return same_grid(a, b)
+    if field == "phrases":
+        return same_phrases(a, b, grids=grids)
+    return False
+
+
 def rekordbox_lead(path: str) -> float:
     """Versatz zu Rekordbox in s (wavedetail.lead() mit rekordbox.playback_lead())."""
     return wavedetail_mod.lead(path, os.path.getmtime(path),

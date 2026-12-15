@@ -800,9 +800,9 @@
   /* Vorschau-Zeilen im Rekordbox-Abgleich-Popup (#rbFixOverlay, .picklist als
      Scroll-Rahmen wiederverwendet) -- eine Zeile je verschobenem/mehrdeutigem
      Rekordbox-Eintrag, in Abschnitten (.picksub): verschoben, doppelt,
-     mehrdeutig, ohne Datei. "Ohne Datei" ist nur ein Hinweis ohne Haken --
-     die raeumt der Nutzer in Rekordbox selbst auf, siehe
-     server._post_rekordbox_scan(). */
+     mehrdeutig, ohne Datei -- je Kategorie eine Seite (.rbfixpane). "Ohne
+     Datei" ist vorab nicht angehakt, angehakte entfernt
+     server._post_rekordbox_fix_paths() aus der Sammlung. */
   .rbfixrow { padding:8px 10px; }
   .rbfixrow .rbfixvia { color:var(--dim); margin-left:6px; }
   .rbfixnote { margin:0 10px 6px; font-size:12px; color:var(--dim); }
@@ -832,7 +832,47 @@
   .rbfixrow .pathold mark.diffseg, .rbfixrow .pathnew mark.diffseg {
        background:color-mix(in srgb, currentColor 25%, transparent);
        color:inherit; border-radius:3px; padding:0 1px; }
-  .rbfixrow select.rbfixcand { margin:6px 0 0 22px; max-width:calc(100% - 22px); }
+  /* Schritte des Abgleichs (askRekordboxFixPreview()): Leiste oben, je Kategorie
+     eine Seite (.rbfixpane), Weiter/Zurueck unten. */
+  .rbfixsteps { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 8px; }
+  .rbfixstep { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--line);
+       background:var(--bg); color:var(--dim); border-radius:999px; padding:4px 10px 4px 4px;
+       font:inherit; font-size:12px; cursor:pointer; }
+  .rbfixstep:hover { color:var(--fg); }
+  .rbfixstep.on { color:var(--fg); border-color:var(--accent); background:var(--accent-bg); }
+  .rbfixstepi { display:inline-flex; align-items:center; justify-content:center; width:18px; height:18px;
+       border-radius:50%; background:var(--line); color:var(--fg); font-size:11px; font-weight:600; }
+  .rbfixstep.on .rbfixstepi { background:var(--accent); color:var(--on-accent); }
+  .rbfixstep.done .rbfixstepi { background:color-mix(in srgb, var(--ok) 30%, transparent); }
+  .rbfixstepn { color:var(--dim); font-variant-numeric:tabular-nums; }
+  .rbfixgap { flex:1; }
+  .confirmbox.rbfixbox .confirmbtns { justify-content:flex-start; }
+  .rbfixlist { max-height:min(62vh, 560px); min-height:min(40vh, 320px); }
+  .rbfixall { display:flex; align-items:center; gap:6px; padding:8px 10px; font-size:12px;
+       color:var(--dim); border-bottom:1px solid var(--line); cursor:pointer; position:sticky; top:0;
+       background:var(--card); z-index:1; }
+  .rbfixall + .rbfixrow { border-top:0; }
+  .rbfixrow .rbfixtitle { font-weight:500; }
+  .rbfixrow .pathold:first-child, .rbfixtitle + .pathold { margin-left:0; }
+  .rbfixchoices { display:flex; flex-direction:column; gap:6px; margin:8px 0 2px 22px; }
+  .rbfixtitle ~ .rbfixchoices { margin-left:0; }
+  .rbfixchoice { display:flex !important; align-items:flex-start !important; gap:8px;
+       border:1px solid var(--line); border-radius:8px; padding:7px 9px; cursor:pointer; }
+  .rbfixchoice:has(input:checked) { border-color:var(--accent); background:var(--accent-bg); }
+  .rbfixchoice:has(input:disabled) { cursor:default; opacity:.55; }
+  .rbfixchoice input { margin-top:2px; }
+  .rbfixchoicebody { display:flex; flex-direction:column; gap:3px; min-width:0; flex:1; }
+  .rbfixchoicetitle { font-size:13px; word-break:break-all; }
+  .rbfixchoicetitle em { color:var(--dim); font-style:normal; font-size:12px; }
+  .rbfixrow .rbfixchoicetitle .pathnew { margin:0; }
+  .rbfixmeta { font-size:11px; color:var(--dim); font-variant-numeric:tabular-nums; }
+  .rbfixmeta:empty { display:none; }
+  .rbfixmeta.warn { color:var(--susp); }
+  .rbfixtitle ~ .rbfixmeta { margin-top:2px; }
+  .rbfixwave { display:block; width:100%; height:46px; }
+  .rbfixreview { padding:12px 14px; }
+  .rbfixreview ul { margin:0; padding-left:18px; line-height:1.7; }
+  .rbfixreview p { margin:0; color:var(--dim); }
 
   .stylerow { display:flex; flex-wrap:wrap; gap:6px; margin:2px 0 12px; }
   .styleopt { width:30px; height:30px; border:1px solid var(--line);

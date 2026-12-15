@@ -1679,19 +1679,22 @@ def save_rb_snapshot(conn: sqlite3.Connection, path: str, snap: dict) -> None:
     conn.commit()
 
 
-def _has_hot_cue(raw) -> bool:
+def _cue_counts(raw) -> tuple[int, int]:
+    """(Hot Cues, Memory Cues inkl. Memory-Loops) einer gespeicherten Cue-Liste."""
     try:
-        return any(c.get("kind") == "hot" for c in json.loads(raw) or [])
+        cues = json.loads(raw) or []
+        return (sum(1 for c in cues if c.get("kind") == "hot"),
+                sum(1 for c in cues if c.get("kind") == "memory"))
     except (TypeError, ValueError, AttributeError):
-        return False
+        return (0, 0)
 
 
-def hot_cue_maps(conn: sqlite3.Connection) -> tuple[dict, dict]:
-    """({Pfad: hat Hot Cue} der in TrackTab bearbeiteten Cues, dasselbe fuer den
+def cue_count_maps(conn: sqlite3.Connection) -> tuple[dict, dict]:
+    """({Pfad: (Hot, Memory)} der in TrackTab bearbeiteten Cues, dasselbe fuer den
     festgehaltenen Rekordbox-Stand). Nur Zeilen, in denen Cues stehen."""
-    edited = {r["path"]: _has_hot_cue(r["cues"])
+    edited = {r["path"]: _cue_counts(r["cues"])
               for r in conn.execute("SELECT path, cues FROM dj_track WHERE cues IS NOT NULL")}
-    snap = {r["path"]: _has_hot_cue(r["cues"])
+    snap = {r["path"]: _cue_counts(r["cues"])
             for r in conn.execute("SELECT path, cues FROM rb_snapshot WHERE cues IS NOT NULL")}
     return edited, snap
 
@@ -1713,13 +1716,16 @@ def rb_snapshot_changed_map(conn: sqlite3.Connection) -> dict:
 
 
 def get_dj_base(conn: sqlite3.Connection, path: str) -> dict:
-    """Abgleich-Stand eines Pfads: {"rb": {...}, "pushed": {...}}."""
+    """Abgleich-Stand eines Pfads: {"rb": {...}, "pushed": {...}, "held": {...}}.
+    held = Rekordbox' Inhalt von Grid/Phrasen zur Pruefsumme in rb (server._base_note_rb()),
+    nur damit sich eine reine Neurundung durch Rekordbox erkennen laesst."""
     r = conn.execute("SELECT rb_base FROM dj_track WHERE path = ?", (path,)).fetchone()
     try:
         base = json.loads(r["rb_base"]) if r is not None and r["rb_base"] else {}
     except (TypeError, ValueError):
         base = {}
-    return {"rb": dict(base.get("rb") or {}), "pushed": dict(base.get("pushed") or {})}
+    return {"rb": dict(base.get("rb") or {}), "pushed": dict(base.get("pushed") or {}),
+            "held": dict(base.get("held") or {})}
 
 
 def save_dj_track(conn: sqlite3.Connection, path: str, fields: dict, base: dict | None = None,

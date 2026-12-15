@@ -6,8 +6,11 @@ Die Wellenformen sind ein Nachbau von rbxport (github.com/chrisle/rbxport, GPL-2
 spaeter, crates/rbl-analysis/src/waveform.rs und crates/rbl-anlz/src/encode.rs), Konstanten
 unveraendert. Die Filter laufen als FFT-Faltung statt je Sample in Python, das Ergebnis
 weicht nur um die abgeschnittene Impulsantwort ab. Empirische Naeherung, nicht Rekordbox'
-eigene Rechnung: PWV4-PWV7 ersetzt Rekordbox beim ersten Laden selbst, Grid, PSSI, PWV3,
-PWAV und PWV2 bleiben byteweise stehen (an AIF, FLAC, M4A, WAV und MP3 geprueft).
+eigene Rechnung: PWV4-PWV7 ersetzt Rekordbox beim ersten Laden selbst; PWV3, PWAV und PWV2
+bleiben stehen (an AIF, FLAC, M4A, WAV und MP3 geprueft). Grid (PQTZ) und damit die Phrasen
+rundet Rekordbox dabei neu (+-1 ms, erster Schlag bis 3 ms, manchmal ein Schlag mehr am Ende,
+an echter Bibliothek 2026-12 gesehen) -- der Abgleich wertet das nicht als Aenderung
+(server._rb_reround_settle()).
 
 Original: Copyright der rbxport-Autoren, GPL-2.0-oder-spaeter. Diese Datei ist eine
 veraenderte Fassung (2026, Sebastian Gabler: Uebertragung nach Python, FFT-Faltung) und

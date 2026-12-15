@@ -3172,8 +3172,10 @@ function sortKeys(rows, keyFn) {
 // (Stimmung oder eigener Tag, ids aus rowTags()).
 // PLAYLIST: Mitgliedschaft in einer anderen Liste des Baums (normale,
 // smarte, Generator oder Ordner = alles darunter), siehe smartRefSet().
+// COUNT: Anzahl mit "ist ja/nein" (wie BOOL, gespeicherte Regeln bleiben gueltig)
+// plus "mehr als"/"weniger als"/"genau" mit Zahl (Hot Cues, Memory Cues).
 const SMART_TYPES = {TEXT: "text", NUM: "num", ENUM: "enum", BOOL: "bool", DATE: "date",
-  LEVEL: "level", TAGS: "tags", PLAYLIST: "playlist"};
+  LEVEL: "level", TAGS: "tags", PLAYLIST: "playlist", COUNT: "count"};
 
 // Feldkatalog. 'key' ist das Feld der kompakten Zeile (siehe
 // report.rows_to_payload), 'label' kommt wo moeglich aus FIELD_LABELS, damit
@@ -3224,7 +3226,8 @@ function smartFields() {
     // Dieselben Schalter wie in der Suche (/Cover, /HotCues, /Tempowechsel). "get" statt
     // Zeilenfeld, wo der Wert erst berechnet wird (hasTempoChange(): Grid oder Titel).
     {key: "cv", type: SMART_TYPES.BOOL, label: t("col.cover")},
-    {key: "hc", type: SMART_TYPES.BOOL, label: t("col.hot_cues")},
+    {key: "hc", type: SMART_TYPES.COUNT, label: t("col.hot_cues")},
+    {key: "mq", type: SMART_TYPES.COUNT, label: t("col.memory_cues")},
     {key: "tw", type: SMART_TYPES.BOOL, label: t("flag.tempo_change"), get: hasTempoChange},
     // Kein Feld der Zeile -- evalSmartRule() prueft die Mitgliedschaft.
     {key: "pl", type: SMART_TYPES.PLAYLIST, label: t("smart.field_playlist"),
@@ -3255,6 +3258,7 @@ const SMART_OPS = {
   [SMART_TYPES.NUM]: ["eq", "ne", "gt", "lt"],
   [SMART_TYPES.ENUM]: ["is", "is_not"],
   [SMART_TYPES.BOOL]: ["is"],
+  [SMART_TYPES.COUNT]: ["is", "more", "fewer", "exactly"],
   [SMART_TYPES.DATE]: ["in_last_days", "before_days", "after_days"],
   [SMART_TYPES.LEVEL]: ["is", "is_not", "at_least", "at_most"],
   [SMART_TYPES.TAGS]: ["has", "has_not"],
@@ -3312,8 +3316,15 @@ function evalSmartRule(r, rule) {
   const field = smartFieldByKey(rule.field);
   if (!field) return true;                       // unbekanntes Feld nicht filtern
   const raw = r[rule.field];
-  if (field.type === SMART_TYPES.BOOL) {
+  if (field.type === SMART_TYPES.BOOL || (field.type === SMART_TYPES.COUNT && rule.op === "is")) {
     return (!!(field.get ? field.get(r) : raw)) === (String(rule.value) === "1");
+  }
+  if (field.type === SMART_TYPES.COUNT) {
+    const num = Number(raw) || 0, want = Number(rule.value);
+    if (String(rule.value ?? "").trim() === "" || !isFinite(want)) return false;
+    if (rule.op === "more") return num > want;
+    if (rule.op === "fewer") return num < want;
+    return num === want;
   }
   if (field.type === SMART_TYPES.TAGS) {
     const hit = rowTags(r).some(tg => tg.id === rule.value);
@@ -3515,7 +3526,7 @@ function ruleRowHtml(rule, index) {
   const field = smartFieldByKey(rule.field) || fields[0];
   const ops = SMART_OPS[field.type] || [];
   const wert = (() => {
-    if (field.type === SMART_TYPES.BOOL) {
+    if (field.type === SMART_TYPES.BOOL || (field.type === SMART_TYPES.COUNT && rule.op === "is")) {
       return `<select class="ruleval" data-rulevalue="${index}">` +
         `<option value="1"${String(rule.value) === "1" ? " selected" : ""}>${esc(t("smart.yes"))}</option>` +
         `<option value="0"${String(rule.value) === "0" ? " selected" : ""}>${esc(t("smart.no"))}</option></select>`;
@@ -3533,9 +3544,10 @@ function ruleRowHtml(rule, index) {
           `<option value="${esc(o.v)}"${o.v === rule.value ? " selected" : ""}>${esc(o.l)}</option>`
         ).join("") + `</select>`;
     }
-    const typ = (field.type === SMART_TYPES.NUM || field.type === SMART_TYPES.DATE)
-      ? "number" : "text";
-    return `<input class="ruleval" type="${typ}" data-rulevalue="${index}" ` +
+    const typ = (field.type === SMART_TYPES.NUM || field.type === SMART_TYPES.DATE
+                 || field.type === SMART_TYPES.COUNT) ? "number" : "text";
+    const min = field.type === SMART_TYPES.COUNT ? ` min="0" step="1"` : "";
+    return `<input class="ruleval" type="${typ}"${min} data-rulevalue="${index}" ` +
       `value="${esc(rule.value ?? "")}">`;
   })();
   const einheit = field.type === SMART_TYPES.DATE ? t("smart.unit_days") : (field.unit || "");
@@ -3621,11 +3633,22 @@ function openRulesDialog(node) {
         const first = field.options()[0];
         rules[i].value = first ? first.v : "";
       }
-      if (field.type === SMART_TYPES.BOOL) rules[i].value = "1";
+      if (field.type === SMART_TYPES.BOOL || field.type === SMART_TYPES.COUNT) rules[i].value = "1";
       draw();
     });
     rowsHost.querySelectorAll("[data-ruleop]").forEach(el => el.onchange = () => {
-      rules[+el.dataset.ruleop].op = el.value; drawPreview();
+      const rule = rules[+el.dataset.ruleop];
+      const field = smartFieldByKey(rule.field);
+      const before = rule.op;
+      rule.op = el.value;
+      // Anzahl: "ist" zeigt ja/nein, die anderen ein Zahlenfeld -- Wechsel
+      // zwischen beiden baut das Wertfeld neu.
+      if (field && field.type === SMART_TYPES.COUNT && (before === "is") !== (el.value === "is")) {
+        rule.value = el.value === "is" ? "1" : el.value === "more" ? "0" : "1";
+        draw();
+        return;
+      }
+      drawPreview();
     });
     rowsHost.querySelectorAll("[data-rulevalue]").forEach(el => {
       const i = +el.dataset.rulevalue;
@@ -5829,8 +5852,9 @@ var DJ_MARKS_READY = new Promise(resolve => { djMarksReady = resolve; });
 function applyDjMarks(djb) {
   djMarksReady();
   const rbDiff = djb.rb_diff || {}, rbTagFields = djb.rb_tag_fields || {};
-  // Mindestens ein Hot Cue nach der Regel der DJ-Ansicht (server._hot_cue_paths()), fuer /HotCues.
-  const hotCues = new Set(djb.hot_cues || []);
+  // Anzahl Hot/Memory Cues nach der Regel der DJ-Ansicht (server._cue_counts()),
+  // fuer /HotCues und die Smart-Regeln. Fehlt ein Pfad, hat er keine Cues.
+  const cueCounts = djb.cue_counts || {};
   RB_COMPARE = djb.rb_compare !== false;
   for (const r of DATA) {
     r.djBp = djEditedBpm(djb.bpms[r.p], r.bp);
@@ -5838,7 +5862,9 @@ function applyDjMarks(djb) {
     r.gridSeq = (djb.tempo_seq && djb.tempo_seq[r.p]) || null;
     r.rbDiff = rbDiff[r.p] || null;
     r.rbTagFields = rbTagFields[r.p] || null;
-    r.hc = hotCues.has(r.p) ? 1 : 0;
+    const cc = cueCounts[r.p];
+    r.hc = cc ? cc[0] : 0;
+    r.mq = cc ? cc[1] : 0;
   }
 }
 
@@ -23059,6 +23085,21 @@ function describePathChange(oldPath, newPath) {
   return t("rbfix.change_folder", {old: changedOld.join("/"), new: changedNew.join("/")});
 }
 
+// Rekordbox-Abgleich als Schritte (Nutzervorgabe): je Kategorie eine Seite
+// (verschoben, doppelt, mehrdeutig, ohne Datei), zuletzt eine Uebersicht mit
+// "Uebernehmen". Alle Seiten bleiben im DOM, Weiter/Zurueck blendet nur um --
+// Auswahl bleibt beim Blaettern erhalten. Mehrdeutige und doppelte Eintraege
+// zeigen je Datei eine kleine Wellenform mit den Cues aus Rekordbox
+// (/api/rekordbox-fix-preview + /api/waveform), daran entscheidet man, welche
+// Datei passt bzw. welche Cues bleiben.
+const RBFIX_STEPS = [
+  {kind: "moved", head: "rbfix.head_moved", note: "rbfix.moved_note"},
+  {kind: "duplicate", head: "rbfix.head_duplicates", note: "rbfix.duplicates_note"},
+  {kind: "ambiguous", head: "rbfix.head_ambiguous", note: "rbfix.ambiguous_note"},
+  {kind: "missing", head: "rbfix.head_missing", note: "rbfix.missing_note"},
+  {kind: "review", head: "rbfix.head_review", note: "rbfix.review_note"},
+];
+
 function rekordboxFixMovedRow(e, kind) {
   const parts = diffPathParts(e.old_path, e.new_path);
   // "match" ist eine Schaetzung ueber Merkmale -- vorab NICHT angehakt.
@@ -23066,7 +23107,7 @@ function rekordboxFixMovedRow(e, kind) {
   return `
         <div class="rbfixrow" data-kind="${kind}" data-id="${esc(e.id)}" data-old="${esc(e.old_path)}"
              data-new="${esc(e.new_path)}" data-live="${esc(e.live_id || "")}">
-          <label><input type="checkbox"${checked ? " checked" : ""}> ${esc(rekordboxFixLabel(e))}</label>
+          <label><input type="checkbox" class="rbfixon"${checked ? " checked" : ""}> ${esc(rekordboxFixLabel(e))}</label>
           <div class="pathchange">${esc(describePathChange(e.old_path, e.new_path))}
             <span class="rbfixvia">${esc(t("rbfix.via." + (e.via || "match")))}</span></div>
           <div class="pathold">${renderPathDiff(parts, "old")}</div>
@@ -23074,66 +23115,369 @@ function rekordboxFixMovedRow(e, kind) {
         </div>`;
 }
 
+// Eine Wahlmoeglichkeit mit Wellenform. cues = "stale:<id>" bzw. "live:<pfad>",
+// aufgeloest erst beim Zeichnen (Vorschau-Daten kommen nach dem Oeffnen).
+function rekordboxFixChoice(name, value, title, wavePath, cues, extra = "") {
+  return `
+          <label class="rbfixchoice">
+            <input type="radio" name="${esc(name)}" value="${esc(value)}"${extra}>
+            <span class="rbfixchoicebody">
+              <span class="rbfixchoicetitle">${title}</span>
+              <span class="rbfixmeta" data-meta="${esc(wavePath)}" data-cuesof="${esc(cues)}"></span>
+              <canvas class="rbfixwave" data-wave="${esc(wavePath)}" data-cuesof="${esc(cues)}"></canvas>
+            </span>
+          </label>`;
+}
+
+function rekordboxFixDuplicateRow(e, i) {
+  const sameFormat = e.via !== "format";
+  return `
+        <div class="rbfixrow" data-kind="duplicate" data-id="${esc(e.id)}" data-old="${esc(e.old_path)}"
+             data-new="${esc(e.new_path)}" data-live="${esc(e.live_id || "")}">
+          <label><input type="checkbox" class="rbfixon"${sameFormat && e.via !== "match" ? " checked" : ""}>
+            ${esc(rekordboxFixLabel(e))}</label>
+          <div class="pathchange">${esc(describePathChange(e.old_path, e.new_path))}
+            <span class="rbfixvia">${esc(t("rbfix.via." + (e.via || "match")))}</span></div>
+          <div class="pathnew">${esc(e.new_path)}</div>
+          <div class="rbfixchoices">
+            ${rekordboxFixChoice(`dup${i}`, "live", esc(t("rbfix.keep_live")), e.new_path, "live:" + e.new_path, " checked")}
+            ${rekordboxFixChoice(`dup${i}`, "stale",
+              esc(t("rbfix.keep_stale")) + (sameFormat ? "" : ` <em>${esc(t("rbfix.keep_stale_format"))}</em>`),
+              e.new_path, "stale:" + e.id, sameFormat ? "" : " disabled")}
+          </div>
+        </div>`;
+}
+
+function rekordboxFixAmbiguousRow(e, i) {
+  return `
+        <div class="rbfixrow" data-kind="ambiguous" data-id="${esc(e.id)}" data-old="${esc(e.old_path)}">
+          <div class="rbfixtitle">${esc(rekordboxFixLabel(e))}</div>
+          <div class="pathold">${esc(e.old_path)}</div>
+          <div class="rbfixmeta" data-rbinfo="stale:${esc(e.id)}"></div>
+          <div class="rbfixchoices">
+            <label class="rbfixchoice rbfixnone"><input type="radio" name="amb${i}" value="" checked>
+              <span class="rbfixchoicebody"><span class="rbfixchoicetitle">${esc(t("rbfix.pick_none"))}</span></span></label>
+            ${e.candidates.map(c => {
+              const parts = diffPathParts(e.old_path, c);
+              return rekordboxFixChoice(`amb${i}`, c, `<span class="pathnew">${renderPathDiff(parts, "new")}</span>`,
+                c, "stale:" + e.id);
+            }).join("")}
+          </div>
+        </div>`;
+}
+
+function rekordboxFixMissingRow(e) {
+  return `
+        <div class="rbfixrow" data-kind="missing" data-id="${esc(e.id)}">
+          <label><input type="checkbox" class="rbfixon${e.tracktab_gone ? " rbfixgone" : ""}">
+            ${esc(rekordboxFixLabel(e))}</label>
+          <div class="path">${esc(e.old_path)}</div>
+          <div class="pathchange rbfixmeta" data-cuesof="stale:${esc(e.id)}"></div>
+          ${e.tracktab_gone ? `<div class="pathchange">${esc(t("rbfix.missing_relocate"))}</div>` : ""}
+        </div>`;
+}
+
+function rekordboxFixCueSummary(cues) {
+  if (!cues) return t("rbfix.cues_unknown");
+  if (!cues.length) return t("rbfix.no_cues");
+  const hot = cues.filter(c => c.kind === "hot").length;
+  return t("rbfix.cue_count", {hot, memory: cues.length - hot});
+}
+
+// Kleine Wellenform mit Cues: Hot Cues als Linie mit Buchstabenfahne oben,
+// Memory Cues als Dreieck unten (wie in Rekordbox). Statisch, einmal je
+// Daten/Breite gezeichnet -- nicht Teil der Player-Bildschleife.
+function drawRekordboxFixWave(cv, peaks, cues, duration) {
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (!w || !h) return false;
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const th = theme();
+  const top = 12, bottom = 7, mid = top + (h - top - bottom) / 2, amp = (h - top - bottom) / 2;
+  if (peaks && peaks.length) {
+    ctx.fillStyle = th.wave;
+    for (let x = 0; x < w; x++) {
+      const a = Math.floor(x / w * peaks.length), b = Math.max(a + 1, Math.floor((x + 1) / w * peaks.length));
+      let p = 0;
+      for (let k = a; k < b && k < peaks.length; k++) p = Math.max(p, peaks[k]);
+      const y = Math.max(0.5, p * amp);
+      ctx.fillRect(x, mid - y, 1, y * 2);
+    }
+  } else {
+    ctx.fillStyle = th.dim;
+    ctx.fillRect(0, mid, w, 1);
+  }
+  if (!duration || !cues) return true;
+  ctx.font = "600 9px system-ui, sans-serif";
+  ctx.textBaseline = "middle";
+  for (const c of cues) {
+    // Hinter dem Dateiende: nicht an den Rand quetschen, die Zahl steht im Text.
+    if (c.position_s > duration + 1) continue;
+    const x = Math.round(Math.min(1, c.position_s / duration) * (w - 1)) + 0.5;
+    const rgb = c.color && c.color.length === 3 ? `rgb(${c.color.join(",")})` : null;
+    if (c.kind === "hot") {
+      const col = rgb || th.accent;
+      ctx.fillStyle = col;
+      ctx.fillRect(x - 0.5, top, 1, h - top - bottom);
+      ctx.fillRect(x - 0.5, 0, 11, top - 1);
+      ctx.fillStyle = "#fff";
+      ctx.fillText(c.label || "", x + 2, (top - 1) / 2 + 0.5);
+    } else {
+      ctx.fillStyle = rgb || th.cueMemory;
+      ctx.beginPath();
+      ctx.moveTo(x - 4, h); ctx.lineTo(x + 4, h); ctx.lineTo(x, h - bottom + 1); ctx.closePath();
+      ctx.fill();
+    }
+  }
+  return true;
+}
+
 function askRekordboxFixPreview(data) {
   return new Promise(resolve => {
     const ov = document.getElementById("rbFixOverlay");
     const listEl = document.getElementById("rbFixList");
+    const stepsEl = document.getElementById("rbFixSteps");
+    const noteEl = document.getElementById("rbFixSummary");
+    const btnBack = document.getElementById("rbFixBack");
+    const btnNext = document.getElementById("rbFixNext");
+    const btnApply = document.getElementById("rbFixApply");
     const dups = data.duplicates || [], missing = data.missing || [];
-    document.getElementById("rbFixSummary").textContent = t("rbfix.summary", {
-      moved: data.moved.length, ambiguous: data.ambiguous.length,
-      duplicates: dups.length, missing: missing.length});
-    const head = (rows, key) => rows.length ? `<div class="picksub">${esc(t(key))}</div>` : "";
+    const rowsOf = {moved: data.moved, duplicate: dups, ambiguous: data.ambiguous, missing};
+    const steps = RBFIX_STEPS.filter(s => s.kind === "review" || (rowsOf[s.kind] || []).length);
+    const rowHtml = {
+      moved: e => rekordboxFixMovedRow(e, "moved"),
+      duplicate: rekordboxFixDuplicateRow,
+      ambiguous: rekordboxFixAmbiguousRow,
+      missing: rekordboxFixMissingRow,
+    };
+    const toggleable = new Set(["moved", "duplicate", "missing"]);
+    listEl.innerHTML = steps.map((s, i) => `
+      <div class="rbfixpane" data-step="${i}" data-kind="${s.kind}" hidden>
+        ${toggleable.has(s.kind) ? `<label class="rbfixall"><input type="checkbox" data-all="${s.kind}">
+          ${esc(t("rbfix.select_all"))}</label>` : ""}
+        ${s.kind === "review" ? `<div class="rbfixreview"></div>`
+          : rowsOf[s.kind].map((e, k) => rowHtml[s.kind](e, k)).join("")}
+      </div>`).join("");
 
-    listEl.innerHTML = [
-      head(data.moved, "rbfix.head_moved"),
-      ...data.moved.map(e => rekordboxFixMovedRow(e, "moved")),
-      head(dups, "rbfix.head_duplicates"),
-      dups.length ? `<p class="rbfixnote">${esc(t("rbfix.duplicates_note"))}</p>` : "",
-      ...dups.map(e => rekordboxFixMovedRow(e, "duplicate")),
-      head(data.ambiguous, "rbfix.head_ambiguous"),
-      ...data.ambiguous.map(e => `
-        <div class="rbfixrow" data-kind="ambiguous" data-id="${esc(e.id)}" data-old="${esc(e.old_path)}">
-          <label><input type="checkbox"> ${esc(rekordboxFixLabel(e))}</label>
-          <div class="path">${esc(e.old_path)}</div>
-          <select class="rbfixcand">
-            <option value="">${esc(t("rbfix.pick_candidate"))}</option>
-            ${e.candidates.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}
-          </select>
-        </div>`),
-      head(missing, "rbfix.head_missing"),
-      missing.length ? `<p class="rbfixnote">${esc(t("rbfix.missing_note"))}</p>` : "",
-      ...missing.map(e => `
-        <div class="rbfixrow" data-kind="missing">
-          <div>${esc(rekordboxFixLabel(e))}</div>
-          <div class="path">${esc(e.old_path)}</div>
-          ${e.tracktab_gone ? `<div class="pathchange">${esc(t("rbfix.missing_relocate"))}</div>` : ""}
-        </div>`),
-    ].join("");
-
-    // Kandidat auswaehlen hakt automatisch die Checkbox der Zeile an.
-    listEl.querySelectorAll(".rbfixcand").forEach(sel => {
-      sel.onchange = () => {
-        sel.closest(".rbfixrow").querySelector("input[type=checkbox]").checked = !!sel.value;
+    // --- Vorschau-Daten (Cues aus Rekordbox, Dauer/Bitrate) und Wellenformen ---
+    const preview = {stale: {}, live: {}, files: {}, loaded: false};
+    const peaks = new Map();               // Pfad -> Array | null (Fehler) | Promise
+    const cuesOf = key => {
+      if (!key) return null;
+      const [src, ...rest] = key.split(":");
+      const id = rest.join(":");
+      const hit = src === "stale" ? preview.stale[id] : preview.live[id];
+      // Nicht gelesen (Fehler, Rekordbox kennt die Zeile nicht mehr) = unbekannt,
+      // nie "keine Cues" -- sonst wirkt Entfernen harmlos.
+      return hit ? hit.cues : null;
+    };
+    const durationFor = (path, key) => {
+      const f = preview.files[path];
+      if (f && f.duration_s) return f.duration_s;
+      const [src, ...rest] = key.split(":");
+      const hit = src === "stale" ? preview.stale[rest.join(":")] : preview.live[rest.join(":")];
+      return hit ? hit.duration_s : 0;
+    };
+    const paint = pane => {
+      if (!pane || !preview.loaded) return;
+      pane.querySelectorAll(".rbfixmeta[data-cuesof]").forEach(el => {
+        const cues = cuesOf(el.dataset.cuesof);
+        const bits = [];
+        const f = el.dataset.meta && preview.files[el.dataset.meta];
+        if (f) {
+          if (f.duration_s) bits.push(fmtTime(Math.round(f.duration_s)));
+          if (f.kbps) bits.push(t("rbfix.kbps", {kbps: f.kbps}));
+          if (f.size) bits.push(statsFmtBytes(f.size));
+        }
+        bits.push(rekordboxFixCueSummary(cues));
+        const beyond = f && f.duration_s && cues ? cues.filter(c => c.position_s > f.duration_s + 1).length : 0;
+        if (beyond) bits.push(t("rbfix.cues_beyond", {count: beyond}));
+        el.textContent = bits.join(" · ");
+        el.classList.toggle("warn", beyond > 0);
+      });
+      pane.querySelectorAll(".rbfixmeta[data-rbinfo]").forEach(el => {
+        const hit = preview.stale[el.dataset.rbinfo.slice(6)];
+        el.textContent = hit ? t("rbfix.rb_entry", {info: [hit.duration_s ? fmtTime(Math.round(hit.duration_s)) : "",
+          rekordboxFixCueSummary(hit.cues)].filter(Boolean).join(" · ")}) : "";
+      });
+      pane.querySelectorAll("canvas.rbfixwave").forEach(cv => {
+        const path = cv.dataset.wave;
+        const got = peaks.get(path);
+        if (got instanceof Promise) return;
+        drawRekordboxFixWave(cv, got || null, cuesOf(cv.dataset.cuesof), durationFor(path, cv.dataset.cuesof));
+      });
+    };
+    // Wellenformen nur fuer die gezeigte Seite, zwei gleichzeitig.
+    const loadWaves = async pane => {
+      const want = [...new Set([...pane.querySelectorAll("canvas.rbfixwave")].map(cv => cv.dataset.wave))]
+        .filter(p => !peaks.has(p));
+      const worker = async () => {
+        for (let p; (p = want.shift()) !== undefined;) {
+          const job = peaksForLibrary(p).catch(() => null);
+          peaks.set(p, job);
+          peaks.set(p, await job);
+          if (ov.style.display !== "none") paint(pane);
+        }
       };
-    });
+      await Promise.all([worker(), worker()]);
+    };
+    const ids = [...dups, ...data.ambiguous, ...missing].map(e => e.id);
+    const paths = [...new Set([...dups.map(e => e.new_path), ...data.ambiguous.flatMap(e => e.candidates)])];
+    // In Abschnitten: der Server nimmt je Anfrage hoechstens 200 IDs / 400 Pfade.
+    const loadPreview = async () => {
+      let failed = "";
+      for (let i = 0, k = 0; i < ids.length || k < paths.length; i += 150, k += 300) {
+        try {
+          const res = await (await fetch("/api/rekordbox-fix-preview", {method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({ids: ids.slice(i, i + 150), paths: paths.slice(k, k + 300)})})).json();
+          if (!res.ok) throw new Error(res.error || t("error.unknown"));
+          Object.assign(preview.stale, res.stale || {});
+          Object.assign(preview.live, res.live || {});
+          Object.assign(preview.files, res.files || {});
+          if (res.error) failed = res.error;
+        } catch (err) { failed = err.message; }
+      }
+      if (failed) note(t("rbfix.preview_failed", {error: failed}), "soft");
+    };
+    if (ids.length || paths.length) {
+      loadPreview()
+        .finally(() => {
+          preview.loaded = true;
+          // Doppelte: hat der vorhandene Eintrag keine Cues, der fehlende schon,
+          // sind dessen Cues die naheliegende Wahl.
+          // Keine Cues im fehlenden Eintrag: nichts zu uebernehmen, Option sperren.
+          listEl.querySelectorAll('.rbfixrow[data-kind="duplicate"]').forEach(row => {
+            const stale = preview.stale[row.dataset.id];
+            const live = preview.live[row.dataset.new];
+            const opt = row.querySelector('input[type=radio][value="stale"]');
+            if (!opt || opt.disabled) return;
+            if (stale && !stale.cues.length) { opt.disabled = true; return; }
+            if (stale && stale.cues.length && live && !live.cues.length) opt.checked = true;
+          });
+          paint(listEl.querySelector(".rbfixpane:not([hidden])"));
+        });
+    } else {
+      preview.loaded = true;
+    }
 
-    ov.style.display = "flex";
-    const done = answer => { ov.style.display = "none"; resolve(answer); };
-    document.getElementById("rbFixCancel").onclick = () => done(null);
-    document.getElementById("rbFixApply").onclick = () => {
-      const fixes = [], merges = [];
+    // --- Auswahl einsammeln (auch fuer die Uebersicht) ---
+    const collect = () => {
+      const fixes = [], merges = [], removes = [];
+      let cuesTaken = 0;
       listEl.querySelectorAll(".rbfixrow[data-kind]").forEach(row => {
-        const cb = row.querySelector("input[type=checkbox]");
-        if (!cb || !cb.checked) return;
         const kind = row.dataset.kind;
-        if (kind === "duplicate") {
-          merges.push({stale_id: row.dataset.id, live_id: row.dataset.live, path: row.dataset.new});
+        if (kind === "ambiguous") {
+          const pick = row.querySelector("input[type=radio]:checked");
+          if (pick && pick.value) fixes.push({old_path: row.dataset.old, new_path: pick.value, id: row.dataset.id});
           return;
         }
-        const newPath = kind === "moved" ? row.dataset.new : row.querySelector(".rbfixcand").value;
-        if (newPath) fixes.push({old_path: row.dataset.old, new_path: newPath, id: row.dataset.id});
+        const cb = row.querySelector("input.rbfixon");
+        if (!cb || !cb.checked) return;
+        if (kind === "duplicate") {
+          const keep = (row.querySelector("input[type=radio]:checked") || {}).value === "stale" ? "stale" : "live";
+          if (keep === "stale") cuesTaken++;
+          merges.push({stale_id: row.dataset.id, live_id: row.dataset.live, path: row.dataset.new, keep_cues: keep});
+        } else if (kind === "missing") {
+          removes.push(row.dataset.id);
+        } else {
+          fixes.push({old_path: row.dataset.old, new_path: row.dataset.new, id: row.dataset.id});
+        }
       });
-      done({fixes, merges});
+      return {fixes, merges, removes, cuesTaken};
+    };
+    const countSelected = kind => {
+      const rows = [...listEl.querySelectorAll(`.rbfixrow[data-kind="${kind}"]`)];
+      return kind === "ambiguous"
+        ? rows.filter(r => (r.querySelector("input[type=radio]:checked") || {}).value).length
+        : rows.filter(r => (r.querySelector("input.rbfixon") || {}).checked).length;
+    };
+    const renderReview = () => {
+      const c = collect();
+      const lines = [];
+      if (c.fixes.length) lines.push(t("rbfix.review_fix", {count: c.fixes.length}));
+      if (c.merges.length) lines.push(t("rbfix.review_merge", {count: c.merges.length, cues: c.cuesTaken}));
+      if (c.removes.length) lines.push(t("rbfix.review_remove", {count: c.removes.length}));
+      const box = listEl.querySelector(".rbfixreview");
+      box.innerHTML = lines.length ? `<ul>${lines.map(l => `<li>${esc(l)}</li>`).join("")}</ul>`
+        : `<p>${esc(t("rbfix.review_nothing"))}</p>`;
+      btnApply.disabled = !lines.length;
+    };
+    const syncAll = pane => {
+      const all = pane && pane.querySelector("input[data-all]");
+      if (!all) return;
+      const boxes = [...pane.querySelectorAll("input.rbfixon:not(:disabled):not(.rbfixgone)")];
+      const on = boxes.filter(b => b.checked).length;
+      all.checked = boxes.length > 0 && on === boxes.length;
+      all.indeterminate = on > 0 && on < boxes.length;
+    };
+
+    // --- Schritte ---
+    let cur = 0;
+    const renderSteps = () => {
+      stepsEl.innerHTML = steps.map((s, i) => {
+        const n = s.kind === "review" ? ""
+          : `<span class="rbfixstepn">${countSelected(s.kind)}/${rowsOf[s.kind].length}</span>`;
+        return `<button class="rbfixstep${i === cur ? " on" : ""}${i < cur ? " done" : ""}" data-go="${i}">
+          <span class="rbfixstepi">${i + 1}</span>${esc(t(s.head))}${n}</button>`;
+      }).join("");
+    };
+    const show = i => {
+      cur = Math.max(0, Math.min(steps.length - 1, i));
+      const s = steps[cur];
+      listEl.querySelectorAll(".rbfixpane").forEach(p => { p.hidden = +p.dataset.step !== cur; });
+      noteEl.textContent = t(s.note);
+      btnBack.disabled = cur === 0;
+      const last = s.kind === "review";
+      btnNext.style.display = last ? "none" : "";
+      btnApply.style.display = last ? "" : "none";
+      if (last) renderReview();
+      renderSteps();
+      listEl.scrollTop = 0;
+      const pane = listEl.querySelector(`.rbfixpane[data-step="${cur}"]`);
+      syncAll(pane);
+      paint(pane);
+      loadWaves(pane);
+    };
+
+    listEl.onchange = ev => {
+      const el = ev.target;
+      if (el.dataset.all) {
+        // "Fehlt auch in TrackTab" nie gesammelt: dort erst Auto-Relocate, das zieht
+        // Rekordbox samt Cues nach -- Entfernen nur einzeln und bewusst.
+        el.closest(".rbfixpane").querySelectorAll("input.rbfixon:not(:disabled):not(.rbfixgone)")
+          .forEach(b => { b.checked = el.checked; });
+      } else if (el.type === "radio" && el.closest('.rbfixrow[data-kind="duplicate"]')) {
+        // Wer eine Cue-Wahl trifft, will zusammenfuehren.
+        el.closest(".rbfixrow").querySelector("input.rbfixon").checked = true;
+      }
+      syncAll(el.closest(".rbfixpane"));
+      renderSteps();
+    };
+    stepsEl.onclick = ev => {
+      const b = ev.target.closest("[data-go]");
+      if (b) show(+b.dataset.go);
+    };
+    btnBack.onclick = () => show(cur - 1);
+    btnNext.onclick = () => show(cur + 1);
+
+    const onResize = () => paint(listEl.querySelector(".rbfixpane:not([hidden])"));
+    window.addEventListener("resize", onResize);
+    ov.style.display = "flex";
+    show(0);
+    const done = answer => {
+      window.removeEventListener("resize", onResize);
+      ov.style.display = "none";
+      listEl.onchange = stepsEl.onclick = null;
+      resolve(answer);
+    };
+    document.getElementById("rbFixCancel").onclick = () => done(null);
+    btnApply.onclick = () => {
+      const {fixes, merges, removes} = collect();
+      done({fixes, merges, removes, rb_session: rbSessionToken()});
     };
   });
 }
@@ -23154,7 +23498,7 @@ async function runRekordboxFixPathsFlow() {
   if (!data.moved.length && !data.ambiguous.length
       && !(data.duplicates || []).length && !(data.missing || []).length) return;
   const answer = await askRekordboxFixPreview(data);
-  if (!answer || (!answer.fixes.length && !answer.merges.length)) return;
+  if (!answer || (!answer.fixes.length && !answer.merges.length && !answer.removes.length)) return;
   const pt2 = progressToast(t("rbfix.applying"), {indeterminate: true});
   try {
     const res = await fetch("/api/rekordbox-fix-paths", {
@@ -23162,11 +23506,23 @@ async function runRekordboxFixPathsFlow() {
       body: JSON.stringify(answer)});
     const result = await res.json();
     if (!result.ok) {
-      if (result.sticky) { pt2.fail(result.error); return; }
-      throw new Error(result.error || t("error.unknown"));
+      // Vor dem Fehler Geschriebenes bleibt geschrieben -- mit nennen.
+      const partial = [];
+      if ((result.removed || []).length) partial.push(t("rbfix.apply_removed", {count: result.removed.length}));
+      if ((result.merged || []).length) partial.push(t("rbfix.apply_merged", {count: result.merged.length}));
+      const msg = result.error || t("error.unknown");
+      pt2.fail(partial.length ? t("rbfix.apply_partial", {error: msg, done: partial.join(" · ")}) : msg);
+      if (partial.length) { await syncMarks(); render(); }
+      return;
     }
-    const parts = [t("rbfix.apply_done", {updated: result.updated.length})];
+    const parts = [];
+    if (result.updated.length || !((result.merged || []).length || (result.removed || []).length)) {
+      parts.push(t("rbfix.apply_done", {updated: result.updated.length}));
+    }
     if ((result.merged || []).length) parts.push(t("rbfix.apply_merged", {count: result.merged.length}));
+    if ((result.removed || []).length) parts.push(t("rbfix.apply_removed", {count: result.removed.length}));
+    // Cues der alten Zeile nicht uebernommen: Versatz nicht messbar (server._merge_cue_shifts()).
+    if ((result.cues_kept || []).length) parts.push(t("rbfix.apply_cues_kept", {count: result.cues_kept.length}));
     const left = (result.not_found || []).length + (result.duplicates || []).length;
     if (left) parts.push(t("rbfix.apply_left", {count: left}));
     pt2.done(parts.join(" · "));

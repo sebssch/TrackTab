@@ -1056,6 +1056,32 @@ def content_state(content_id) -> dict:
                 "present": False, "analysed": False, "grid": [], "phrases": [], "cues": []}
 
 
+def fix_preview(stale_ids: list, paths: list) -> dict:
+    """Vorschau fuer das Abgleich-Popup (server._post_rekordbox_fix_preview()):
+    Cues und Laenge der toten Zeilen (per ContentID) und der lebenden Zeilen zu
+    den Kandidaten-Pfaden. Reiner Lesevorgang, Zeiten auf Rekordbox' Achse.
+    {"stale": {id: {...}}, "live": {pfad: {"id", ...}}}; Unbekanntes fehlt."""
+    from pyrekordbox.masterdb import models as tables
+
+    def _query(db):
+        def info(content) -> dict:
+            return {"id": str(content.ID), "duration_s": float(content.Length or 0),
+                    "cues": _track_cues(db, content)}
+
+        stale, live = {}, {}
+        for cid in stale_ids:
+            row = db.query(tables.DjmdContent).filter_by(ID=str(cid)).first()
+            if row is not None and _live(row):
+                stale[str(cid)] = info(row)
+        for path in paths:
+            row = _live_content(db, path)
+            if row is not None:
+                live[path] = info(row)
+        return {"stale": stale, "live": live}
+
+    return _query_cached(_import_pyrekordbox(), _query)
+
+
 def track_stamp(path: str) -> str | None:
     """Aenderungsstand eines Tracks, ohne seine Analysedateien zu lesen. None = fehlt."""
     def _query(db):
@@ -2288,21 +2314,34 @@ def tag_diff_map(rows: dict) -> dict:
 _hot_cue_cache: dict = {}
 
 
-def hot_cue_paths() -> set:
-    """Pfade aller lebenden Tracks mit mindestens einem lebenden Hot Cue in Rekordbox.
-    Ein Durchlauf ueber DjmdCue, gemerkt bis sich die master.db aendert."""
+def cue_counts() -> dict:
+    """{Pfad: (Hot Cues, Memory Cues inkl. Memory-Loops)} aller lebenden Tracks mit
+    mindestens einem lebenden Cue in Rekordbox. Ein Durchlauf ueber DjmdCue, gemerkt
+    bis sich die master.db aendert."""
     stamp = master_db_mtime()
     if stamp is not None and _hot_cue_cache.get("stamp") == stamp:
         return _hot_cue_cache["value"]
 
     def _query(db):
-        ids = {c.ContentID for c in db.get_cue() if _live(c) and c.Kind in _HOT_KIND_SLOT}
-        return {c.FolderPath for c in db.get_content() if c.ID in ids and _live(c) and c.FolderPath}
+        counts: dict = {}
+        for c in db.get_cue():
+            if not _live(c):
+                continue
+            hot, mem = counts.get(c.ContentID, (0, 0))
+            if c.Kind in _HOT_KIND_SLOT:
+                hot += 1
+            elif c.Kind in (0, _MEMORY_LOOP_KIND):
+                mem += 1
+            else:
+                continue
+            counts[c.ContentID] = (hot, mem)
+        return {c.FolderPath: counts[c.ID] for c in db.get_content()
+                if c.ID in counts and _live(c) and c.FolderPath}
 
     try:
         value = _query_cached(_import_pyrekordbox(), _query)
     except Exception:                                   # noqa: BLE001
-        return set()
+        return {}
     _hot_cue_cache.update(stamp=stamp, value=value)
     return value
 
@@ -3862,6 +3901,15 @@ def update_relocated_tracks(moves: list[dict], metadata: dict) -> dict:
     return _with_malformed_retry(pyrekordbox_mod, _run)
 
 
+def _shift_cues(cues: list, shift_s: float) -> list:
+    """Cues (Format _track_cues()) um shift_s verschieben, nicht vor 0."""
+    def move(t):
+        return None if t is None else max(0.0, round(float(t) + shift_s, 4))
+    return [{**c, "position_s": move(c.get("position_s")),
+             **({"loop_s": move(c["loop_s"])} if c.get("loop_s") is not None else {})}
+            for c in cues]
+
+
 def merge_duplicate_contents(pairs: list[dict]) -> dict:
     """
     Fuehrt doppelte Sammlungs-Eintraege zusammen: 'pairs' = [{"stale_id",
@@ -3870,7 +3918,13 @@ def merge_duplicate_contents(pairs: list[dict]) -> dict:
     danach wird die tote Zeile wie "Von der Sammlung entfernen" weich geloescht
     (remove_from_collection(), Analyseordner nach backup/). Hot Cues, Grid und
     Verlauf der toten Zeile werden NICHT uebernommen -- die lebende Zeile hat
-    ihre eigene Analyse.
+    ihre eigene Analyse. Ausnahme auf Wunsch: "keep_cues": "stale" ersetzt die
+    Cues der lebenden Zeile durch die der toten (_write_cues(), nur DjmdCue und
+    contentCue -- wie jedes Cue-Schreiben hier; die PCOB/PCO2-Kopie in den
+    ANLZ-Dateien baut Rekordbox beim Export aus DjmdCue neu), verschoben um
+    "cue_shift_s" (Versatz lebende minus tote Zeile, server._merge_cue_shifts());
+    ohne diesen Wert werden keine Cues uebernommen. Hat die tote Zeile keine
+    Cues, bleiben die der lebenden unangetastet.
 
     Liefert {"merged": [stale_id, ...], "moved_entries": n, "skipped": [...],
     "removed": ... (wie remove_from_collection())}.
@@ -3879,18 +3933,28 @@ def merge_duplicate_contents(pairs: list[dict]) -> dict:
     pyrekordbox_mod = _import_pyrekordbox()
     todo = [(str(p["stale_id"]), str(p["live_id"])) for p in pairs
             if p.get("stale_id") and p.get("live_id") and str(p["stale_id"]) != str(p["live_id"])]
+    # Verschiebung in s von der Achse der toten auf die der lebenden Zeile
+    # (server._merge_cue_shifts()); ohne gemessenen Wert keine Uebernahme.
+    take_cues = {str(p["stale_id"]): float(p["cue_shift_s"]) for p in pairs
+                 if p.get("keep_cues") == "stale" and p.get("cue_shift_s") is not None}
 
     def _run(db):
         import datetime
         from pyrekordbox.masterdb import models as tables
         now = datetime.datetime.now()
-        merged, skipped, moved = [], [], 0
+        merged, skipped, moved, cues_taken = [], [], 0, []
         for stale_id, live_id in todo:
             stale = db.query(tables.DjmdContent).filter_by(ID=stale_id).first()
             live = db.query(tables.DjmdContent).filter_by(ID=live_id).first()
             if stale is None or live is None or not _live(stale) or not _live(live):
                 skipped.append(stale_id)
                 continue
+            # Ohne Cues der toten Zeile gibt es nichts zu uebernehmen -- eine leere
+            # Liste wuerde die Cues der lebenden Zeile loeschen.
+            stale_cues = _shift_cues(_track_cues(db, stale), take_cues[stale_id]) \
+                if stale_id in take_cues else []
+            if stale_cues:
+                _write_cues(db, live, stale_cues, now)
             songs = [r for r in db.query(tables.DjmdSongPlaylist)
                      .filter(tables.DjmdSongPlaylist.ContentID == stale_id) if _live(r)]
             for song in songs:
@@ -3900,9 +3964,12 @@ def merge_duplicate_contents(pairs: list[dict]) -> dict:
                 if not has_live:
                     _touch(db, [song], now, ContentID=live_id)
                     moved += 1
+            if stale_cues:
+                cues_taken.append(stale_id)
             merged.append(stale_id)
         db.commit()
-        return {"merged": merged, "moved_entries": moved, "skipped": skipped}
+        return {"merged": merged, "moved_entries": moved, "skipped": skipped,
+                "cues_taken": cues_taken}
 
     result = _with_malformed_retry(pyrekordbox_mod, _run)
     # Uebrig gebliebene Eintraege (Track stand schon in der Playlist) gehen mit
