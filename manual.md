@@ -269,6 +269,8 @@ For the most reliable playback of all supported formats, **Safari** is therefore
 
  **“Sync Music.app”** does the same sync for the Music.app library. Both buttons only appear if the respective program is selected in the settings.
 
+**Renamed files:** when you change a title or artist in TrackTab, Music.app renames the file in its media folder, sometimes only the next time the file is accessed. During the Music.app sync and at the start of the Rekordbox sync (“Refreshing Music.app paths”), TrackTab reads the Music library, finds files renamed this way and corrects their paths in TrackTab and Rekordbox. If Rekordbox is running, the corrections are queued and transferred with the next Rekordbox sync.
+
 Before the sync, a window with two switches for cleaning up the Music.app library opens. Both are off when it opens; the sync itself always runs:
 
 - **Remove entries without a file** — entries whose file no longer exists (shown with an exclamation mark in Music.app). Only the entry is removed.
@@ -1031,7 +1033,7 @@ After converting, TrackTab re-measures BPM, key as well as genre, mood and energ
 
 A switch in the popup, “Move original file to Trash”, determines what happens to the original (on by default):
 
-- **Enabled (default):** After a successful conversion the original goes to the Trash (never hard delete) — the new file carries the same name with a new extension, in the same folder, and replaces the track in the list. If the track was already in Music.app, it is removed there first (playlist memberships in Music.app may be lost in the process), then the converted file is imported. If it was known in Rekordbox, the file path there is corrected, provided Rekordbox is closed during conversion.
+- **Enabled (default):** After a successful conversion the original goes to the Trash (never hard delete) — the new file carries the same name with a new extension, in the same folder, and replaces the track in the list. If the track was already in Music.app, it is removed there first (playlist memberships in Music.app may be lost in the process), then the converted file is imported. If it was known in Rekordbox, TrackTab replaces the entry there: beat grid, phrases and cues are converted to the new format (Rekordbox plays each format with a different offset), playlists, My Tags, rating and colour are kept. If Rekordbox is open, this is queued and caught up on with the next “Sync Rekordbox”. The same applies to “Correct bitrate”.
 - **Disabled:** The original stays untouched (file, library entry and Music.app link), the converted file is created next to it additionally and appears as a separate, new entry in the list (or in the single checks) — and is likewise newly imported into Music.app. Rekordbox stays untouched in this case.
 
 ## Single check of new files (not in the library)

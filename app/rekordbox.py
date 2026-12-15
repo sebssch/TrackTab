@@ -878,7 +878,10 @@ def _phrase_kind(mood: int, kind: int, k1: int, k2: int, k3: int) -> tuple | Non
 
 
 def _track_grid(db, path: str) -> dict | None:
-    content = _live_content(db, path)
+    return _content_grid(db, _live_content(db, path))
+
+
+def _content_grid(db, content) -> dict | None:
     if content is None or not content.Analysed:
         return None
     dat = db.read_anlz_file(content, "DAT")
@@ -1019,6 +1022,29 @@ def track_state(path: str) -> dict:
                     "grid": [], "phrases": [], "cues": []}
         grid = _track_grid(db, path) if content.Analysed else None
         return {"available": True, "present": True,
+                "analysed": bool(content.Analysed and content.AnalysisDataPath),
+                "grid": grid["beats"] if grid else [],
+                "phrases": grid["phrases"] if grid else [],
+                "cues": _track_cues(db, content)}
+    try:
+        return _query_cached(_import_pyrekordbox(), _query)
+    except Exception as exc:                            # noqa: BLE001
+        return {"available": False, "error": str(exc) or exc.__class__.__name__,
+                "present": False, "analysed": False, "grid": [], "phrases": [], "cues": []}
+
+
+def content_state(content_id) -> dict:
+    """Wie track_state(), aber ueber die ContentID: fuer einen Track, dessen Datei
+    TrackTab schon unter einem neuen Pfad fuehrt (Formatwechsel, replace_track()).
+    Zusaetzlich "path" (FolderPath in Rekordbox) und "id"."""
+    def _query(db):
+        content = _live_by_id(db, content_id)
+        if content is None:
+            return {"available": True, "present": False, "analysed": False,
+                    "grid": [], "phrases": [], "cues": []}
+        grid = _content_grid(db, content) if content.Analysed else None
+        return {"available": True, "present": True, "id": str(content.ID),
+                "path": content.FolderPath or "",
                 "analysed": bool(content.Analysed and content.AnalysisDataPath),
                 "grid": grid["beats"] if grid else [],
                 "phrases": grid["phrases"] if grid else [],
@@ -3148,45 +3174,155 @@ def remove_from_collection(content_ids: list[str]) -> dict:
             if content is None or not _live(content):
                 skipped.append(cid)
                 continue
-            for table in dep_tables:
-                rows = [r for r in db.query(table).filter(table.ContentID == cid) if _live(r)]
-                if table is tables.DjmdSongPlaylist:
-                    touched_playlists.update(str(r.PlaylistID) for r in rows)
-                _soft_delete(db, rows, now)
-            try:
-                if content.AnalysisDataPath:
-                    anlz_dirs.append((cid, Path(db.get_anlz_dir(content))))
-            except Exception:                            # noqa: BLE001
-                pass
-            if content.ImagePath:
-                art_dirs.append((cid, content.ImagePath))
-            _soft_delete(db, [content], now)
+            touched_playlists |= _retire_content(db, content, dep_tables, now, anlz_dirs, art_dirs)
             removed.append({"content_id": cid, "path": content.FolderPath or ""})
         for pid in touched_playlists:
             _renumber(db, _live_songs(db, pid), now)
         db.commit()
-
-        anlz_backup = None
-        anlz_errors: dict[str, str] = {}
-        existing = [(cid, d) for cid, d in anlz_dirs if d.is_dir()]
-        if art_dirs:
-            in_use = {Path(c.ImagePath).parent for c in db.get_content() if _live(c) and c.ImagePath}
-            for cid, image in art_dirs:
-                rel = Path(image.lstrip("/")).parent
-                folder = Path(db._share_dir) / rel
-                if Path("/" + str(rel)) not in in_use and folder.is_dir():
-                    existing.append((f"{cid}-artwork", folder))
-        if existing:
-            anlz_backup = cfgmod.resolve("backup") / "rekordbox" / "anlz" / time.strftime("%Y%m%d-%H%M%S")
-            anlz_backup.mkdir(parents=True, exist_ok=True)
-            for cid, d in existing:
-                try:
-                    shutil.move(str(d), str(anlz_backup / cid))
-                except Exception as exc:                 # noqa: BLE001
-                    anlz_errors[cid] = str(exc)
+        anlz_backup, anlz_errors = _stash_analysis(db, anlz_dirs, art_dirs)
         return {"removed": removed, "skipped": skipped,
-                "anlz_backup": str(anlz_backup) if anlz_backup else None,
-                "anlz_errors": anlz_errors}
+                "anlz_backup": anlz_backup, "anlz_errors": anlz_errors}
+
+    return _with_malformed_retry(pyrekordbox_mod, _run)
+
+
+def _retire_content(db, content, dep_tables, now, anlz_dirs: list, art_dirs: list,
+                    keep=()) -> set[str]:
+    """Kern von "Von der Sammlung entfernen" fuer EINE Zeile, ohne commit: abhaengige
+    Zeilen (ausser den Tabellen in 'keep') und die Zeile selbst weich loeschen, Analyse-
+    und Cover-Ordner fuer _stash_analysis() merken. Liefert die Playlist-IDs, aus denen
+    Eintraege verschwunden sind (zum Neunummerieren)."""
+    from pyrekordbox.masterdb import models as tables
+    cid = str(content.ID)
+    touched: set[str] = set()
+    for table in dep_tables:
+        if table in keep:
+            continue
+        rows = [r for r in db.query(table).filter(table.ContentID == cid) if _live(r)]
+        if table is tables.DjmdSongPlaylist:
+            touched.update(str(r.PlaylistID) for r in rows)
+        _soft_delete(db, rows, now)
+    try:
+        if content.AnalysisDataPath:
+            anlz_dirs.append((cid, Path(db.get_anlz_dir(content))))
+    except Exception:                                    # noqa: BLE001
+        pass
+    if content.ImagePath:
+        art_dirs.append((cid, content.ImagePath))
+    _soft_delete(db, [content], now)
+    return touched
+
+
+def _stash_analysis(db, anlz_dirs: list, art_dirs: list) -> tuple[str | None, dict]:
+    """Nach dem commit: Analyse-Ordner entfernter Zeilen (und nicht mehr benutzte Cover-
+    Ordner) nach backup/rekordbox/anlz/<zeit>/ verschieben. (Ordner|None, Fehler)."""
+    anlz_backup = None
+    anlz_errors: dict[str, str] = {}
+    existing = [(cid, d) for cid, d in anlz_dirs if d.is_dir()]
+    if art_dirs:
+        in_use = {Path(c.ImagePath).parent for c in db.get_content() if _live(c) and c.ImagePath}
+        for cid, image in art_dirs:
+            rel = Path(image.lstrip("/")).parent
+            folder = Path(db._share_dir) / rel
+            if Path("/" + str(rel)) not in in_use and folder.is_dir():
+                existing.append((f"{cid}-artwork", folder))
+    if existing:
+        anlz_backup = cfgmod.resolve("backup") / "rekordbox" / "anlz" / time.strftime("%Y%m%d-%H%M%S")
+        anlz_backup.mkdir(parents=True, exist_ok=True)
+        for cid, d in existing:
+            try:
+                shutil.move(str(d), str(anlz_backup / cid))
+            except Exception as exc:                     # noqa: BLE001
+                anlz_errors[cid] = str(exc)
+    return (str(anlz_backup) if anlz_backup else None), anlz_errors
+
+
+# Beim Ersetzen (replace_track()) wandern diese Zeilen auf den neuen Eintrag: sie gehoeren
+# dem Nutzer, nicht der Datei (Playlisten samt Position, My Tags, Verlauf). Alles andere
+# (Cues, Analyse, Hot-Cue-Banken, Mixer-Werte) haengt an der alten Kodierung und geht mit
+# dem alten Eintrag; die Cues schreibt der Aufrufer umgerechnet neu.
+_REPLACE_MOVE_TABLES = ("DjmdSongPlaylist", "DjmdSongMyTag", "DjmdSongHistory", "DjmdSongTagList")
+# Einzelwerte, die der neue Eintrag vom alten uebernimmt (Bewertung, Farbe, Zaehler, ...).
+_REPLACE_COPY_COLUMNS = ("Rating", "ColorID", "DJPlayCount", "HotCueAutoLoad",
+                         "LabelID", "OrgArtistID", "RemixerID", "DJComment", "StockDate")
+
+
+def replace_track(old_id, path: str, row, cues: list[dict] | None, *,
+                  beats: list[list] | None = None, phrases: list[dict] | None = None,
+                  lead: int | None = None, audio_start_ms: int = 0,
+                  vocals: bytes | None = None, mytags: dict | None = None) -> dict:
+    """Ersetzt einen Sammlungs-Eintrag durch einen neuen fuer 'path' (Formatwechsel,
+    Neukodierung): Rekordbox' Analyse haengt an der Kodierung, ein umgebogener Pfad
+    behielte ein Grid, das nicht mehr passt (MP3 -> AAC an echtem Material bis 48 ms).
+
+    Neu angelegt wie add_track() (TrackTabs Grid/Phrasen mit dem Versatz der NEUEN Datei,
+    Cues vom Aufrufer schon auf deren Achse), dann wandern Playlist-Eintraege (gleiche
+    Position), My Tags und Verlauf vom alten auf den neuen Eintrag, Bewertung/Farbe/
+    Zaehler werden kopiert, und der alte Eintrag geht wie "Von der Sammlung entfernen"
+    (weich, Analyseordner nach backup/). Ein Vorgang, ein commit. Gleicher Pfad (am
+    selben Ort neu kodiert) geht auch: der alte Eintrag wird zuerst still gelegt.
+
+    Liefert {"status": "replaced", "content_id", "old_id", "written", "skipped",
+    "moved": {tabelle: n}, "anlz_backup"} oder {"status": "missing"} (alter Eintrag
+    nicht mehr da) bzw. {"status": "duplicate", "live_id"} (fuer 'path' fuehrt
+    Rekordbox schon einen anderen Eintrag -- das entscheidet der Abgleich)."""
+    import unicodedata
+
+    _check_writable()
+    pyrekordbox_mod = _import_pyrekordbox()
+    prep = _prepare_new_track(path, beats=beats, phrases=phrases, lead=lead,
+                              audio_start_ms=audio_start_ms, vocals=vocals)
+
+    def _run(db):
+        import datetime
+        now = datetime.datetime.now()
+        old = _live_by_id(db, old_id)
+        if old is None:
+            return {"status": "missing", "old_id": str(old_id)}
+        existing = _live_content(db, path)
+        if existing is not None and str(existing.ID) != str(old.ID):
+            return {"status": "duplicate", "old_id": str(old.ID), "live_id": str(existing.ID)}
+        dep_tables = _content_tables()
+        keep = [t for t in dep_tables if t.__name__ in _REPLACE_MOVE_TABLES]
+        moving = {t: [r for r in db.query(t).filter(t.ContentID == str(old.ID)) if _live(r)]
+                  for t in keep}
+        copied = {c: getattr(old, c) for c in _REPLACE_COPY_COLUMNS if hasattr(old, c)}
+        anlz_dirs: list = []
+        art_dirs: list = []
+        # Zuerst stilllegen: bei gleichem Pfad faende _add_content_fresh() sonst den alten.
+        _retire_content(db, old, dep_tables, now, anlz_dirs, art_dirs, keep=keep)
+        db.flush()
+        made: list[Path] = []
+        try:
+            content, written = _insert_track(db, path, row, cues, prep, made)
+            # pyrekordbox vergibt die neue ID als Zahl, alle geladenen sind Text: sind
+            # beide Zeilen in einem flush offen (hier der alte Eintrag durch das Umhaengen
+            # seiner Zeilen), bricht SQLAlchemy beim Sortieren ab. Frisch laden = Text.
+            db.flush()
+            new_id = str(content.ID)
+            db.session.expunge(content)
+            content = _live_by_id(db, new_id)
+            for col, value in copied.items():
+                if value is not None:
+                    setattr(content, col, value)
+            moved = {}
+            for table, rows in moving.items():
+                _touch(db, rows, now, ContentID=str(content.ID))
+                if rows:
+                    moved[table.__name__] = len(rows)
+            out = {"status": "replaced", "content_id": str(content.ID), "old_id": str(old.ID),
+                   "old_path": unicodedata.normalize("NFC", old.FolderPath or ""),
+                   "written": written, "skipped": _new_track_skipped(prep, written), "moved": moved}
+            if mytags is not None:
+                db.flush()
+                out["mytags"] = _update_mytags(db, content, mytags, now, {})
+            db.commit()
+        except Exception:
+            for folder in made:
+                shutil.rmtree(folder, ignore_errors=True)
+            raise
+        out["anlz_backup"], out["anlz_errors"] = _stash_analysis(db, anlz_dirs, art_dirs)
+        return out
 
     return _with_malformed_retry(pyrekordbox_mod, _run)
 
@@ -3210,13 +3346,13 @@ _STEM_ANLZ_FILES = ("ANLZ0000.DAT", "ANLZ0000.EXT", "ANLZ0000.2EX")
 _WAVE_COLS_PER_S = 150
 
 
-def _pwv3_heights(path: str) -> bytes | None:
+def _pwv3_heights(path: str, content_id=None) -> bytes | None:
     """Rohe Hoehenwerte der PWV3-Wellenform, an der playback_lead() misst. None =
-    nicht analysiert oder nicht lesbar."""
+    nicht analysiert oder nicht lesbar. Mit content_id ueber die ID statt den Pfad."""
     from pyrekordbox.anlz import AnlzFile
 
     def _heights(db):
-        content = _live_content(db, path)
+        content = _live_by_id(db, content_id) if content_id else _live_content(db, path)
         if content is None or not content.Analysed:
             return None
         ext = db.get_anlz_dir(content) / "ANLZ0000.EXT"
@@ -3242,6 +3378,20 @@ def lead_stamp(path: str) -> str:
     return hashlib.md5(raw).hexdigest() if raw else ""
 
 
+def content_lead(content_id, mix, sr: int = 44100) -> int | None:
+    """Versatz wie playback_lead(), aber fuer den Rekordbox-Eintrag 'content_id' gegen
+    eine BELIEBIGE Dekodierung 'mix' -- beim Formatwechsel die der neuen Datei, deren
+    Ton gleich liegt (an echtem Material: MP3 -> AAC 0 Samples Unterschied in ffmpeg).
+    Liefert so den Versatz der alten, evtl. schon geloeschten Datei. None = nicht
+    messbar oder nicht eindeutig: dann ist es auch nicht derselbe Ton, und wer Daten
+    vom alten Eintrag uebertragen will, laesst es."""
+    try:
+        raw = _pwv3_heights("", content_id)
+    except Exception:                                   # noqa: BLE001
+        return None
+    return _lead_from_heights(raw, mix, sr) if raw else None
+
+
 def playback_lead(path: str, mix, sr: int = 44100) -> int:
     """Um wie viele Samples (bei `sr`) Rekordbox den Track `path` SPAETER
     abspielt, als ffmpeg ihn dekodiert (`mix`: (2, n) bzw. (n,) wie
@@ -3257,11 +3407,17 @@ def playback_lead(path: str, mix, sr: int = 44100) -> int:
     Huellkurve (Spitzenwert je Wellenform-Spalte) gegen die von PWV3,
     Kreuzkorrelation ueber -100..+200 ms, parabolisch verfeinert."""
     try:
+        raw = _pwv3_heights(path)
+    except Exception:                                   # noqa: BLE001
+        return 0
+    return (_lead_from_heights(raw, mix, sr) or 0) if raw else 0
+
+
+def _lead_from_heights(raw: bytes, mix, sr: int) -> int | None:
+    """Kern von playback_lead(): None = Messung nicht eindeutig."""
+    try:
         import numpy as np
 
-        raw = _pwv3_heights(path)
-        if not raw:
-            return 0
         rb = (np.frombuffer(raw, dtype=np.uint8) & 0x1F).astype(np.float64)
         x = np.asarray(mix, dtype=np.float32)
         if x.ndim == 2:
@@ -3269,7 +3425,7 @@ def playback_lead(path: str, mix, sr: int = 44100) -> int:
         hop = sr / _WAVE_COLS_PER_S
         n = min(int(len(x) / hop), len(rb))
         if n < _WAVE_COLS_PER_S * 10:
-            return 0
+            return None
         edges = np.round(np.arange(n + 1) * hop).astype(np.int64)
         env = np.maximum.reduceat(np.abs(x[:edges[-1]]), edges[:-1]).astype(np.float64)
         a = np.diff(env, prepend=0.0).clip(0)
@@ -3279,19 +3435,19 @@ def playback_lead(path: str, mix, sr: int = 44100) -> int:
                                  b[max(0, k):n - max(0, -k)])) for k in lags}
         best = max(score, key=score.get)
         if best in (lags[0], lags[-1]) or score[best] <= 0:
-            return 0
+            return None
         # Eindeutig: der beste Versatz muss alle nicht benachbarten klar
         # schlagen (an echtem Material >= Faktor 1,5, unklar bei Stille,
         # Rauschen oder einer anderen Fassung unter demselben Pfad).
         rest = max(v for k, v in score.items() if abs(k - best) > 1)
         if score[best] < 1.25 * rest:
-            return 0
+            return None
         y0, y1, y2 = score[best - 1], score[best], score[best + 1]
         den = y0 - 2 * y1 + y2
         frac = 0.5 * (y0 - y2) / den if den else 0.0
         return int(round((best + frac) * hop))
     except Exception:                                   # noqa: BLE001
-        return 0
+        return None
 
 
 def _mp3_sample_count(path: str) -> int:

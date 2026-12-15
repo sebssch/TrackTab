@@ -778,14 +778,34 @@ class _MusicIndex:
     analysieren" (_music_dates_checked(): nur dort fehlend = Markierung weg).
     Eintraege, die TrackTab selbst entfernt, nimmt drop() sofort heraus; nach
     eigenen Importen, Umbenennen und Umsortieren durch Music.app verwirft
-    invalidate() den Stand."""
+    invalidate() den Stand.
+
+    Umsortieren beim Lesen: Liest man 'location' eines Tracks, dessen Datei sich
+    seit dem letzten Lesen geaendert hat, liest Music.app die Tags neu und
+    benennt die Datei sofort nach Interpret/Album/Titel um -- nicht nach einer
+    Wartezeit, sondern beim naechsten Aufruf (an echter Bibliothek: 12 Dateien,
+    deren Tags einen Tag vorher geaendert worden waren, in derselben Sekunde
+    umbenannt, in der der Index gelesen wurde). Jedes frische Lesen merkt sich
+    deshalb vorher (Geraet, Inode) jeder Datei aus music_added und vergleicht
+    danach: gleiche Inode unter neuem Pfad = von Music.app umbenannt (Umbenennen
+    auf demselben Volume behaelt die Inode, kein Raten ueber Merkmale). Diese
+    Paare zieht relink_now() bzw. ein verzoegerter Hintergrundlauf ueber
+    _music_relink() nach (DB, Rekordbox-Korrektur bzw. Vormerkung)."""
     TTL_S = 600.0
+    # Wie lange ein Hintergrundlauf wartet, bevor er gefundene Umbenennungen selbst
+    # nachzieht -- Endpunkte, die das Ergebnis brauchen, holen sie vorher mit
+    # relink_now() ab.
+    RELINK_DELAY_S = 3.0
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._read_lock = threading.Lock()         # nur ein Lesen gleichzeitig
         self._tracks: list[dict] | None = None
         self._ts = 0.0
+        self._by_key: dict[str, list[dict]] | None = None
+        self._by_ino: dict[tuple, list[dict]] | None = None
+        self._moves: dict[str, str] = {}           # alt -> neu, noch nicht nachgezogen
+        self._relink_lock = threading.Lock()
 
     def get(self, max_age: float | None = None) -> list[dict]:
         max_age = self.TTL_S if max_age is None else max_age
@@ -793,12 +813,113 @@ class _MusicIndex:
             with self._lock:
                 if self._tracks is not None and time.monotonic() - self._ts <= max_age:
                     return list(self._tracks)
+            before = self._inode_snapshot()
             tracks = media.music_file_tracks()
             for t in tracks:
                 t["path"] = unicodedata.normalize("NFC", t["path"])
+            moves = self._detect_moves(before, tracks)
             with self._lock:
                 self._tracks, self._ts = tracks, time.monotonic()
+                self._by_key = self._by_ino = None
+                self._moves.update(moves)
+            if moves:
+                threading.Thread(target=self._relink_later, daemon=True,
+                                 name="music-index-relink").start()
             return list(tracks)
+
+    @staticmethod
+    def _inode_snapshot() -> dict[tuple, str]:
+        """(Geraet, Inode) -> Pfad aller vorhandenen Dateien aus music_added (nur
+        stat(), rund 0,2 s fuer 11.000 Dateien). Leer bei Fehler -- dann wird
+        eben nichts nachgezogen, das Lesen selbst darf daran nicht scheitern."""
+        try:
+            cfg = cfgmod.load()
+            if not cfg.get("external_music"):
+                return {}
+            conn = db_mod.connect(cfg)
+            try:
+                paths = [r["path"] for r in conn.execute(
+                    "SELECT m.path AS path FROM music_added m JOIN files f ON f.path = m.path")]
+            finally:
+                conn.close()
+        except Exception as exc:                         # noqa: BLE001
+            errlog.log("music-index-inodes", exc)
+            return {}
+        out: dict[tuple, str] = {}
+        for p in paths:
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            out[(st.st_dev, st.st_ino)] = p
+        return out
+
+    @staticmethod
+    def _detect_moves(before: dict[tuple, str], tracks: list[dict]) -> dict[str, str]:
+        if not before:
+            return {}
+        moves: dict[str, str] = {}
+        for t in tracks:
+            new = t["path"]
+            if not new:
+                continue
+            try:
+                st = os.stat(new)
+            except OSError:
+                continue
+            old = before.get((st.st_dev, st.st_ino))
+            if old is None or db_mod.path_norm_key(old) == db_mod.path_norm_key(new):
+                continue
+            if os.path.lexists(old):
+                continue                     # Hardlink o.ae., der alte Pfad lebt noch
+            moves[old] = new
+        return moves
+
+    def _relink_later(self) -> None:
+        time.sleep(self.RELINK_DELAY_S)
+        try:
+            relinked = self.relink_now(cfgmod.load())
+        except Exception as exc:                         # noqa: BLE001
+            errlog.log("music-index-relink", exc)
+            return
+        if relinked:
+            MUSIC_LATE.publish(relinked)
+
+    def relink_now(self, cfg: dict, rb_out: list | None = None) -> list[dict]:
+        """Beim Lesen gefundene Umbenennungen nachziehen (_music_relink()) und im
+        Format von /api/relink liefern. Wer zuerst kommt, zieht nach. Nie unter
+        _Handler.lock aufrufen."""
+        with self._relink_lock:
+            with self._lock:
+                moves, self._moves = self._moves, {}
+            if not moves:
+                return []
+            for old, new in moves.items():
+                audit_log.log("music-umsortiert", new, f"vorher {old} (beim Lesen der Bibliothek)")
+            return _music_relink(cfg, moves, rb_out=rb_out)
+
+    def lookup(self, path: str, ino_key: tuple | None) -> list[dict]:
+        """Index-Eintraege einer Datei ueber den Pfad, sonst ueber (Geraet, Inode).
+        Liest den Index bei Bedarf (siehe get())."""
+        tracks = self.get()
+        with self._lock:
+            if self._by_key is None or self._by_ino is None:
+                by_key: dict[str, list[dict]] = {}
+                by_ino: dict[tuple, list[dict]] = {}
+                for t in tracks:
+                    if not t["path"]:
+                        continue
+                    by_key.setdefault(db_mod.path_norm_key(t["path"]), []).append(t)
+                    try:
+                        st = os.stat(t["path"])
+                        by_ino.setdefault((st.st_dev, st.st_ino), []).append(t)
+                    except OSError:
+                        pass
+                self._by_key, self._by_ino = by_key, by_ino
+            hits = self._by_key.get(db_mod.path_norm_key(path)) or []
+            if not hits and ino_key is not None:
+                hits = self._by_ino.get(ino_key) or []
+            return list(hits)
 
     def peek_count(self) -> int | None:
         """Zahl der Datei-Tracks, nur wenn der Zwischenspeicher frisch ist --
@@ -813,10 +934,12 @@ class _MusicIndex:
         with self._lock:
             if self._tracks is not None and gone:
                 self._tracks = [t for t in self._tracks if t["pid"] not in gone]
+                self._by_key = self._by_ino = None
 
     def invalidate(self) -> None:
         with self._lock:
             self._tracks = None
+            self._by_key = self._by_ino = None
 
 
 MUSIC_INDEX = _MusicIndex()
@@ -998,6 +1121,59 @@ def _music_delete_keeping(pids: list[str], keep: str) -> None:
         safe.unlink(missing_ok=True)
 
 
+def _music_index_fallback(path: str, ino_key: tuple | None) -> list[tuple[str, str]]:
+    """Rueckfall fuer media.music_find_tracks(): Music.app-Eintraege einer Datei
+    ueber Pfad bzw. Inode im Bibliotheks-Index (liest ihn beim ersten Mal, ~22 s).
+    Gebraucht, wenn Music.app den Track unter einem alten Namen fuehrt."""
+    hits = MUSIC_INDEX.lookup(path, ino_key)
+    if hits:
+        audit_log.log("music-gefunden-ueber-pfad", path,
+                      "Name in Music.app: " + " / ".join(dict.fromkeys(t["name"] for t in hits)))
+    return [(t["pid"], t["path"]) for t in hits]
+
+
+def _music_refresh_paths(cfg: dict, relocate: bool = True) -> dict:
+    """Pfade aller Music.app-Tracks auffrischen: nach einem frischen Lesen des
+    Index (MUSIC_INDEX.get(max_age=0), das loest das Umsortieren geaenderter
+    Dateien aus) die dabei umbenannten ueber die Inode nachziehen, dann Zeilen aus
+    music_added, deren Datei schon vorher fehlte, wie Auto-Relocate suchen
+    (scanner.find_moved(), nur eindeutige Treffer). Rekordbox zieht _music_relink()
+    nach bzw. merkt vor. Vorher MUSIC_INDEX.get() aufrufen; nie unter
+    _Handler.lock. relocate=False: nur die Inode-Paare (der Aufrufer hat direkt
+    davor schon gesucht). Liefert {"relinked", "unmatched", "ambiguous", "rekordbox"}."""
+    rb_out: list[dict] = []
+    relinked = MUSIC_INDEX.relink_now(cfg, rb_out=rb_out)
+    conn = db_mod.connect(cfg)
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT f.path, f.size, f.duration_s, f.artist, f.title FROM files f "
+            "JOIN music_added m ON m.path = f.path")]
+        known = {r["path"] for r in conn.execute("SELECT path FROM files")}
+    finally:
+        conn.close()
+    missing = [r for r in rows if not os.path.exists(r["path"])] if relocate else []
+    unmatched: list[str] = []
+    ambiguous: list[str] = []
+    if missing:
+        found = scanner.find_moved(cfg, missing, known)
+        # Music.app benennt nur um, das Format bleibt. Ein Treffer mit anderer Endung
+        # ist eine andere Datei (Rekordbox' Analyse haengt am Encoding) -- nicht
+        # umschreiben, er bleibt unter 'unmatched' stehen.
+        pairs = {o: n for o, n in found["matches"].items()
+                 if os.path.splitext(o)[1].lower() == os.path.splitext(n)[1].lower()}
+        for old, new in pairs.items():
+            audit_log.log("music-umsortiert", new, f"vorher {old} (Auto-Relocate)")
+        if pairs:
+            relinked += _music_relink(cfg, pairs, rb_out=rb_out)
+        ambiguous = sorted(found.get("ambiguous") or {})
+        unmatched = [r["path"] for r in missing
+                     if r["path"] not in pairs and r["path"] not in found.get("ambiguous", {})]
+    running = [rb for rb in rb_out if rb.get("running")]
+    rekordbox = running[-1] if running else (rb_out[0] if rb_out else None)
+    return {"relinked": relinked, "unmatched": unmatched, "ambiguous": ambiguous,
+            "rekordbox": rekordbox}
+
+
 def _music_tags_apply(items: list[dict]) -> dict[str, dict]:
     """Ein osascript-Lauf fuer alle Eintraege, danach DB nachziehen: hat
     Music.app die Datei umsortiert, wird die Zeile umgeschrieben (db.move_path),
@@ -1007,7 +1183,7 @@ def _music_tags_apply(items: list[dict]) -> dict[str, dict]:
     cfg = cfgmod.load()
     pids: list[list[str]] = []
     try:
-        locations = media.music_update_tracks(items, pids)
+        locations = media.music_update_tracks(items, pids, fallback=_music_index_fallback)
     except Exception as exc:                             # noqa: BLE001
         return {it["path"]: {"status": "error", "error": str(exc)} for it in items}
     pids += [[] for _ in range(len(items) - len(pids))]
@@ -1018,6 +1194,10 @@ def _music_tags_apply(items: list[dict]) -> dict[str, dict]:
     for item, loc in zip(items, locations):
         path = item["path"]
         if loc is None:
+            # Weder ueber Titel noch ueber Pfad/Inode gefunden: frueher ganz
+            # still, der Track blieb in Music.app auf dem alten Stand.
+            audit_log.log("music-nicht-gefunden", path, "Tag-Abgleich: "
+                          + ", ".join(sorted(item["fields"])))
             results[path] = {"status": "missing"}
             continue
         audit_log.log("music-tags", path, ", ".join(
@@ -1061,13 +1241,16 @@ def _music_tags_apply(items: list[dict]) -> dict[str, dict]:
     return results
 
 
-def _music_relink(cfg: dict, pairs: dict[str, str], synced: list[str] = ()) -> list[dict]:
+def _music_relink(cfg: dict, pairs: dict[str, str], synced: list[str] = (),
+                  rb_out: list | None = None) -> list[dict]:
     """DB-Zeilen von Music.app umsortierter Dateien umschreiben ({alt: neu}) und
     die Zeilen im Format von /api/relink liefern ({"old", "new", "row"}).
     'synced' = von Music.app beschriebene Pfade: was davon nicht verschoben
     wurde, bekommt Groesse/mtime/Tags nachgelesen. Gemeinsam fuer das
     Zusammenfuehren (_apply_music_moves()) und die Nachkontrolle
-    (_MusicLateMoves). Zieht Rekordbox nach. Nie unter _Handler.lock aufrufen."""
+    (_MusicLateMoves) und das Lesen des Bibliotheks-Index (_MusicIndex). Zieht
+    Rekordbox nach; dessen Ergebnis haengt an 'rb_out' (Liste), wenn uebergeben.
+    Nie unter _Handler.lock aufrufen."""
     relinked: list[dict] = []
     done: list[tuple[str, str]] = []
     changed = False
@@ -1098,7 +1281,9 @@ def _music_relink(cfg: dict, pairs: dict[str, str], synced: list[str] = ()) -> l
         MUSIC_INDEX.invalidate()  # Pfade in Music.app geaendert (_music_dates_checked())
     rb_moves = [{"path": n, "prior_path": o} for o, n in done if o in rekordbox_before]
     if rb_moves:
-        _rekordbox_relocate(cfg, rb_moves)
+        rb = _rekordbox_relocate(cfg, rb_moves)
+        if rb_out is not None:
+            rb_out.append(rb)
     return relinked
 
 
@@ -1158,6 +1343,14 @@ class _MusicLateMoves:
     def cursor(self) -> dict:
         with self._lock:
             return {"seq": self._seq, "watching": len(self._entries)}
+
+    def publish(self, relinked: list[dict]) -> None:
+        """Anderswo gefundene Umbenennungen (_MusicIndex) fuer den Client ablegen."""
+        with self._lock:
+            for r in relinked:
+                self._seq += 1
+                self._results.append((self._seq, r))
+            del self._results[:-self._KEEP]
 
     def _watch(self) -> None:
         while True:
@@ -1229,12 +1422,7 @@ class _MusicLateMoves:
                 errlog.log("music-late-moves", exc)
         if not pairs:
             return
-        relinked = _music_relink(cfg, pairs)
-        with self._lock:
-            for r in relinked:
-                self._seq += 1
-                self._results.append((self._seq, r))
-            del self._results[:-self._KEEP]
+        self.publish(_music_relink(cfg, pairs))
 
 
 MUSIC_LATE = _MusicLateMoves()
@@ -1307,14 +1495,249 @@ def _note_relocate_result(cfg: dict, result: dict, why: str) -> None:
                       f"{why}: tote Zeile {d['stale_id']}, lebende {d['live_id']}")
 
 
-def _rekordbox_relocate(cfg: dict, moves: list[dict]) -> dict:
+def _rekordbox_same_audio(cfg: dict, moves: list[dict],
+                          replaced=()) -> tuple[list[dict], list[dict]]:
+    """Trennt Verschiebungen, die Rekordbox' Eintrag umziehen duerfen, von denen,
+    die eine ANDERE Datei meinen: andere Dateiendung (Formatwechsel) oder andere
+    Aufnahme (Kennung des Audioinhalts weicht ab, bzw. 'replaced' = vom Aufrufer
+    schon als andere Aufnahme erkannt, siehe _remeasure_replaced()). Rekordbox'
+    Beatgrid, Cues und Analyse haengen an der Kodierung -- ein umgebogener Pfad
+    behielte sie, sie passten nicht mehr (Nutzervorgabe: dann nie umbiegen).
+    Vergleich: gespeicherte audio_hash der Zeile (nach move_path() noch die der
+    alten Datei, solange nicht neu gemessen) gegen media.audio_fingerprint() der
+    neuen Datei (~0,1 s). Unbekannt auf einer Seite = gleich. Gleicher Pfad
+    (prior_path == path) wird hier nicht beurteilt. Liefert (ok, abgelehnt mit
+    'reason' format|audio)."""
+    replaced = set(replaced or ())
+    conn = db_mod.connect(cfg)
+    try:
+        hashes = {}
+        for m in moves:
+            row = db_mod.row_for_path(conn, m["path"])
+            hashes[m["path"]] = (row["audio_hash"] or "") if row is not None else ""
+    finally:
+        conn.close()
+    ok: list[dict] = []
+    refused: list[dict] = []
+    for m in moves:
+        old, new = m.get("prior_path") or m["path"], m["path"]
+        if old == new:
+            ok.append(m)
+            continue
+        if os.path.splitext(old)[1].lower() != os.path.splitext(new)[1].lower():
+            refused.append({**m, "reason": "format"})
+            continue
+        if new in replaced:
+            refused.append({**m, "reason": "audio"})
+            continue
+        stored = hashes.get(new) or ""
+        fresh = media.audio_fingerprint(new) if stored and os.path.isfile(new) else ""
+        if stored and fresh and stored != fresh:
+            refused.append({**m, "reason": "audio"})
+            continue
+        ok.append(m)
+    return ok, refused
+
+
+def _rekordbox_replace_plan(cfg: dict, path: str, content_id: str) -> dict:
+    """Bereitet das Ersetzen EINES Rekordbox-Eintrags durch die neue Datei 'path' vor
+    (ohne Lock, liest nur, misst): {"ok": True, "row", "prep", "mytags"} oder
+    {"ok": False, "reason"}.
+
+    Zeitachse: TrackTab dekodiert alte und neue Kodierung gleich (MP3 -> AAC an echtem
+    Material 0 Samples Unterschied), nur Rekordbox' Versatz haengt am Format. Der
+    Versatz des ALTEN Eintrags wird an seiner Wellenform (PWV3) gegen die neue Datei
+    gemessen (rekordbox.content_lead()) -- die alte Datei ist meist schon weg. Scheitert
+    die Messung, ist es nicht derselbe Ton (andere Fassung) und es wird nicht ersetzt.
+    Was TrackTab hat, gilt zuerst (Bearbeitung, eigene Analyse); fehlt Grid/Phrasen,
+    wird der alte Rekordbox-Stand uebernommen (gridstore.seed_from_rekordbox() mit
+    diesem Versatz), Cues ohne Bearbeitung kommen vom alten Eintrag. Geschrieben wird
+    alles mit dem Versatz der NEUEN Datei (_dj_rb_prepare(), wie Hinzufuegen)."""
+    conn = db_mod.connect(cfg)
+    try:
+        row = db_mod.row_for_path(conn, path)
+        edits = db_mod.get_dj_track(conn, path)
+    finally:
+        conn.close()
+    if row is None or not os.path.isfile(path):
+        return {"ok": False, "reason": "file"}
+    state = rekordbox_mod.content_state(content_id)
+    if not state.get("available"):
+        raise RuntimeError(state.get("error") or "Rekordbox nicht lesbar")
+    if not state.get("present"):
+        return {"ok": False, "reason": "missing"}
+    if anlzwrite_mod.lead_samples(path, row["codec_family"] or "") is None:
+        return {"ok": False, "reason": "lead"}       # neue Datei: Versatz unbekannt
+    own_cues = None
+    if state.get("analysed"):
+        mono, sr, _depth = anlzwrite_mod._decode(path)
+        old = rekordbox_mod.content_lead(content_id, mono, sr)
+        if old is None:
+            return {"ok": False, "reason": "audio"}
+        old_lead = old / sr
+        gridstore.seed_from_rekordbox(cfg, path, lock=_Handler.lock, state=state,
+                                      refresh=True, lead=old_lead)
+        if edits["cues"] is None and state.get("cues"):
+            own_cues = gridstore.cues_to_own(state["cues"], old_lead)
+    elif state.get("cues") and edits["cues"] is None:
+        # Nie analysiert, aber Cues: ohne Wellenform kein Versatz, die Cues lagen falsch.
+        return {"ok": False, "reason": "audio"}
+    helper = _Handler.__new__(_Handler)        # _dj_rb_prepare() braucht keinen Request
+    prep = helper._dj_rb_prepare(path, "add", ["grid", "phrases", "cues"], row, cfg,
+                                 own_cues=own_cues)
+    return {"ok": True, "row": row, "prep": prep,
+            "mytags": _mytag_items(cfg, [path]).get(path)}
+
+
+_REPLACE_REASONS = {"file": "Datei fehlt", "missing": "alter Eintrag nicht mehr in Rekordbox",
+                    "lead": "Versatz der neuen Datei unbekannt",
+                    "audio": "nicht derselbe Ton wie der alte Eintrag"}
+
+
+def _rekordbox_replace(cfg: dict, items: list[dict]) -> dict:
+    """Rekordbox-Eintraege durch neue Dateien ersetzen statt umzubiegen (Formatwechsel,
+    Neukodierung, Nutzervorgabe): items = [{path (neu), prior_path, content_id?}].
+    Neu anlegen mit TrackTabs Grid/Phrasen/Cues, Playlisten/My Tags/Verlauf uebernehmen,
+    alten Eintrag weich entfernen (rekordbox.replace_track()). Laeuft Rekordbox, wird in
+    rekordbox_replace_pending vorgemerkt und "Rekordbox abgleichen" holt es nach.
+    Nicht ersetzbare (siehe _rekordbox_replace_plan()) bleiben in Rekordbox stehen, der
+    neue Pfad verliert Praesenz + ID. Nie unter _Handler.lock.
+    Liefert {"running", "replaced": [...], "refused": [{path, prior_path, reason}],
+    "queued", "pending", "errors": {pfad: text}}."""
+    conn = db_mod.connect(cfg)
+    try:
+        ids = db_mod.rekordbox_content_ids(conn, [i["path"] for i in items])
+    finally:
+        conn.close()
+    todo = []
+    lookup = [i.get("prior_path") or i["path"] for i in items
+              if not (i.get("content_id") or ids.get(i["path"]))]
+    try:
+        by_path = rekordbox_mod.resolve_content_ids(lookup) if lookup else {}
+    except Exception:                                    # noqa: BLE001
+        by_path = {}
+    for i in items:
+        cid = i.get("content_id") or ids.get(i["path"]) or by_path.get(i.get("prior_path") or i["path"])
+        todo.append({"path": i["path"], "prior_path": i.get("prior_path") or i["path"],
+                     "content_id": str(cid) if cid else None})
+    out: dict = {"running": False, "replaced": [], "refused": [], "errors": {}}
+    if rekordbox_mod.is_running() or rekordbox_mod.agent_running():
+        with _Handler.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                db_mod.rekordbox_replace_pending_add(conn, todo)
+                out.update(running=True, queued=len(todo),
+                           pending=db_mod.rekordbox_pending_count(conn)
+                           + db_mod.rekordbox_stem_pending_count(conn))
+            finally:
+                conn.close()
+        for t in todo:
+            audit_log.log("rekordbox-ersetzen-vorgemerkt", t["path"], f"alt {t['prior_path']}")
+        return out
+    done: list[str] = []
+    for t in todo:
+        path = t["path"]
+        try:
+            if not t["content_id"]:
+                plan = {"ok": False, "reason": "missing"}
+            else:
+                plan = _rekordbox_replace_plan(cfg, path, t["content_id"])
+            if not plan["ok"]:
+                out["refused"].append({**t, "reason": plan["reason"]})
+                done.append(path)
+                continue
+            prep = plan["prep"]
+            with _Handler._rekordbox_lock:
+                res = rekordbox_mod.replace_track(
+                    t["content_id"], path, plan["row"], prep["cues"], beats=prep["beats"],
+                    phrases=prep["phrases"], lead=prep["lead"],
+                    audio_start_ms=prep["audio_start_ms"], vocals=prep["vocals"],
+                    mytags=plan["mytags"])
+        except rekordbox_mod.RekordboxRunning:
+            # Zwischendurch gestartet: Rest vormerken.
+            rest = [x for x in todo if x["path"] not in done and x["path"] not in
+                    {r["path"] for r in out["replaced"]}]
+            with _Handler.lock:
+                conn = db_mod.connect(cfg)
+                try:
+                    db_mod.rekordbox_replace_pending_add(conn, rest)
+                finally:
+                    conn.close()
+            out.update(running=True, queued=len(rest))
+            break
+        except Exception as exc:                          # noqa: BLE001
+            out["errors"][path] = str(exc)
+            errlog.log("rekordbox-ersetzen", exc)
+            audit_log.log("rekordbox-ersetzen-fehler", path, str(exc)[:200])
+            continue
+        if res.get("status") != "replaced":
+            reason = "duplicate" if res.get("status") == "duplicate" else "missing"
+            out["refused"].append({**t, "reason": reason})
+            done.append(path)
+            continue
+        helper = _Handler.__new__(_Handler)
+        names = ["grid", "phrases", "cues"]
+        helper._dj_rb_after(path, "add", names, {"written": res["written"],
+                                                  "content_id": res["content_id"]}, cfg)
+        if plan["mytags"] is not None and isinstance(res.get("mytags"), dict) \
+                and "error" not in res["mytags"]:
+            _mytag_set_base(cfg, {path: plan["mytags"].get("names") or []})
+        wavedetail_mod.forget(path)
+        moved = ", ".join(f"{k} {v}" for k, v in (res.get("moved") or {}).items()) or "keine"
+        audit_log.log("rekordbox-ersetzt", path,
+                      f"vorher {res.get('old_path') or t['prior_path']} (ID {res['old_id']} -> "
+                      f"{res['content_id']}), {'/'.join(res['written']) or 'nur Tags'}, uebernommen: {moved}")
+        out["replaced"].append({"path": path, "prior_path": t["prior_path"],
+                                "content_id": res["content_id"], "written": res["written"],
+                                "moved": res.get("moved") or {}})
+        done.append(path)
+    refused_paths = [r["path"] for r in out["refused"]]
+    with _Handler.lock:
+        conn = db_mod.connect(cfg)
+        try:
+            db_mod.rekordbox_replace_pending_clear(conn, done)
+            for p in refused_paths:
+                conn.execute("DELETE FROM rekordbox WHERE path = ?", (p,))
+                conn.execute("DELETE FROM rekordbox_ids WHERE path = ?", (p,))
+            conn.commit()
+            out["pending"] = (db_mod.rekordbox_pending_count(conn)
+                              + db_mod.rekordbox_stem_pending_count(conn))
+        finally:
+            conn.close()
+    for r in out["refused"]:
+        audit_log.log("rekordbox-nicht-ersetzt", r["path"],
+                      f"{_REPLACE_REASONS.get(r['reason'], r['reason'])}, Rekordbox behaelt {r['prior_path']}")
+    if out["replaced"] or refused_paths:
+        _auth_cache.clear()
+        REPORT.mark_dirty(cfg)
+    return out
+
+
+def _rekordbox_relocate(cfg: dict, moves: list[dict], replaced=()) -> dict:
     """Rekordbox' eigene Zeile (FolderPath + Tags) verschobener Tracks
     nachziehen -- gemeinsam fuer /api/relink, den Music-Tag-Abgleich und den
     Formatwechsel. Laeuft Rekordbox, wird in der Datenbank vorgemerkt
     (rekordbox_pending mit prior_path, wie beim Umbenennen) und "Rekordbox
     abgleichen" holt es nach: {"running": True, "queued": n, "pending": gesamt}.
     Frueher lag die offene Korrektur nur im Browser und ging mit dem Neuladen
-    verloren. Nach db.move_path() aufrufen, nie unter _Handler.lock."""
+    verloren. Nach db.move_path() aufrufen, nie unter _Handler.lock.
+
+    Umgebogen wird nur dieselbe Aufnahme im selben Format (_rekordbox_same_audio()).
+    Eine andere Kodierung wird ersetzt (_rekordbox_replace(), Ergebnis unter
+    'replace'); was sich nicht sicher ersetzen laesst, bleibt in Rekordbox stehen und
+    steht unter 'refused' ([{path, prior_path, reason}])."""
+    moves, refused = _rekordbox_same_audio(cfg, moves, replaced)
+    # Andere Kodierung: ersetzen statt umbiegen (_rekordbox_replace()); was sich nicht
+    # sicher ersetzen laesst, bleibt in Rekordbox stehen (dort 'refused').
+    replace = _rekordbox_replace(cfg, refused) if refused else None
+    refused_out = (replace or {}).get("refused") or []
+    if not moves:
+        out = {"running": bool(replace and replace.get("running")), "updated": [], "not_found": [],
+               "duplicates": [], "errors": {}, "content_ids": {}, "refused": refused_out,
+               "replace": replace}
+        if replace and replace.get("running"):
+            out.update(queued=replace.get("queued", 0), pending=replace.get("pending", 0), moves=[])
+        return out
     conn = db_mod.connect(cfg)
     try:
         metadata = {m["path"]: db_mod.row_for_path(conn, m["path"]) for m in moves}
@@ -1328,7 +1751,7 @@ def _rekordbox_relocate(cfg: dict, moves: list[dict]) -> dict:
         with _Handler._rekordbox_lock:
             result = rekordbox_mod.update_relocated_tracks(moves, metadata)
         _note_relocate_result(cfg, result, "nach Verschiebung")
-        return {"running": False, **result}
+        return {"running": False, **result, "refused": refused_out, "replace": replace}
     except rekordbox_mod.RekordboxRunning:
         with _Handler.lock:
             conn = db_mod.connect(cfg)
@@ -1344,7 +1767,9 @@ def _rekordbox_relocate(cfg: dict, moves: list[dict]) -> dict:
             finally:
                 conn.close()
         # "moves" bleibt leer: aeltere Aufrufer lasen daraus die Wiederholung.
-        return {"running": True, "queued": len(moves), "pending": pending, "moves": []}
+        return {"running": True, "queued": len(moves) + ((replace or {}).get("queued") or 0),
+                "pending": pending, "moves": [], "refused": refused_out, "replace": replace}
+
 
 def _rekordbox_forget(cfg: dict, paths: list[str], session: str = "") -> dict | None:
     """In den Papierkorb gelegte Tracks auch aus Rekordbox' Sammlung nehmen (wie
@@ -2446,6 +2871,7 @@ class _Handler(BaseHTTPRequestHandler):
                                "duration_s": row["duration_s"],
                                "artist": row["artist"], "title": row["title"]}
                 old_hash = row["audio_hash"] or ""
+                in_rekordbox = path in db_mod.rekordbox_known_paths(conn)
             finally:
                 conn.close()
 
@@ -2471,12 +2897,29 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         audit_log.log("automatisch verschoben", new_path, f"vorher {path}")
         self._relocate_negative_cache.pop(path, None)
-        if _remeasure_replaced(cfg, [(new_path, old_hash)]):
+        replaced = _remeasure_replaced(cfg, [(new_path, old_hash)])
+        if replaced:
             self._rebuild(cfg)
+        if in_rekordbox:
+            # Frueher blieb Rekordbox hier ganz aussen vor: der Track fehlte dort,
+            # bis "Rekordbox abgleichen" ihn ueber andere Wege fand. Im Hintergrund,
+            # das Speichern/Abspielen, das hierher fuehrte, wartet nicht darauf.
+            # _rekordbox_relocate() biegt nur dieselbe Aufnahme im selben Format um.
+            threading.Thread(
+                target=self._relocate_rekordbox_later,
+                args=(cfg, [{"path": new_path, "prior_path": path}], replaced),
+                daemon=True, name="relocate-rekordbox").start()
         # Der alte Pfad ist ab hier unbekannt, der neue freigegeben -- dieser
         # Weg laeuft an _rebuild() vorbei (siehe dort), also hier selbst.
         self._invalidate_path(path, new_path)
         return new_path
+
+    @staticmethod
+    def _relocate_rekordbox_later(cfg: dict, moves: list[dict], replaced) -> None:
+        try:
+            _rekordbox_relocate(cfg, moves, replaced)
+        except Exception as exc:                          # noqa: BLE001
+            errlog.log("relocate-rekordbox", exc)
 
     def _authorize_or_relocate(self, path: str):
         """Wie _authorize_path(), sucht aber bei einer fehlenden, in der
@@ -4111,6 +4554,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._post_rekordbox_scan()
         elif route == "/api/rekordbox-fix-paths":
             self._post_rekordbox_fix_paths()
+        elif route == "/api/music-refresh-paths":
+            self._post_music_refresh_paths()
         elif route == "/api/music-added-sync":
             self._post_music_added_sync()
         elif route == "/api/music-check":
@@ -5872,9 +6317,18 @@ class _Handler(BaseHTTPRequestHandler):
                 stem_meta = {i["path"]: db_mod.row_for_path(conn, i["path"])
                              for i in stem_items}
                 remove_paths = db_mod.rekordbox_remove_pending_list(conn)
+                replace_items = db_mod.rekordbox_replace_pending_list(conn)
             finally:
                 conn.close()
         metadata = {k: v for k, v in metadata.items() if v is not None}
+        # Vorgemerktes Ersetzen (Formatwechsel bei laufendem Rekordbox).
+        replaced_result = None
+        if replace_items:
+            if rekordbox_mod.is_running() or rekordbox_mod.agent_running():
+                self._json({"ok": False, "error": "Rekordbox läuft – bitte schließen.",
+                            "sticky": True}, 500)
+                return
+            replaced_result = _rekordbox_replace(cfg, replace_items)
         # Vorgemerktes Entfernen (Papierkorb bei laufendem Rekordbox). Liegt die
         # Datei wieder da, wurde sie zurueckgeholt: dann bleibt der Track.
         removed: list[str] = []
@@ -5902,8 +6356,16 @@ class _Handler(BaseHTTPRequestHandler):
                 finally:
                     conn.close()
         if not paths and not stem_items:
+            with self.lock:
+                conn = db_mod.connect(cfg)
+                try:
+                    remaining = (db_mod.rekordbox_pending_count(conn)
+                                 + db_mod.rekordbox_stem_pending_count(conn))
+                finally:
+                    conn.close()
             self._json({"ok": True, "updated": [], "not_found": [], "errors": {},
-                        "pending": 0, "stems_added": [], "removed": removed})
+                        "pending": remaining, "stems_added": [], "removed": removed,
+                        "replace": replaced_result})
             return
         result = {"updated": [], "not_found": [], "errors": {}}
         stem_result = {"added": [], "skipped": [], "errors": {}, "grid": {}}
@@ -5959,6 +6421,7 @@ class _Handler(BaseHTTPRequestHandler):
         for p in stem_result["added"]:
             audit_log.log("rekordbox-stem", p, "ueber Abgleich (vorgemerkt)")
         self._json({"ok": True, **result, "pending": remaining, "removed": removed,
+                    "replace": replaced_result,
                     "stems_added": stem_result["added"],
                     "stems_errors": stem_result["errors"],
                     "stems_grid": stem_result["grid"]})
@@ -6172,9 +6635,15 @@ class _Handler(BaseHTTPRequestHandler):
             payload = {}
         try:
             tracks = MUSIC_INDEX.get(max_age=120 if payload.get("reuse_index") else 0)
+            refresh = _music_refresh_paths(cfgmod.load(),
+                                           relocate=not payload.get("reuse_index"))
         except Exception as exc:                     # noqa: BLE001
             self._fail(str(exc), 500)
             return
+        if refresh["relinked"]:
+            # Umbenannte Dateien stehen jetzt unter neuem Pfad -- die Daten von
+            # Music.app passen erst dazu, wenn der Index sie so kennt (tut er).
+            self._rebuild(cfgmod.load())
         # Mehrere Eintraege derselben Datei: das frueheste Datum gilt.
         dates: dict[str, float] = {}
         for t in tracks:
@@ -6188,7 +6657,25 @@ class _Handler(BaseHTTPRequestHandler):
                 total = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
             finally:
                 conn.close()
-        self._json({"ok": True, "matched": matched, "checked": total})
+        self._json({"ok": True, "matched": matched, "checked": total, "refresh": refresh})
+
+    def _post_music_refresh_paths(self) -> None:
+        """Schritt vor dem Rekordbox-Abgleich: Music.app-Bibliothek frisch lesen
+        (loest das Umsortieren geaenderter Dateien aus) und alle dabei bzw. vorher
+        umbenannten Dateien nachziehen (_music_refresh_paths()), damit Rekordbox
+        die richtigen Pfade bekommt bzw. sie vorgemerkt werden."""
+        cfg = cfgmod.load()
+        if not self._require_music(cfg):
+            return
+        try:
+            tracks = MUSIC_INDEX.get(max_age=0)
+            refresh = _music_refresh_paths(cfg)
+        except Exception as exc:                     # noqa: BLE001
+            self._fail(str(exc), 500)
+            return
+        if refresh["relinked"]:
+            self._rebuild(cfg)
+        self._json({"ok": True, "checked": len(tracks), **refresh})
 
     _music_cleanup_lock = threading.Lock()
 
@@ -6231,6 +6718,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             tracks = MUSIC_INDEX.get(max_age=0)
+            refresh = _music_refresh_paths(cfg)
+            if refresh["relinked"]:
+                self._rebuild(cfg)
             dead = [self._music_entry(t) for t in tracks if not t["path"]] if want_dead else []
             dups: list[dict] = []
             if want_dups:
@@ -6251,7 +6741,8 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as exc:                     # noqa: BLE001
             self._fail(str(exc), 500)
             return
-        self._json({"ok": True, "dead": dead, "dups": dups, "checked": len(tracks)})
+        self._json({"ok": True, "dead": dead, "dups": dups, "checked": len(tracks),
+                    "refresh": refresh})
 
     def _post_music_cleanup(self) -> None:
         """
@@ -6832,6 +7323,7 @@ class _Handler(BaseHTTPRequestHandler):
                 db_mod.save(conn, [row])
                 conn.execute("DELETE FROM waveform WHERE path = ?", (path,))
                 conn.commit()
+                in_rekordbox = path in db_mod.rekordbox_known_paths(conn)
                 ignored = db_mod.ignored_paths(conn)
                 corrected = db_mod.corrected_paths(conn)
                 rekordbox = db_mod.rekordbox_paths(conn)
@@ -6845,7 +7337,16 @@ class _Handler(BaseHTTPRequestHandler):
         compact = report_mod.rows_to_payload(
             [row], cfg, ignored, corrected, rekordbox, music_added,
             dup_dismissed, genremood)[0]
-        self._json({"ok": True, "row": compact})
+        # Neu kodiert = Rekordbox' Analyse passt nicht mehr (Versatz haengt am Encoder):
+        # derselbe Pfad, aber ersetzen statt stehen lassen.
+        rb_result = None
+        if in_rekordbox and cfg.get("external_rekordbox"):
+            try:
+                rb_result = _rekordbox_replace(cfg, [{"path": path, "prior_path": path}])
+            except Exception as exc:                          # noqa: BLE001
+                errlog.log("rewrite-rekordbox", exc)
+                rb_result = {"errors": {path: str(exc)}}
+        self._json({"ok": True, "row": compact, "rekordbox": rb_result})
 
     def _post_rewrite_drop(self) -> None:
         """Bitrate korrigieren fuer eine Einzelpruefung -- eigener Endpunkt
@@ -8046,7 +8547,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "done": done, "skipped": skipped, "partial": partial,
                     "errors": {**errors, **result["errors"]}, "stopped": result["stopped"]})
 
-    def _dj_rb_prepare(self, path: str, action: str, names: list, row, cfg: dict) -> dict:
+    def _dj_rb_prepare(self, path: str, action: str, names: list, row, cfg: dict,
+                       own_cues: list | None = None) -> dict:
         """TrackTabs Fassung (Bearbeitung, sonst eigene Analyse) auf Rekordbox' Zeitachse:
         {cues, beats, phrases, lead (Samples, nur bei "add"), audio_start_ms}. Ohne Lock,
         misst den Versatz (ffmpeg). Gemeinsam fuer DJ-Knoepfe und Playlist-Weg
@@ -8099,7 +8601,10 @@ class _Handler(BaseHTTPRequestHandler):
             phrases = _phrases_from_first_beat(phrases, own_beats or [])
             phrase_items = [{**p, "start": rb_time(p["start"]), "end": rb_time(p["end"])} for p in phrases]
         cue_items = None
-        if "cues" in names and edits["cues"] is not None:
+        # own_cues: Cues auf TrackTabs Achse, wenn es keine Bearbeitung gibt (Ersetzen
+        # beim Formatwechsel: die Cues des alten Rekordbox-Eintrags, umgerechnet).
+        cue_source = edits["cues"] if edits["cues"] is not None else own_cues
+        if "cues" in names and cue_source is not None:
             bpm_at = _dj_tempo_lookup(grid, stored)
             # Rekordbox kennt keine Cues vor dem Ton (68.566 eigene Cues gelesen, keiner
             # negativ): sie landen dort, wo _grid_from_start() den ersten Schlag hinlegt.
@@ -8112,7 +8617,7 @@ class _Handler(BaseHTTPRequestHandler):
 
             cue_items = [{**c, "position_s": cue_time(c["position_s"]),
                           "loop_s": rb_time(c["loop_s"]) if c.get("loop_s") is not None else None,
-                          "bpm": bpm_at(c["position_s"])} for c in edits["cues"]]
+                          "bpm": bpm_at(c["position_s"])} for c in cue_source]
         # Eigene Acapella-Analyse (vocals.py): beim Update nur auf Anforderung, beim
         # Neuanlegen immer, wenn es eine gibt.
         vocal_levels = None
@@ -9216,6 +9721,7 @@ class _Handler(BaseHTTPRequestHandler):
         # Docstring oben).
         found = {"matches": {}, "ambiguous": {}, "checked": 0, "truncated": False}
         relinked: list[dict] = []
+        replaced: list[str] = []
         if missing:
             try:
                 found = scanner.find_moved(cfg, missing, known)
@@ -9238,7 +9744,8 @@ class _Handler(BaseHTTPRequestHandler):
                 if verschoben:
                     # Andere Aufnahme am neuen Ort: vor dem Bauen der Zeilen neu
                     # messen, ausserhalb des Locks (siehe _remeasure_replaced()).
-                    _remeasure_replaced(cfg, [(neu, hashes.get(alt, "")) for alt, neu in verschoben])
+                    replaced = _remeasure_replaced(
+                        cfg, [(neu, hashes.get(alt, "")) for alt, neu in verschoben])
                     with self.lock:
                         conn = db_mod.connect(cfg)
                         try:
@@ -9265,7 +9772,10 @@ class _Handler(BaseHTTPRequestHandler):
             for r in relinked if r["old"] in rekordbox_before
         ] + retry_moves
 
-        rekordbox_result = _rekordbox_relocate(cfg, rekordbox_moves) if rekordbox_moves else None
+        # Neu gemessen = andere Aufnahme: Rekordbox nicht umbiegen (die Zeile traegt
+        # nach run_scan() schon die neue Kennung, deshalb ausdruecklich uebergeben).
+        rekordbox_result = (_rekordbox_relocate(cfg, rekordbox_moves, replaced)
+                            if rekordbox_moves else None)
 
         self._json({"ok": True, "relinked": relinked,
                     "ambiguous": [{"old": k, "candidates": v}

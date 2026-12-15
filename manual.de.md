@@ -263,6 +263,8 @@ Für die verlässlichste Wiedergabe aller unterstützten Formate empfiehlt sich 
   
  **„Music.app abgleichen"** macht denselben Abgleich für die Music.app-Bibliothek. Beide Buttons erscheinen nur, wenn das jeweilige Programm in den Einstellungen ausgewählt ist.
 
+**Umbenannte Dateien:** Änderst du in TrackTab Titel oder Interpret, benennt Music.app die Datei in seinem Medienordner um, manchmal erst beim nächsten Aufruf. Beim Music.app-Abgleich und zu Beginn des Rekordbox-Abgleichs („Music.app-Pfade auffrischen“) liest TrackTab die Music-Bibliothek, findet so umbenannte Dateien wieder und korrigiert ihre Pfade in TrackTab und Rekordbox. Läuft Rekordbox gerade, werden die Korrekturen vorgemerkt und beim nächsten Rekordbox-Abgleich übertragen.
+
 Vor dem Abgleich öffnet sich ein Fenster mit zwei Schaltern zum Aufräumen der Music.app-Bibliothek. Beide sind beim Öffnen aus, der Abgleich selbst läuft immer:
 
 - **Einträge ohne Datei entfernen** — Einträge, deren Datei es nicht mehr gibt (in Music.app mit Ausrufezeichen). Entfernt wird nur der Eintrag.
@@ -1024,7 +1026,7 @@ Nach dem Konvertieren misst TrackTab BPM, Tonart sowie Genre, Stimmung und Energ
 
 Ein Schalter im Popup, „Originaldatei in den Papierkorb legen", bestimmt, was mit dem Original geschieht (standardmäßig an):
 
-- **Aktiviert (Standard):** Das Original wandert nach erfolgreicher Konvertierung in den Papierkorb (nie Hard-Delete) — die neue Datei trägt denselben Namen mit neuer Endung, im selben Ordner, und ersetzt den Track in der Liste. War der Track bereits in Music.app, wird er dort zuerst entfernt (dabei können Playlist-Zugehörigkeiten in Music.app verloren gehen), dann die konvertierte Datei importiert. War er in Rekordbox bekannt, wird der Dateipfad dort korrigiert, sofern Rekordbox beim Konvertieren geschlossen ist.
+- **Aktiviert (Standard):** Das Original wandert nach erfolgreicher Konvertierung in den Papierkorb (nie Hard-Delete) — die neue Datei trägt denselben Namen mit neuer Endung, im selben Ordner, und ersetzt den Track in der Liste. War der Track bereits in Music.app, wird er dort zuerst entfernt (dabei können Playlist-Zugehörigkeiten in Music.app verloren gehen), dann die konvertierte Datei importiert. War er in Rekordbox bekannt, ersetzt TrackTab den Eintrag dort: Beatgrid, Phrasen und Cues werden auf das neue Format umgerechnet (Rekordbox spielt jedes Format mit einem anderen Versatz ab), Playlisten, My Tags, Bewertung und Farbe bleiben erhalten. Ist Rekordbox gerade geöffnet, wird das vorgemerkt und beim nächsten „Rekordbox abgleichen“ nachgeholt. Dasselbe gilt für „Bitrate korrigieren“.
 - **Deaktiviert:** Das Original bleibt unangetastet liegen (Datei, Bibliothekseintrag und Music.app-Verknüpfung), die konvertierte Datei entsteht zusätzlich daneben und erscheint als eigener, neuer Eintrag in der Liste (bzw. in den Einzelprüfungen) — und wird ebenfalls neu in Music.app importiert. Rekordbox bleibt in diesem Fall unangetastet.
 
 ## Einzelprüfung von neuen Dateien (nicht in der Mediathek)

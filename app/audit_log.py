@@ -46,6 +46,7 @@ def log(action: str, path: str, detail: str = "", cfg: dict | None = None) -> No
 
 
 _MOVE_SUFFIX = " (Music.app)"
+_MOVE_ACTIONS = ("verschoben", "automatisch verschoben")
 
 
 def move_chain(cfg: dict | None = None) -> dict[str, str]:
@@ -66,14 +67,16 @@ def move_chain(cfg: dict | None = None) -> dict[str, str]:
         except OSError:
             continue
         for line in lines:
-            if '"verschoben"' not in line:
+            if 'verschoben"' not in line:
                 continue
             try:
                 entry = json.loads(line)
             except ValueError:
                 continue
             detail = str(entry.get("detail") or "")
-            if entry.get("action") != "verschoben" or not detail.startswith("vorher "):
+            # "automatisch verschoben" = _try_relocate() (Zugriff auf eine fehlende
+            # Datei), sonst fehlten diese Schritte in der Kette.
+            if entry.get("action") not in _MOVE_ACTIONS or not detail.startswith("vorher "):
                 continue
             old = detail[len("vorher "):]
             if old.endswith(_MOVE_SUFFIX):

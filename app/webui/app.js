@@ -11690,6 +11690,7 @@ async function rewriteOne(r, kbps) {
   const data = await res.json();
   if (!data.ok) throw new Error(data.error || t("error.unknown"));
   applyRowUpdate(r.i, data.row);
+  if (data.rekordbox) noteRekordboxQueued(data.rekordbox);
   return data.row;
 }
 
@@ -14417,7 +14418,19 @@ function noteRekordboxLost(rb, count) {
   if (lost) note(t("toast.rekordbox_relocate_lost", {count: lost}), "soft");
 }
 
+// Ersetzen beim Formatwechsel (server._rekordbox_replace()): Ergebnis direkt oder
+// eingebettet unter "replace" (aus _rekordbox_relocate()).
+function noteRekordboxReplaced(rb) {
+  const r = rb && (rb.replace || (rb.replaced ? rb : null));
+  if (!r) return;
+  const done = (r.replaced || []).length;
+  const refused = (r.refused || []).length + Object.keys(r.errors || {}).length;
+  if (done) note(t("toast.rekordbox_replaced", {count: done}));
+  if (refused) note(t("toast.rekordbox_replace_refused", {count: refused}), "soft");
+}
+
 function noteRekordboxQueued(rb, quiet) {
+  if (rb && !quiet) noteRekordboxReplaced(rb);
   if (rb && !rb.running && !quiet) noteRekordboxLost(rb);
   if (!rb || !rb.running) return false;
   RB_PENDING = rb.pending || RB_PENDING + (rb.queued || 0);
@@ -22887,6 +22900,34 @@ function askRekordboxSyncOptions() {
   });
 }
 
+// Ergebnis von server._music_refresh_paths() (umbenannte Dateien, schon in der DB
+// nachgezogen) in die Tabelle uebernehmen. Liefert die Hinweiszeile oder "".
+function applyMusicRefresh(refresh) {
+  if (!refresh) return "";
+  const relinked = refresh.relinked || [];
+  if (applyMovedPaths(relinked)) { clearUndoStacks(); updateCards(); render(); }
+  noteRekordboxQueued(refresh.rekordbox, true);
+  const parts = [];
+  if (relinked.length) parts.push(t("sync.music_paths.relinked", {count: relinked.length}));
+  const open = (refresh.unmatched || []).length + (refresh.ambiguous || []).length;
+  if (open) parts.push(t("sync.music_paths.open", {count: open}));
+  return parts.join(" · ");
+}
+
+async function runMusicRefreshPaths() {
+  // Ein Lesen der Music-Bibliothek (~20 s), kein Zwischenstand moeglich.
+  const pt = progressToast(t("sync.music_paths.running"), {indeterminate: true});
+  try {
+    const res = await fetch("/api/music-refresh-paths", {method: "POST"});
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || t("error.unknown"));
+    const msg = applyMusicRefresh(data);
+    pt.done(msg || t("sync.music_paths.none", {checked: data.checked}));
+  } catch (err) {
+    pt.fail(t("sync.music_paths.failed", {error: err.message}));
+  }
+}
+
 async function runRekordboxPresenceSync() {
   // indeterminate: der Server liefert erst am Ende ein Ergebnis, keine
   // Zwischenstaende -- siehe progressToast().
@@ -22944,7 +22985,9 @@ async function runRekordboxPendingApply() {
     renderRekordboxSyncButton();
     pt.done(t("sync.rekordbox_pending.done",
       {count: (data.updated || []).length + (data.stems_added || []).length
-        + (data.removed || []).length}));
+        + (data.removed || []).length
+        + ((data.replace && data.replace.replaced) || []).length}));
+    noteRekordboxReplaced(data);
     noteRekordboxLost(data);
   } catch (err) {
     pt.fail(t("sync.rekordbox_pending.failed", {error: err.message}));
@@ -23190,7 +23233,11 @@ async function openRekordboxSyncFlow() {
   btn.disabled = true;
   // Reihenfolge wie bisher; jeder Schritt meldet sich unter dem Titel als
   // "Schritt n von m", die Toasts zeigen den Fortschritt im Schritt.
+  // Zuerst die Music.app-Pfade auffrischen: Music.app benennt geaenderte Dateien
+  // erst beim naechsten Aufruf um. Das Lesen der Bibliothek loest das gezielt aus,
+  // TrackTab zieht die Pfade nach, und die folgenden Schritte sehen sie richtig.
   const steps = [
+    MUSIC_NAME && ["sync.step_name.music_paths", runMusicRefreshPaths],
     choice.pending && ["sync.step_name.pending", runRekordboxPendingApply],
     choice.presence && ["sync.step_name.presence", runRekordboxPresenceSync],
     choice.tags && ["sync.step_name.tags", runRekordboxTagsSync],
@@ -23297,6 +23344,8 @@ async function runMusicCleanupFlow(choice) {
     pt.fail(t("musicfix.check_failed", {error: err.message}));
     return;
   }
+  const refreshMsg = applyMusicRefresh(data.refresh);
+  if (refreshMsg) note(refreshMsg, (data.refresh.unmatched || []).length ? "soft" : undefined);
   const dupCount = data.dups.reduce((n, g) => n + g.remove.length, 0);
   if (!data.dead.length && !dupCount) { pt.done(t("musicfix.nothing", {checked: data.checked})); return; }
   pt.done(t("musicfix.found", {dead: data.dead.length, dups: dupCount}));
@@ -23342,9 +23391,11 @@ document.getElementById("btnMusicAddedSync").onclick = async () => {
         body: JSON.stringify({reuse_index: cleanup})});
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || t("error.unknown"));
+      const refreshMsg = applyMusicRefresh(data.refresh);
       await syncMarks();
       render();
-      pt.done(t("sync.music.done", {matched: data.matched, checked: data.checked}));
+      pt.done([t("sync.music.done", {matched: data.matched, checked: data.checked}), refreshMsg]
+        .filter(Boolean).join(" · "));
     } catch (err) {
       pt.fail(t("sync.music.failed", {error: err.message}));
     }

@@ -2304,11 +2304,20 @@ def music_tag_values(fields: dict) -> dict:
     return out
 
 
-def music_find_tracks(items: list[dict]) -> list[list[tuple[str, str]]]:
+def music_find_tracks(items: list[dict], fallback=None) -> list[list[tuple[str, str]]]:
     """
     Sucht zu jedem Eintrag ({"path", "titles": [...]}) die Music.app-Tracks
     dieser Datei und liefert positionsgleich [(persistent ID, aktueller Pfad)].
     Titel-Vorfilter ('whose name is'), dann Pfadvergleich in Python.
+
+    'fallback(pfad, (dev, inode) | None)' -> [(pid, pfad)] wird fuer Eintraege
+    gerufen, die ueber den Titel nichts finden. Music.app fuehrt einen Track unter
+    dem Namen, den es zuletzt aus der Datei gelesen hat; hat TrackTab den Titel
+    geaendert, ohne dass Music.app es erfuhr (vor dem Tag-Abgleich, verlorener
+    Lauf), lief die Titelsuche ins Leere. Der Track bekam dann nie die neuen Tags
+    und wurde erst beim naechsten Aufruf irgendwann umsortiert -- an echter
+    Bibliothek 12 Dateien, die einen Tag spaeter TrackTab und Rekordbox fehlten.
+    server._music_index_fallback() sucht im Bibliotheks-Index ueber Pfad/Inode.
 
     Falle (an Testdatei bestaetigt): Liest man 'location' eines Tracks, dessen
     Datei sich seit dem letzten Lesen geaendert hat (TrackTab hat gerade die
@@ -2323,11 +2332,15 @@ def music_find_tracks(items: list[dict]) -> list[list[tuple[str, str]]]:
     if not items:
         return []
     inodes: list[int | None] = []
+    devs: list[int | None] = []
     for it in items:
         try:
-            inodes.append(os.stat(it["path"]).st_ino)
+            st = os.stat(it["path"])
+            inodes.append(st.st_ino)
+            devs.append(st.st_dev)
         except OSError:
             inodes.append(None)
+            devs.append(None)
     argv: list[str] = []
     for it in items:
         titles = [t for t in dict.fromkeys(it.get("titles") or []) if t]
@@ -2400,11 +2413,21 @@ def music_find_tracks(items: list[dict]) -> list[list[tuple[str, str]]]:
                 except OSError:
                     pass
         found.append(hits)
+    if fallback is not None:
+        for i, it in enumerate(items):
+            if found[i]:
+                continue
+            key = (devs[i], inodes[i]) if inodes[i] is not None else None
+            try:
+                found[i] = list(fallback(it["path"], key) or [])
+            except Exception as exc:                     # noqa: BLE001
+                from . import errlog
+                errlog.log("music-find-fallback", exc)
     return found
 
 
 def music_update_tracks(items: list[dict],
-                        pids_out: list | None = None) -> list[str | None]:
+                        pids_out: list | None = None, fallback=None) -> list[str | None]:
     """
     Setzt Tags bereits importierter Music.app-Tracks -- beliebig viele Tracks in
     ZWEI osascript-Aufrufen (Start von osascript + Music-Abfrage kostet je Aufruf
@@ -2431,6 +2454,9 @@ def music_update_tracks(items: list[dict],
     Umwandlung eines Bildes, faellt nur dessen Cover weg (errlog), der Rest
     des Laufs nicht.
 
+    fallback: Rueckfall-Suche fuer ueber den Titel nicht gefundene Tracks, siehe
+    music_find_tracks().
+
     pids_out (optional, Liste): wird positionsgleich mit den persistent IDs der
     gefundenen Music.app-Tracks gefuellt ([] = nicht gefunden) -- fuer die
     Nachkontrolle (server._MusicLateMoves), die spaeter per music_locations()
@@ -2441,7 +2467,7 @@ def music_update_tracks(items: list[dict],
     import tempfile
     with tempfile.TemporaryDirectory() as tmp_dir:
         images = _cover_jpegs(items, Path(tmp_dir))
-        return _music_update_tracks(items, images, pids_out)
+        return _music_update_tracks(items, images, pids_out, fallback)
 
 
 def _cover_jpegs(items: list[dict], tmp: Path) -> dict[int, str]:
@@ -2470,8 +2496,8 @@ def _cover_jpegs(items: list[dict], tmp: Path) -> dict[int, str]:
 
 
 def _music_update_tracks(items: list[dict], images: dict[int, str],
-                         pids_out: list | None = None) -> list[str | None]:
-    found = music_find_tracks(items)
+                         pids_out: list | None = None, fallback=None) -> list[str | None]:
+    found = music_find_tracks(items, fallback)
     if pids_out is not None:
         pids_out[:] = [[pid for pid, _ in hits] for hits in found]
     argv: list[str] = []

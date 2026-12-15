@@ -215,7 +215,7 @@ def _seed_row(beats: list, phrases: list) -> dict:
 
 
 def seed_from_rekordbox(cfg: dict, path: str, lock=None, state: dict | None = None,
-                        refresh: bool = False) -> list:
+                        refresh: bool = False, lead: float | None = None) -> list:
     """Rekordbox' Grid und Phrasen als TrackTabs eigenen Stand speichern, wo der fehlt.
 
     Je Feld: nur wenn weder eine Bearbeitung noch ein eigener Wert da ist. refresh:
@@ -223,7 +223,10 @@ def seed_from_rekordbox(cfg: dict, path: str, lock=None, state: dict | None = No
     Stand ersetzen (Rekordbox-Abgleich), eigene Messungen nie. Quelle ist der
     festgehaltene Stand (rb_snapshot), sonst Rekordbox live. lock: Server-Lock um den
     Schreibvorgang (die Arbeit davor laeuft ohne). Rueckgabe: uebernommene Felder.
-    Wirft nie: ist Rekordbox oder die Datei nicht lesbar, wird nichts uebernommen."""
+    Wirft nie: ist Rekordbox oder die Datei nicht lesbar, wird nichts uebernommen.
+    lead: Versatz (s) vorgegeben statt an 'path' gemessen -- beim Formatwechsel gehoert
+    'state' zum ALTEN Rekordbox-Eintrag (rekordbox.content_state()), dessen Versatz der
+    Aufrufer gegen die neue Datei misst (rekordbox.content_lead())."""
     guard = lock if lock is not None else contextlib.nullcontext()
     conn = db_mod.connect(cfg)
     try:
@@ -261,7 +264,8 @@ def seed_from_rekordbox(cfg: dict, path: str, lock=None, state: dict | None = No
     if not rb_grid and not rb_phrases:
         return []
     try:
-        lead = rekordbox_lead(path)
+        if lead is None:
+            lead = rekordbox_lead(path)
     except Exception:                              # noqa: BLE001
         return []                                  # falscher Versatz waere schlimmer als nichts
 

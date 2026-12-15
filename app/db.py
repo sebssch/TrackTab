@@ -237,6 +237,16 @@ CREATE TABLE IF NOT EXISTS rekordbox_remove_pending (
     ts   REAL
 );
 
+-- Vorgemerktes Ersetzen in Rekordbox (Formatwechsel/Neukodierung, server.
+-- _rekordbox_replace()): 'path' = neue Datei, 'content_id' = Rekordbox' alter
+-- Eintrag, 'prior_path' = dessen Pfad. Wandert mit move_path() (neue Datei).
+CREATE TABLE IF NOT EXISTS rekordbox_replace_pending (
+    path       TEXT PRIMARY KEY,
+    prior_path TEXT,
+    content_id TEXT,
+    ts         REAL
+);
+
 -- Datum, an dem ein Track laut Music.app zur Bibliothek hinzugefuegt wurde.
 -- Eigener Cache wie 'rekordbox', bewusst getrennt davon (kein gemeinsamer
 -- Abgleich): media.music_file_tracks() liest die ganze Music.app-Bibliothek in
@@ -1070,7 +1080,7 @@ def delete_cached_cover(conn: sqlite3.Connection, path: str) -> None:
 # wandert, die zweite Haelfte (playlist_id) bleibt.
 _PATH_TABLES = ("files", "ignored", "corrected", "waveform",
                 "rekordbox", "rekordbox_ids", "rekordbox_pending", "rekordbox_stem_pending",
-                "music_added", "cover_cache", "playlist_items", "dup_dismissed", "ignored_issues", "genremood", "user_tags", "mood_edit",
+                "rekordbox_replace_pending", "music_added", "cover_cache", "playlist_items", "dup_dismissed", "ignored_issues", "genremood", "user_tags", "mood_edit",
                 "phrases", "dj_track", "waveform_color", "grid_tempo", "rb_snapshot", "autocue_log",
                 "playlist_link_items", "vocals", "mytag_base")
 
@@ -1230,7 +1240,7 @@ def reconcile_case_renames(conn: sqlite3.Connection,
 # Daten. Ohne 'files'-Zeile sind sie unerreichbarer Ballast, und sie lassen
 # sich jederzeit neu berechnen bzw. abgleichen.
 _PRUNE_TABLES = ("files", "waveform", "rekordbox", "rekordbox_ids", "rekordbox_pending",
-                  "rekordbox_stem_pending", "music_added", "genremood", "phrases", "waveform_color", "grid_tempo", "rb_snapshot",
+                  "rekordbox_stem_pending", "rekordbox_replace_pending", "music_added", "genremood", "phrases", "waveform_color", "grid_tempo", "rb_snapshot",
                   "vocals", "mytag_base")
 
 
@@ -2308,9 +2318,36 @@ def rekordbox_pending_list(conn: sqlite3.Connection) -> list[dict]:
 
 
 def rekordbox_pending_count(conn: sqlite3.Connection) -> int:
-    """Vorgemerkte Tag-/Pfadkorrekturen plus vorgemerktes Entfernen (Papierkorb)."""
+    """Vorgemerkte Tag-/Pfadkorrekturen, Entfernen (Papierkorb) und Ersetzen (Formatwechsel)."""
     return (conn.execute("SELECT COUNT(*) FROM rekordbox_pending").fetchone()[0]
-            + conn.execute("SELECT COUNT(*) FROM rekordbox_remove_pending").fetchone()[0])
+            + conn.execute("SELECT COUNT(*) FROM rekordbox_remove_pending").fetchone()[0]
+            + conn.execute("SELECT COUNT(*) FROM rekordbox_replace_pending").fetchone()[0])
+
+
+def rekordbox_replace_pending_add(conn: sqlite3.Connection, items: list[dict]) -> None:
+    """[{path, prior_path, content_id}] -- eine Pfadkorrektur desselben Tracks
+    (rekordbox_pending) faellt weg, sonst boege sie den Eintrag doch noch um."""
+    now = time.time()
+    for i in items:
+        old = conn.execute("SELECT prior_path, content_id FROM rekordbox_replace_pending WHERE path = ?",
+                           (i["path"],)).fetchone()
+        conn.execute(
+            "INSERT OR REPLACE INTO rekordbox_replace_pending (path, prior_path, content_id, ts) "
+            "VALUES (?, ?, ?, ?)",
+            (i["path"], (old["prior_path"] if old else None) or i.get("prior_path"),
+             (old["content_id"] if old else None) or i.get("content_id"), now))
+        conn.execute("DELETE FROM rekordbox_pending WHERE path = ?", (i["path"],))
+    conn.commit()
+
+
+def rekordbox_replace_pending_list(conn: sqlite3.Connection) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        "SELECT path, prior_path, content_id FROM rekordbox_replace_pending ORDER BY ts, path")]
+
+
+def rekordbox_replace_pending_clear(conn: sqlite3.Connection, paths: list[str]) -> None:
+    conn.executemany("DELETE FROM rekordbox_replace_pending WHERE path = ?", [(p,) for p in paths])
+    conn.commit()
 
 
 def rekordbox_remove_pending_add(conn: sqlite3.Connection, paths: list[str]) -> None:
