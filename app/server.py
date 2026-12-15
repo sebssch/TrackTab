@@ -3993,7 +3993,7 @@ class _Handler(BaseHTTPRequestHandler):
             conn.close()
         load = sum(1 for p in paths if p in stamps and snaps.get(p) != _rb_stamp(stamps[p]))
         # Vocal-Leiste: liest derselbe Schritt mit (gridstore.SeedJob), None = Quelle nicht Rekordbox.
-        vocal_todo = vocals_mod.rekordbox_todo(cfg, stamps)
+        vocal_todo = vocals_mod.rekordbox_todo(cfg, rekordbox_mod.track_vocal_stamps())
         self._json({"ok": True, "tags": tags, "load": load,
                     "vocals": None if vocal_todo is None else len(vocal_todo)})
 

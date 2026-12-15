@@ -32,8 +32,10 @@ RATE = rekordbox_mod.PVDI_RATE
 # ERHOEHEN, sobald sich die Regel in levels_from_audio() aendert: eigene Messungen
 # gelten dann als veraltet (Sammelanalyse misst sie neu, angezeigt werden sie weiter).
 VERSION = 2
-# Lesart der Rekordbox-Daten (pvdi_parse()); erhoehen liest beim naechsten Abgleich neu.
-RB_READER = 1
+# Lesart der Rekordbox-Daten (pvdi_parse()) bzw. Format des Stempels; erhoehen liest
+# beim naechsten Abgleich neu. 2 = Stempel aus rekordbox.track_vocal_stamps(); Zeilen
+# mit v1 (voller Track-Stand) uebernimmt _rb_stamp_state() ohne Neulesen.
+RB_READER = 2
 
 # Regel (an 20 Tracks gegen Rekordbox' PVDI kalibriert, 2026-12-08: 72 % gleiche Stufen,
 # 83 % gleich an/aus; die erste Fassung -24/6/11/95. Perzentil kam auf 63 % / 75 %):
@@ -78,8 +80,34 @@ def stamp() -> str:
     return f"v{VERSION}|{stems.model_id()}"
 
 
-def rb_stamp(track_stamp: str | None) -> str:
-    return f"{track_stamp or ''}#v{RB_READER}"
+def rb_stamp(vocal_stamp: str | None) -> str:
+    """Stempel der Rekordbox-Zeile: rekordbox.track_vocal_stamps() ("ID|Analyse-Zaehler|
+    PVDI-Bit") + Lesart. Frueher stand hier der volle Track-Stand samt updated_at -- der
+    aendert sich bei jedem Tag-, Cue- oder My-Tag-Update und beim Abspielen, jeder
+    Abgleich las die Vocals all dieser Tracks erneut und zaehlte sie im Dialog."""
+    return f"{vocal_stamp or ''}#v{RB_READER}"
+
+
+def _rb_stamp_state(stored: str | None, has_levels: bool, want: str) -> str:
+    """'same' = aktuell, 'adopt' = aelterer Stempel (v1: "Analyse|Cue|updated_at"), der
+    zum Stand passt -- nur den Stempel umschreiben, nicht neu lesen --, 'read' = neu
+    lesen. v1 passt, wenn der Analyse-Zaehler gleich ist und gelesene Stufen zum
+    PVDI-Bit passen (Bit gesetzt, aber nichts gelesen = Rekordbox hat seither
+    analysiert)."""
+    if not stored:
+        return "read"
+    if stored == want:
+        return "same"
+    head, _, reader = stored.rpartition("#")
+    if reader != "v1":
+        return "read"
+    parts = want.rpartition("#")[0].split("|")
+    if len(parts) != 3:
+        return "read"
+    _cid, analysis, bit = parts
+    if head.split("|")[0] == analysis and (bit == "1") == has_levels:
+        return "adopt"
+    return "read"
 
 
 def is_current(stored_stamp: str | None) -> bool:
@@ -123,13 +151,22 @@ def levels_from_audio(audio, sr: int, gate_db: float | None = None) -> bytes:
 
 def _read_rekordbox_one(cfg: dict, path: str, have: dict, lock) -> dict | None:
     """Rekordbox-Zeile eines Tracks, bei geaendertem Stand frisch gelesen."""
-    ts = rekordbox_mod.track_stamp(path)
+    ts = rekordbox_mod.track_vocal_stamp(path)
     if ts is None:
         return have.get(ORIGIN_REKORDBOX)
     want = rb_stamp(ts)
     row = have.get(ORIGIN_REKORDBOX)
-    if row and row["stamp"] == want:
+    state = _rb_stamp_state(row["stamp"], bool(row["levels"]), want) if row else "read"
+    if state == "same":
         return row
+    if state == "adopt":
+        with lock:
+            conn = db_mod.connect(cfg)
+            try:
+                db_mod.vocals_set_stamp(conn, path, ORIGIN_REKORDBOX, want)
+            finally:
+                conn.close()
+        return {**row, "stamp": want}
     levels = rekordbox_mod.track_vocals(path)
     with lock:
         conn = db_mod.connect(cfg)
@@ -180,38 +217,61 @@ def payload(cfg: dict, path: str, lock) -> dict:
 
 # --- Abgleich mit Rekordbox ----------------------------------------------------------
 
-def rekordbox_todo(cfg: dict, stamps: dict | None = None) -> list[str] | None:
-    """Tracks, deren Vocal-Daten der naechste Abgleich aus Rekordbox liest: in Rekordbox,
-    mit TrackTab-Zeile, noch nie gelesen oder dort seither geaendert (Stempel). None =
-    Quelle nicht Rekordbox oder Rekordbox nicht lesbar. Dieselbe Auswahl fuer
-    sync_rekordbox() und den Zaehler im Abgleich-Dialog (/api/rekordbox-sync-counts)."""
-    if source(cfg) != "rekordbox":
-        return None
-    stamps = rekordbox_mod.track_stamps() if stamps is None else stamps
-    if not stamps:
-        return None
+def _rekordbox_plan(cfg: dict, stamps: dict) -> tuple[list[str], dict]:
+    """(neu zu lesen, {pfad: neuer Stempel} fuer nur umzuschreibende v1-Stempel)."""
     conn = db_mod.connect(cfg)
     try:
         have = db_mod.vocals_stamps(conn, ORIGIN_REKORDBOX)
         paths = db_mod.rekordbox_paths(conn)
     finally:
         conn.close()
-    return [p for p in paths if p in stamps and have.get(p) != rb_stamp(stamps[p])]
+    todo, adopt = [], {}
+    for p in paths:
+        if p not in stamps:
+            continue
+        want = rb_stamp(stamps[p])
+        stored, has_levels = have.get(p, ("", False))
+        state = _rb_stamp_state(stored, has_levels, want)
+        if state == "read":
+            todo.append(p)
+        elif state == "adopt":
+            adopt[p] = want
+    return todo, adopt
+
+
+def rekordbox_todo(cfg: dict, stamps: dict | None = None) -> list[str] | None:
+    """Tracks, deren Vocal-Daten der naechste Abgleich aus Rekordbox liest: in Rekordbox,
+    mit TrackTab-Zeile, noch nie gelesen oder dort seither neu analysiert (Stempel).
+    stamps = rekordbox.track_vocal_stamps(). None = Quelle nicht Rekordbox oder
+    Rekordbox nicht lesbar. Dieselbe Auswahl fuer sync_rekordbox() und den Zaehler im
+    Abgleich-Dialog (/api/rekordbox-sync-counts)."""
+    if source(cfg) != "rekordbox":
+        return None
+    stamps = rekordbox_mod.track_vocal_stamps() if stamps is None else stamps
+    if not stamps:
+        return None
+    return _rekordbox_plan(cfg, stamps)[0]
 
 
 def sync_rekordbox(cfg: dict, lock=None, cancel=None) -> int:
     """Rekordbox' Vocal-Daten aller Tracks aus rekordbox_todo() uebernehmen. Liefert die
     Zahl der Tracks mit Vocal-Daten. Laeuft im Hintergrundlauf nach "Rekordbox
     abgleichen" (gridstore.SeedJob), wenn dort "... und Vocals laden" an ist."""
-    stamps = rekordbox_mod.track_stamps()
-    todo = rekordbox_todo(cfg, stamps)
-    if not todo or (cancel and cancel()):
+    if source(cfg) != "rekordbox":
         return 0
-    found = rekordbox_mod.tracks_vocals(todo)
+    stamps = rekordbox_mod.track_vocal_stamps()
+    if not stamps:
+        return 0
+    todo, adopt = _rekordbox_plan(cfg, stamps)
+    if (not todo and not adopt) or (cancel and cancel()):
+        return 0
+    found = rekordbox_mod.tracks_vocals(todo) if todo else {}
     lock = lock or threading.Lock()
     with lock:
         conn = db_mod.connect(cfg)
         try:
+            for p, want in adopt.items():
+                db_mod.vocals_set_stamp(conn, p, ORIGIN_REKORDBOX, want, commit=False)
             for p in todo:
                 # Ohne PVDI (nicht analysiert, andere Kodierung) leer mit Stempel merken.
                 db_mod.vocals_put(conn, p, ORIGIN_REKORDBOX, RATE, found.get(p) or b"",
@@ -415,17 +475,21 @@ def levels_for_rekordbox(cfg: dict, path: str, lead: float) -> bytes | None:
 
 
 def after_push(cfg: dict, path: str, lock) -> None:
-    """Nach dem Schreiben: Rekordbox' Stand frisch lesen und festhalten, was dort steht."""
+    """Nach dem Schreiben: Rekordbox' Stand frisch lesen und festhalten, was dort steht.
+    Scheitert das Lesen (rb None), bleibt der Rekordbox-Teil von pushed leer statt der
+    Pruefsumme von "nichts" -- sonst stuende "vocals" nach dem naechsten Abgleich wieder
+    als offen da, obwohl das Schreiben geklappt hat (_is_pending() uebergeht einen
+    leeren Teil)."""
     rb = rekordbox_mod.track_vocals(path)
-    ts = rekordbox_mod.track_stamp(path)
+    ts = rekordbox_mod.track_vocal_stamp(path)
     own = own_levels(cfg, path)
     with lock:
         conn = db_mod.connect(cfg)
         try:
-            if rb is not None:
+            if rb is not None and ts is not None:
                 db_mod.vocals_put(conn, path, ORIGIN_REKORDBOX, RATE, rb, rb_stamp(ts))
             if own:
-                db_mod.vocals_set_pushed(conn, path, f"{digest(own)}|{digest(rb)}")
+                db_mod.vocals_set_pushed(conn, path, f"{digest(own)}|{digest(rb) if rb is not None else ''}")
         finally:
             conn.close()
 

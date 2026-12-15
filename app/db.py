@@ -167,7 +167,7 @@ CREATE TABLE IF NOT EXISTS waveform_color (
 -- Vocal-Leiste der DJ-Ansicht: Stufe 0-4 je Abschnitt (1 Byte je Wert, rate =
 -- Werte je Sekunde). origin 'rekordbox' = PVDI aus Rekordbox' .2EX, auf
 -- Rekordbox' Zeitachse (Versatz zieht erst _dj_track_payload() ab), stamp =
--- rekordbox.track_stamps()-Wert. origin 'tracktab' = eigene Acapella-Analyse
+-- vocals.rb_stamp() (rekordbox.track_vocal_stamps()). origin 'tracktab' = eigene Acapella-Analyse
 -- (vocals.py), auf TrackTabs Zeitachse, stamp = vocals.stamp() (Regel +
 -- Trennmodell); pushed = "<Pruefsumme eigene>|<Pruefsumme in Rekordbox>" beim
 -- letzten Schreiben dorthin (vocals.pending()). Beide Zeilen bleiben stehen.
@@ -2640,10 +2640,19 @@ def vocals_set_pushed(conn: sqlite3.Connection, path: str, pushed: str) -> None:
     conn.commit()
 
 
-def vocals_stamps(conn: sqlite3.Connection, origin: str) -> dict[str, str]:
-    """{pfad: stamp} aller Zeilen einer Herkunft -- fuer den Abgleich."""
-    return {r[0]: r[1] or "" for r in conn.execute(
-        "SELECT path, stamp FROM vocals WHERE origin = ?", (origin,))}
+def vocals_stamps(conn: sqlite3.Connection, origin: str) -> dict[str, tuple[str, bool]]:
+    """{pfad: (stamp, hat Stufen)} aller Zeilen einer Herkunft -- fuer den Abgleich
+    (ohne die Stufen selbst zu lesen)."""
+    return {r[0]: (r[1] or "", bool(r[2])) for r in conn.execute(
+        "SELECT path, stamp, length(levels) > 0 FROM vocals WHERE origin = ?", (origin,))}
+
+
+def vocals_set_stamp(conn: sqlite3.Connection, path: str, origin: str, stamp: str,
+                     *, commit: bool = True) -> None:
+    """Nur den Stempel umschreiben (Uebernahme eines aelteren Stempelformats)."""
+    conn.execute("UPDATE vocals SET stamp = ? WHERE path = ? AND origin = ?", (stamp, path, origin))
+    if commit:
+        conn.commit()
 
 
 def vocals_put(conn: sqlite3.Connection, path: str, origin: str, rate: float,

@@ -1082,6 +1082,26 @@ def fix_preview(stale_ids: list, paths: list) -> dict:
     return _query_cached(_import_pyrekordbox(), _query)
 
 
+def _vocal_stamp(c) -> str:
+    """Stand der Vocal-Daten (PVDI) eines Tracks: ContentID (ein neu importierter Track
+    unter demselben Pfad ist eine neue Zeile), Analyse-Zaehler (Rekordbox' Analyse und
+    _write_vocals() zaehlen ihn hoch) und das PVDI-Bit aus ContentLink (zeigt eine
+    erste Analyse auch dann an, wenn der Zaehler stehen bliebe). Bewusst ohne
+    updated_at -- das aendert sich bei jedem Tag-/Cue-Update und beim Abspielen."""
+    return f"{c.ID}|{c.AnalysisUpdated}|{1 if int(c.ContentLink or 0) & _CONTENT_LINK_PVDI else 0}"
+
+
+def track_vocal_stamp(path: str) -> str | None:
+    """_vocal_stamp() eines Tracks. None = fehlt oder Rekordbox nicht lesbar."""
+    def _query(db):
+        c = _live_content(db, path)
+        return None if c is None else _vocal_stamp(c)
+    try:
+        return _query_cached(_import_pyrekordbox(), _query)
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
 def track_stamp(path: str) -> str | None:
     """Aenderungsstand eines Tracks, ohne seine Analysedateien zu lesen. None = fehlt."""
     def _query(db):
@@ -2235,12 +2255,14 @@ def _rb_tag_values() -> dict:
                 song_tags.setdefault(str(s.ContentID), {}).setdefault(my_cats[hit[0]], {})[hit[1]] = hit[2]
         out: dict = {}
         stamps: dict = {}
+        vstamps: dict = {}
         for c in db.get_content():
             path = c.FolderPath or ""
             if not path or path in out or not _live(c):
                 continue
             # Gleiches Format wie track_stamp(), im selben Durchlauf mitgenommen.
             stamps[path] = f"{c.AnalysisUpdated}|{c.CueUpdated}|{c.updated_at}"
+            vstamps[path] = _vocal_stamp(c)
             out[path] = {"title": _tag_norm(c.Title), "artist": _tag_norm(artists.get(c.ArtistID)),
                          "album": _tag_norm(albums.get(c.AlbumID)), "genre": _tag_norm(genres.get(c.GenreID)),
                          "composer": _tag_norm(artists.get(c.ComposerID)), "comment": _tag_norm(c.Commnt),
@@ -2248,13 +2270,14 @@ def _rb_tag_values() -> dict:
                          "key": tags_mod.normalize_key(keys.get(c.KeyID) or ""),
                          "bpm": (c.BPM or 0) / 100,
                          "mytags": song_tags.get(str(c.ID), {})}
-        return out, (stamps, set(my_cats.values()))
+        return out, (stamps, vstamps, set(my_cats.values()))
 
     try:
-        value, (stamps, my_cats) = _query_cached(_import_pyrekordbox(), _query)
+        value, (stamps, vstamps, my_cats) = _query_cached(_import_pyrekordbox(), _query)
     except Exception:                                   # noqa: BLE001
         return {}
-    _rb_tags_cache.update(stamp=stamp, value=value, stamps=stamps, mytag_categories=my_cats)
+    _rb_tags_cache.update(stamp=stamp, value=value, stamps=stamps, vocal_stamps=vstamps,
+                          mytag_categories=my_cats)
     return value
 
 
@@ -2280,6 +2303,16 @@ def track_stamps() -> dict:
     if stamp is None or _rb_tags_cache.get("stamp") != stamp:
         return {}
     return _rb_tags_cache.get("stamps") or {}
+
+
+def track_vocal_stamps() -> dict:
+    """{pfad: _vocal_stamp()} aller lebenden Tracks, aus demselben Durchlauf wie
+    track_stamps(). Leer, wenn Rekordbox nicht lesbar ist."""
+    stamp = master_db_mtime()
+    _rb_tag_values()
+    if stamp is None or _rb_tags_cache.get("stamp") != stamp:
+        return {}
+    return _rb_tags_cache.get("vocal_stamps") or {}
 
 
 def tag_diff_map(rows: dict) -> dict:
