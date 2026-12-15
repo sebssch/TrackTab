@@ -36,6 +36,7 @@ import time
 import unicodedata
 import uuid
 import zipfile
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
@@ -2082,6 +2083,34 @@ def _rb_stamp(rb_stamp: str | None) -> str | None:
     return None if rb_stamp is None else f"{rb_stamp}#r{rekordbox_mod.READER_VERSION}"
 
 
+def _rb_stamp_same(saved: str | None, rb_stamp: str | None, anlz_time: str = "") -> bool:
+    """Steht der festgehaltene Stand (saved) auf dem jetzigen Rekordbox-Stand? Stempel
+    frueherer Fassungen ("Analyse|Cue|updated_at", rekordbox._track_stamp()) gelten als
+    gleich, wenn beide Zaehler stimmen und keine ANLZ-Datei seither neu eingetragen wurde
+    (anlz_time = juengstes updated_at in contentFile) -- sonst zaehlte die Umstellung
+    jeden Track einmal als geaendert und der Abgleich laese alle neu."""
+    if rb_stamp is None or not saved:
+        return False
+    if saved == _rb_stamp(rb_stamp):
+        return True
+    body, _sep, reader = str(saved).partition("#r")
+    old = body.split("|")
+    # Fruehere Fassung: drei Teile, der letzte ein Datum. Die ContentID kennt sie nicht;
+    # ein neu importierter Track hat aber juengere ANLZ-Eintraege und faellt so heraus.
+    if reader != str(rekordbox_mod.READER_VERSION) or len(old) != 3 or old[2][:1] in ("a", "u"):
+        return False
+    if old[:2] != rb_stamp.split("|")[1:3]:
+        return False
+    if not anlz_time:
+        return True
+    try:
+        # Rekordbox traegt contentFile im selben Schreibvorgang Sekundenbruchteile nach
+        # der Track-Zeile ein (an echtem Material bis 0,2 s) -- das ist kein neuer Stand.
+        return (datetime.fromisoformat(anlz_time) - datetime.fromisoformat(old[2])).total_seconds() <= 5
+    except (ValueError, TypeError):                     # TypeError: mit/ohne Zeitzone gemischt
+        return False
+
+
 def _rb_snapshot_reread(snap: dict | None, state: dict, rb_stamp: str | None) -> dict | None:
     """Neuen Stand, wenn sich seit dem Festhalten nur die Lesart geaendert hat, nicht
     Rekordbox: dann gilt das Gelesene von heute still, ohne "geaendert". Felder mit einer
@@ -3991,7 +4020,9 @@ class _Handler(BaseHTTPRequestHandler):
             paths, snaps = db_mod.rekordbox_paths(conn), db_mod.rb_snapshot_stamps(conn)
         finally:
             conn.close()
-        load = sum(1 for p in paths if p in stamps and snaps.get(p) != _rb_stamp(stamps[p]))
+        anlz_times = rekordbox_mod.track_anlz_times()
+        load = sum(1 for p in paths if p in stamps
+                   and not _rb_stamp_same(snaps.get(p), stamps[p], anlz_times.get(p, "")))
         # Vocal-Leiste: liest derselbe Schritt mit (gridstore.SeedJob), None = Quelle nicht Rekordbox.
         vocal_todo = vocals_mod.rekordbox_todo(cfg, rekordbox_mod.track_vocal_stamps())
         self._json({"ok": True, "tags": tags, "load": load,
@@ -6421,15 +6452,18 @@ class _Handler(BaseHTTPRequestHandler):
             conn.close()
         imported, changed, updates = 0, 0, []
         for path, snap in todo:
-            rb_stamp = rekordbox_mod.track_stamp(path)
+            rb_stamp, anlz_time = rekordbox_mod.track_stamp_info(path)
             stamp = _rb_stamp(rb_stamp)
             # Gemeldete Abweichungen an Grid/Phrasen werden auch bei gleichem Stempel neu
             # geprueft: eine reine Neurundung durch Rekordbox (_rb_reround_settle()) loest
             # sich so auch bei Tracks, die schon vorher so markiert waren.
-            same = bool(snap) and snap["stamp"] == stamp
+            same = bool(snap) and _rb_stamp_same(snap["stamp"], rb_stamp, anlz_time)
             recheck = same and any(f in gridstore.REROUND_FIELDS for f in snap["changed"])
             if stamp is None or (same and not recheck):
                 changed += bool(snap and snap["changed"])
+                if same and snap["stamp"] != stamp:
+                    # Stempel frueherer Fassung, Rekordbox unveraendert: nur umschreiben.
+                    updates.append((path, {**snap, "stamp": stamp}))
                 continue
             state = rekordbox_mod.track_state(path)
             if not state["available"] or not state["present"]:
@@ -8703,6 +8737,12 @@ class _Handler(BaseHTTPRequestHandler):
         Analyse-Sperren, rb_snapshot, Praesenz-Cache. Gemeinsam fuer DJ-Knoepfe und
         Playlist-Weg. Liest Rekordbox ohne Lock, schreibt unter self.lock."""
         state = rekordbox_mod.track_state(path)
+        # Stand direkt nach dem eigenen Schreiben: der festgehaltene Stand gilt danach fuer
+        # genau diesen Stempel, sonst zaehlte der Abgleich-Dialog den Track beim naechsten
+        # Mal als "in Rekordbox geaendert" (jedes eigene Schreiben aendert Zaehler oder
+        # ANLZ-Eintraege). Abweichungen anderer Felder haelt _rb_snapshot_sync() weiter
+        # in changed fest, die gehen dadurch nicht verloren.
+        rb_stamp = _rb_stamp(rekordbox_mod.track_stamp(path))
         hashes = _dj_rb_hashes(state)
         if "vocals" in result.get("written", []):
             # Vocal-Daten fuehren ihren Abgleich-Stand selbst (Tabelle vocals, Spalte pushed).
@@ -8738,10 +8778,13 @@ class _Handler(BaseHTTPRequestHandler):
                 if state["available"] and state["present"]:
                     snap = db_mod.get_rb_snapshot(conn, path)
                     if snap or action == "load":
-                        db_mod.save_rb_snapshot(conn, path, _rb_snapshot_sync(
+                        out = _rb_snapshot_sync(
                             snap, state,
                             take=names if action == "load" else result.get("written", []),
-                            seen=names if action == "keep" else []))
+                            seen=names if action == "keep" else [])
+                        if rb_stamp is not None and action != "keep":
+                            out["stamp"] = rb_stamp
+                        db_mod.save_rb_snapshot(conn, path, out)
                 if action in ("update", "add") and state["present"]:
                     cid = result.get("content_id")
                     db_mod.mark_rekordbox_present(conn, [path], {path: cid} if cid else None)

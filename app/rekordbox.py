@@ -1102,15 +1102,72 @@ def track_vocal_stamp(path: str) -> str | None:
         return None
 
 
-def track_stamp(path: str) -> str | None:
-    """Aenderungsstand eines Tracks, ohne seine Analysedateien zu lesen. None = fehlt."""
+# ANLZ-Dateien, aus denen Grid (PQTZ), Phrasen (PSSI) und die Cue-Kopien kommen.
+_STAMP_ANLZ = ("ANLZ0000.DAT", "ANLZ0000.EXT")
+
+
+def _anlz_marks(rows) -> dict:
+    """{ContentID: (Pruefsumme, juengstes updated_at)} der contentFile-Zeilen von DAT/EXT.
+    Rekordbox (und _replace_anlz_files()) ziehen dort MD5/Groesse nach, sobald eine
+    Analysedatei neu geschrieben wird -- auch bei einer Nachanalyse, die AnalysisUpdated
+    stehen laesst (an echtem Material gesehen)."""
+    import hashlib
+
+    parts: dict = {}
+    for r in rows:
+        name = Path(str(r.Path or "")).name
+        if name in _STAMP_ANLZ and _live(r):
+            parts.setdefault(str(r.ContentID), []).append((name, str(r.Hash or ""), int(r.Size or 0),
+                                                           str(r.updated_at or "")))
+    out = {}
+    for cid, items in parts.items():
+        items.sort()
+        digest = hashlib.md5(repr([i[:3] for i in items]).encode()).hexdigest()[:12]
+        out[cid] = (digest, max(i[3] for i in items))
+    return out
+
+
+def _track_stamp(c, marks: dict) -> str:
+    """Aenderungsstand von Grid, Phrasen und Cues: ContentID (ein unter demselben Pfad
+    neu importierter Track ist eine neue Zeile), Analyse- und Cue-Zaehler plus
+    Pruefsumme der ANLZ-Eintraege in contentFile. Bewusst ohne updated_at -- das aendert
+    sich bei jedem Tag-, My-Tag- und Pfad-Update (auch TrackTabs eigenen) und beim
+    Abspielen; mit ihm meldete der Abgleich solche Tracks als "in Rekordbox geaendert".
+    Nur ohne contentFile-Zeilen (aeltere Bibliotheken) bleibt updated_at der Rueckfall
+    ("u..."), sonst fiele eine Nachanalyse mit stehendem Zaehler dort nie auf."""
+    mark = marks.get(str(c.ID))
+    tail = f"a{mark[0]}" if mark else f"u{c.updated_at}"
+    return f"{c.ID}|{c.AnalysisUpdated}|{c.CueUpdated}|{tail}"
+
+
+def _content_file_rows(db, content_id=None) -> list:
+    from pyrekordbox.masterdb import models as tables
+
+    model = getattr(tables, "ContentFile", None)
+    if model is None:
+        return []
+    query = db.query(model)
+    return list(query if content_id is None else query.filter(model.ContentID == content_id))
+
+
+def track_stamp_info(path: str) -> tuple[str | None, str]:
+    """(Aenderungsstand, juengstes updated_at der ANLZ-Eintraege) eines Tracks, ohne seine
+    Analysedateien zu lesen. (None, "") = fehlt oder Rekordbox nicht lesbar."""
     def _query(db):
         c = _live_content(db, path)
-        return None if c is None else f"{c.AnalysisUpdated}|{c.CueUpdated}|{c.updated_at}"
+        if c is None:
+            return None, ""
+        marks = _anlz_marks(_content_file_rows(db, c.ID))
+        return _track_stamp(c, marks), (marks.get(str(c.ID)) or ("", ""))[1]
     try:
         return _query_cached(_import_pyrekordbox(), _query)
     except Exception:                                   # noqa: BLE001
-        return None
+        return None, ""
+
+
+def track_stamp(path: str) -> str | None:
+    """Aenderungsstand eines Tracks (_track_stamp()). None = fehlt."""
+    return track_stamp_info(path)[0]
 
 
 def cue_palettes() -> dict:
@@ -2256,12 +2313,15 @@ def _rb_tag_values() -> dict:
         out: dict = {}
         stamps: dict = {}
         vstamps: dict = {}
+        anlz_times: dict = {}
+        marks = _anlz_marks(_content_file_rows(db))
         for c in db.get_content():
             path = c.FolderPath or ""
             if not path or path in out or not _live(c):
                 continue
             # Gleiches Format wie track_stamp(), im selben Durchlauf mitgenommen.
-            stamps[path] = f"{c.AnalysisUpdated}|{c.CueUpdated}|{c.updated_at}"
+            stamps[path] = _track_stamp(c, marks)
+            anlz_times[path] = (marks.get(str(c.ID)) or ("", ""))[1]
             vstamps[path] = _vocal_stamp(c)
             out[path] = {"title": _tag_norm(c.Title), "artist": _tag_norm(artists.get(c.ArtistID)),
                          "album": _tag_norm(albums.get(c.AlbumID)), "genre": _tag_norm(genres.get(c.GenreID)),
@@ -2270,14 +2330,14 @@ def _rb_tag_values() -> dict:
                          "key": tags_mod.normalize_key(keys.get(c.KeyID) or ""),
                          "bpm": (c.BPM or 0) / 100,
                          "mytags": song_tags.get(str(c.ID), {})}
-        return out, (stamps, vstamps, set(my_cats.values()))
+        return out, (stamps, vstamps, anlz_times, set(my_cats.values()))
 
     try:
-        value, (stamps, vstamps, my_cats) = _query_cached(_import_pyrekordbox(), _query)
+        value, (stamps, vstamps, anlz_times, my_cats) = _query_cached(_import_pyrekordbox(), _query)
     except Exception:                                   # noqa: BLE001
         return {}
     _rb_tags_cache.update(stamp=stamp, value=value, stamps=stamps, vocal_stamps=vstamps,
-                          mytag_categories=my_cats)
+                          anlz_times=anlz_times, mytag_categories=my_cats)
     return value
 
 
@@ -2303,6 +2363,16 @@ def track_stamps() -> dict:
     if stamp is None or _rb_tags_cache.get("stamp") != stamp:
         return {}
     return _rb_tags_cache.get("stamps") or {}
+
+
+def track_anlz_times() -> dict:
+    """{pfad: juengstes updated_at der ANLZ-Eintraege} aus demselben Durchlauf wie
+    track_stamps() -- nur fuer die Uebernahme alter Stempel (server._rb_stamp_same())."""
+    stamp = master_db_mtime()
+    _rb_tag_values()
+    if stamp is None or _rb_tags_cache.get("stamp") != stamp:
+        return {}
+    return _rb_tags_cache.get("anlz_times") or {}
 
 
 def track_vocal_stamps() -> dict:
