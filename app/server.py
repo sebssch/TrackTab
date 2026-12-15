@@ -643,6 +643,9 @@ class _MusicTagSync:
         self._run_lock = threading.Lock()          # genau ein Lauf gleichzeitig
         self._pending: dict[str, dict] = {}
         self._done: dict[str, dict] = {}
+        # alt -> neu: von Music.app umbenannte Pfade (moved()), damit ein Flush,
+        # der noch nach dem alten Pfad fragt, das Ergebnis des neuen bekommt.
+        self._aliases: dict[str, str] = {}
         self._last_add = 0.0
         self._watcher: threading.Thread | None = None
 
@@ -696,6 +699,47 @@ class _MusicTagSync:
             item = self._pending.pop(path, None)
             self._done.pop(path, None)
         return list(item["titles"]) if item else []
+
+    def moved(self, pairs: dict[str, str]) -> None:
+        """Music.app hat Dateien umbenannt ({alt: neu}, aus _music_relink()):
+        Vormerkungen auf den neuen Pfad umhaengen. Anlass: Music.app benennt beim
+        naechsten LESEN um (siehe _MusicIndex) -- liest irgendein anderer Weg den
+        Bibliotheks-Index zwischen /api/tags und dem Flush (Index-Rueckfall eines
+        frueheren Laufs, Papierkorb, Abgleich), suchte der Lauf danach unter dem
+        alten, nicht mehr vorhandenen Pfad: keine Inode, Titeltreffer mit fremdem
+        Pfad, Index ohne alten Pfad -> "nicht gefunden", obwohl der Track da war."""
+        if not pairs:
+            return
+        with self._lock:
+            for old, new in pairs.items():
+                if not new or old == new:
+                    continue
+                self._aliases.pop(new, None)
+                self._aliases[old] = new
+                item = self._pending.pop(old, None)
+                if item is not None:
+                    newer = self._pending.get(new)
+                    item["path"] = new
+                    if newer is None:
+                        self._pending[new] = item
+                    else:
+                        newer["titles"][0] = item["titles"][0]
+                        newer["fields"] = {**item["fields"], **newer["fields"]}
+                        if "cover" in item and "cover" not in newer:
+                            newer["cover"] = item["cover"]
+            while len(self._aliases) > self._DONE_MAX:
+                self._aliases.pop(next(iter(self._aliases)))
+
+    def _resolve(self, path: str) -> str:
+        """Aktueller Pfad zu einem (evtl. alten) Pfad ueber die Alias-Kette.
+        Nur unter self._lock aufrufen."""
+        seen = {path}
+        while path in self._aliases:
+            path = self._aliases[path]
+            if path in seen:
+                break
+            seen.add(path)
+        return path
 
     def _ensure_watcher(self) -> None:
         """Nur unter self._lock aufrufen."""
@@ -751,6 +795,17 @@ class _MusicTagSync:
         angefragtem Pfad liefern, auch aus einem gerade beendeten Lauf."""
         with self._run_lock:
             with self._lock:
+                stale = any(not os.path.exists(p) for p in self._pending)
+            if stale:
+                # Eine vorgemerkte Datei liegt nicht mehr am Pfad: meist hat ein
+                # Lesen des Index sie gerade umbenennen lassen, nachgezogen wird
+                # erst RELINK_DELAY_S spaeter. Jetzt nachziehen -- moved() haengt
+                # die Vormerkung dabei auf den neuen Pfad um.
+                try:
+                    MUSIC_INDEX.relink_now(cfgmod.load())
+                except Exception as exc:                 # noqa: BLE001
+                    errlog.log("music-tags-relink", exc)
+            with self._lock:
                 # Immer alles Vorgemerkte mitnehmen, nicht nur die angefragten
                 # Pfade -- ein osascript-Lauf fuer alles ist billiger.
                 items = list(self._pending.values())
@@ -764,7 +819,18 @@ class _MusicTagSync:
                         self._done.pop(next(iter(self._done)))
             with self._lock:
                 wanted = paths if paths is not None else [it["path"] for it in items]
-                return {p: self._done[p] for p in wanted if p in self._done}
+                out: dict[str, dict] = {}
+                for p in wanted:
+                    key = p if p in self._done else self._resolve(p)
+                    if key not in self._done:
+                        continue
+                    res = self._done[key]
+                    if key != p:
+                        # Nach dem alten Pfad gefragt: der Client zieht die Zeile
+                        # ueber 'new' nach (relinked, idempotent).
+                        res = {**res, "new": res.get("new") or key}
+                    out[p] = res
+                return out
 
 
 MUSIC_TAGS = _MusicTagSync()
@@ -1228,6 +1294,8 @@ def _music_tags_apply(items: list[dict]) -> dict[str, dict]:
                     moved.append((old, new))
                 else:
                     results[old] = {"status": "ok"}
+            if moved:
+                MUSIC_TAGS.moved(dict(moved))  # neue Vormerkung am alten Pfad umhaengen
         finally:
             conn.close()
         _Handler._invalidate_path(*touched, *(p for m in moves for p in m))
@@ -1268,6 +1336,7 @@ def _music_relink(cfg: dict, pairs: dict[str, str], synced: list[str] = (),
                     audit_log.log("verschoben", new, f"vorher {old} (Music.app)")
                     done.append((old, new))
             if done:
+                MUSIC_TAGS.moved(dict(done))  # Vormerkungen am alten Pfad umhaengen
                 rows = _Handler._compact_rows(conn, cfg, [n for _, n in done])
                 relinked = [{"old": o, "new": n, "row": row}
                             for (o, n), row in zip(done, rows) if row is not None]
@@ -7975,15 +8044,33 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         cfg = cfgmod.load()
+        # Tempowechsel/Rampe im Beatgrid: ins BPM-Feld gehoert das am laengsten
+        # vorkommende Tempo (Nutzervorgabe), nicht libsonares Messung ueber den
+        # ganzen Track. Es kommt aus dem Grid und gilt deshalb auch bei Grid-Sperre.
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                main = db_mod.grid_change_main(conn, path).get(path)
+            finally:
+                conn.close()
+        if main and not cfg.get("measure_bpm", True):
+            main = None
         # BPM haengt am Beatgrid, die Tonart laeuft im selben Messgang mit.
-        if self._analysis_locks(path, cfg)["grid"]:
+        locked = self._analysis_locks(path, cfg)["grid"]
+        if locked and not main:
             self._json({"ok": True, "status": "locked", "row": None})
             return
+        want_key = bool(cfg.get("measure_key", True))
         minutes = int(cfg.get("bpmkey_max_minutes") or 10)
         try:
-            result = bpmkey_mod.analyse(path, minutes * 60,
-                                        cfg.get("measure_bpm", True),
-                                        cfg.get("measure_key", True))
+            if main and not want_key:
+                result = {"bpm": 0, "camelot": "", "confidence": 0.0}
+            else:
+                result = bpmkey_mod.analyse(path, minutes * 60,
+                                            cfg.get("measure_bpm", True) and not main,
+                                            want_key)
+            if main:
+                result["bpm"] = int(round(main))
         except bpmkey_mod.TooLongError:
             # Kein Fehler: zu lange Dateien (DJ-Mixe) werden bewusst uebersprungen.
             self._json({"ok": True, "status": "skipped", "reason": "too_long",
@@ -8377,6 +8464,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             bpms, tempo = db_mod.dj_edited_bpms(conn), db_mod.grid_tempo_map(conn)
             tempo_seq = db_mod.grid_tempo_seq_map(conn)
+            tempo_main = db_mod.grid_tempo_main_map(conn)
             rb_changed = db_mod.rb_snapshot_changed_map(conn)
             edited = db_mod.dj_track_edits(conn)
             rb_present = db_mod.rekordbox_paths(conn)
@@ -8425,7 +8513,7 @@ class _Handler(BaseHTTPRequestHandler):
             rb_diff[p] = [*rb_diff.get(p, []), *extra]
             if _tag_update_needed(fields):
                 rb_tag_fields[p] = [f for f in fields if f != "bpm_half"]
-        self._json({"bpms": bpms, "tempo": tempo, "tempo_seq": tempo_seq,
+        self._json({"bpms": bpms, "tempo": tempo, "tempo_seq": tempo_seq, "tempo_main": tempo_main,
                     "rb_diff": rb_diff, "rb_tag_fields": rb_tag_fields, "cue_counts": {p: list(n) for p, n in _cue_counts(cfg).items()},
                     "rb_compare": str(cfg.get("beatgrid_source") or "fallback") != "tracktab"})
 
@@ -8456,6 +8544,9 @@ class _Handler(BaseHTTPRequestHandler):
             lo = float(payload["lo"]) if payload.get("lo") is not None else None
             hi = float(payload["hi"]) if payload.get("hi") is not None else None
             seq = [round(float(v), 2) for v in payload["seq"]][:64] if payload.get("seq") else None
+            main = float(payload["main"]) if payload.get("main") else None
+            if main is not None and not 20 <= main <= 400:
+                raise ValueError("Tempo außerhalb des Bereichs")
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
@@ -8465,7 +8556,7 @@ class _Handler(BaseHTTPRequestHandler):
         with self.lock:
             conn = db_mod.connect(cfgmod.load())
             try:
-                db_mod.set_grid_tempo(conn, path, lo, hi, seq)
+                db_mod.set_grid_tempo(conn, path, lo, hi, seq, main)
             finally:
                 conn.close()
         self._json({"ok": True})

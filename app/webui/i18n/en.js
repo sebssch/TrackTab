@@ -2261,6 +2261,7 @@ const I18N_EN = {
   "dj.key_loops": "Loop 64 down to 1 beat (top letter row, left), 1/2, 1/4 or 1/8 beat (right of it), again: off",
   "dj.bpm_off_title": "File: {file} BPM, beat grid: {grid} BPM",
   "dj.bpm_file_none": "none",
+  "dj.bpm_tip_main": "Longest tempo in the track (belongs in the BPM field): {bpm}",
   "dj.bpm_tip_seq": "Tempo changes in the beat grid: {seq}",
   "dj.bpm_off_title_src": "File: {file} BPM, beat grid from {source}: {grid} BPM",
   "dj.source_rekordbox": "Rekordbox",

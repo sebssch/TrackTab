@@ -529,6 +529,9 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
     gm_order, bk_todo, bk_cfg, max_seconds = plan
     gm_todo = set(gm_order)
     grid_locked = db_mod.grid_locked_paths(conn)
+    # Tempowechsel/Rampe im Beatgrid: das am laengsten vorkommende Tempo gehoert ins
+    # BPM-Feld (Nutzervorgabe), auch bei gesperrtem Grid -- es kommt aus dem Grid selbst.
+    grid_main = db_mod.grid_change_main(conn)
     todo = [p for p in gm_order + sorted(bk_todo - gm_todo) if os.path.isfile(p)]
     total = len(todo)
     label = "genre, stimmung, bpm & tonart"
@@ -572,7 +575,9 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
                 fields.update(genremood.plan_fields(
                     cfg, gm, existing, file_mood, db_mod.mood_edit(conn, path), own))
             if bk is not None:
-                if path in grid_locked:
+                if path in grid_main and bk.get("bpm"):
+                    bk = {**bk, "bpm": int(round(grid_main[path]))}
+                elif path in grid_locked:
                     # Gesperrtes Beatgrid (DJ-Ansicht): BPM bleibt wie in der
                     # Datei, auch im Kommentar -- nur die Tonart zaehlt.
                     bk = {**bk, "bpm": int(round(float(existing.get("bpm") or 0)))}

@@ -143,13 +143,15 @@ CREATE TABLE IF NOT EXISTS waveform (
 
 -- Kleinstes und groesstes Tempo im Beatgrid eines Tracks, beim Oeffnen im DJ-Editor
 -- gemerkt. Grundlage fuer die rote BPM-Spalte: das Grid selbst liegt in Rekordbox'
--- Analysedateien, die sich nicht fuer die ganze Liste lesen lassen.
+-- Analysedateien, die sich nicht fuer die ganze Liste lesen lassen. main = Tempo, das
+-- am laengsten im Track vorkommt (main_tempo()) -- bei Tempowechseln der Wert fuers BPM-Feld.
 CREATE TABLE IF NOT EXISTS grid_tempo (
     path TEXT PRIMARY KEY,
     lo   REAL,
     hi   REAL,
     ts   REAL,
-    seq  TEXT
+    seq  TEXT,
+    main REAL
 );
 
 -- Farbige Gesamtansicht fuer Bearbeiten und Player (wavedetail.overview()), wie
@@ -553,8 +555,11 @@ def _ensure_playlist_columns(conn: sqlite3.Connection) -> None:
     dj_track = {row["name"] for row in conn.execute("PRAGMA table_info(dj_track)")}
     if "rb_base" not in dj_track:
         conn.execute("ALTER TABLE dj_track ADD COLUMN rb_base TEXT")
-    if "seq" not in {row["name"] for row in conn.execute("PRAGMA table_info(grid_tempo)")}:
+    grid_tempo_cols = {row["name"] for row in conn.execute("PRAGMA table_info(grid_tempo)")}
+    if "seq" not in grid_tempo_cols:
         conn.execute("ALTER TABLE grid_tempo ADD COLUMN seq TEXT")
+    if "main" not in grid_tempo_cols:
+        conn.execute("ALTER TABLE grid_tempo ADD COLUMN main REAL")
     if "grid_lock" not in dj_track:
         conn.execute("ALTER TABLE dj_track ADD COLUMN grid_lock INTEGER NOT NULL DEFAULT 0")
         conn.execute("ALTER TABLE dj_track ADD COLUMN phrases_lock INTEGER NOT NULL DEFAULT 0")
@@ -1604,20 +1609,43 @@ def get_dj_track(conn: sqlite3.Connection, path: str) -> dict:
     return out
 
 
-def dj_edited_bpms(conn: sqlite3.Connection) -> dict:
-    """{Pfad: Tempo} aller bearbeiteten Beatgrids, je Track das des laengsten Abschnitts."""
+def main_tempo(segs: list, end: float) -> float:
+    """Tempo, das am laengsten im Track vorkommt: Spielzeit je Tempo ueber alle festen
+    Abschnitte summiert (A-B-A zaehlt A doppelt), Rampen zaehlen nicht -- sie sind der
+    Weg zwischen zwei Tempi. Gleiche Regel wie djMainBpm() in dj.js. 0 = kein Grid."""
+    total: dict = {}
+    for i, seg in enumerate(segs):
+        if (seg.get("ramp") or {}).get("beats"):
+            continue
+        stop = segs[i + 1]["t"] if i + 1 < len(segs) else end
+        key = round(float(seg["bpm"]), 2)
+        total[key] = total.get(key, 0.0) + max(0.0, float(stop) - float(seg["t"]))
+    if not total and segs:
+        return float(segs[0]["bpm"])
+    return max(total, key=lambda b: (total[b], b)) if total else 0.0
+
+
+def dj_edited_bpms(conn: sqlite3.Connection, paths: set | None = None) -> dict:
+    """{Pfad: Tempo} aller bearbeiteten Beatgrids (paths: nur diese), je Track das am
+    laengsten vorkommende (main_tempo()). Der letzte Abschnitt laeuft wie im DJ-Editor
+    (djMainBpm(), ed.dur) bis zum Trackende, nicht nur bis zum letzten Schlag -- sonst
+    rechneten Server und Editor bei einem langen Ausklang verschiedene Werte."""
     out: dict = {}
-    for row in conn.execute("SELECT path, grid FROM dj_track WHERE grid IS NOT NULL"):
+    sql = ("SELECT d.path, d.grid, f.duration_s FROM dj_track d LEFT JOIN files f ON f.path = d.path"
+           " WHERE d.grid IS NOT NULL")
+    for row in conn.execute(sql):
+        if paths is not None and row["path"] not in paths:
+            continue
         try:
             grid = json.loads(row["grid"]) or {}
             segs = grid.get("segments") or []
             beats = grid.get("beats") or []
             if not segs:
                 continue
-            ends = [s["t"] for s in segs[1:]] + [beats[-1][0] / 1000 if beats else segs[-1]["t"]]
-            # Eine Rampe (dj.js) ist der Weg zwischen zwei Tempi, kein eigenes.
-            steady = [p for p in zip(segs, ends) if not (p[0].get("ramp") or {}).get("beats")] or list(zip(segs, ends))
-            out[row["path"]] = max(steady, key=lambda p: p[1] - p[0]["t"])[0]["bpm"]
+            end = float(row["duration_s"] or 0) or (beats[-1][0] / 1000 if beats else segs[-1]["t"])
+            bpm = main_tempo(segs, end)
+            if bpm:
+                out[row["path"]] = bpm
         except (TypeError, ValueError, KeyError, IndexError):
             continue
     return out
@@ -1645,14 +1673,59 @@ def grid_tempo_seq_map(conn: sqlite3.Connection) -> dict:
     return out
 
 
+def grid_tempo_main_map(conn: sqlite3.Connection, paths: set | None = None) -> dict:
+    """{Pfad: laengstes Tempo} aller Tracks mit gemerkter Tempo-Spanne (paths: nur
+    diese). Zeilen von vor der Spalte main bekommen es aus einer Grid-Bearbeitung
+    (dj_edited_bpms(), dieselbe Regel), sonst erst beim naechsten Oeffnen im DJ-Editor."""
+    out: dict = {}
+    missing: set = set()
+    for r in conn.execute("SELECT path, main FROM grid_tempo"):
+        if paths is not None and r["path"] not in paths:
+            continue
+        if r["main"]:
+            out[r["path"]] = float(r["main"])
+        else:
+            missing.add(r["path"])
+    if missing:
+        for p, bpm in dj_edited_bpms(conn, missing).items():
+            out[p] = float(bpm)
+    return out
+
+
+def grid_change_main(conn: sqlite3.Connection, path: str | None = None) -> dict:
+    """{Pfad: laengstes Tempo} der Tracks MIT Tempowechsel bzw. Rampe im Beatgrid
+    (kleinstes und groesstes Tempo weichen ab). Bei ihnen gehoert dieser Wert ins
+    BPM-Feld der Datei statt eines gemessenen Durchschnitts (Nutzervorgabe)."""
+    sql = "SELECT path, lo, hi, seq FROM grid_tempo"
+    rows = conn.execute(sql + " WHERE path = ?", (path,)) if path else conn.execute(sql)
+    changed = {r["path"] for r in rows if _is_tempo_change(r["lo"], r["hi"], r["seq"])}
+    if not changed:
+        return {}
+    return {p: v for p, v in grid_tempo_main_map(conn, changed).items() if v}
+
+
+def _is_tempo_change(lo, hi, seq) -> bool:
+    """Echter Tempowechsel: mindestens zwei Tempi in der Folge (Abschnitte ab einem
+    Takt, Unterschied ab 1 BPM, siehe djRebuildBeats()) -- kleine Schwankungen eines
+    Flex-Grids zaehlen nicht. Alte Zeilen ohne Folge: Spanne ab 1 BPM. Gleiche Regel
+    wie gridHasTempoChange() in app.js."""
+    if seq is not None:
+        try:
+            return len(json.loads(seq) or []) >= 2
+        except (TypeError, ValueError):
+            pass
+    return lo is not None and hi is not None and hi - lo >= 1
+
+
 def set_grid_tempo(conn: sqlite3.Connection, path: str, lo: float | None, hi: float | None,
-                   seq: list | None = None) -> None:
-    """None = der Track hat kein Beatgrid. seq = Tempowechsel in Track-Reihenfolge."""
+                   seq: list | None = None, main: float | None = None) -> None:
+    """None = der Track hat kein Beatgrid. seq = Tempowechsel in Track-Reihenfolge,
+    main = am laengsten vorkommendes Tempo (main_tempo())."""
     if lo is None or hi is None:
         conn.execute("DELETE FROM grid_tempo WHERE path = ?", (path,))
     else:
-        conn.execute("INSERT OR REPLACE INTO grid_tempo (path, lo, hi, ts, seq) VALUES (?, ?, ?, ?, ?)",
-                     (path, lo, hi, time.time(), json.dumps(seq) if seq is not None else None))
+        conn.execute("INSERT OR REPLACE INTO grid_tempo (path, lo, hi, ts, seq, main) VALUES (?, ?, ?, ?, ?, ?)",
+                     (path, lo, hi, time.time(), json.dumps(seq) if seq is not None else None, main))
     conn.commit()
 
 

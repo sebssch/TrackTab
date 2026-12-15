@@ -569,6 +569,10 @@ let state = {
   viewPlace: {},
   viewColors: {},
   folderOrder: {},
+  // Symbol und Farbe von Music-/Rekordbox-Knoten {"<quelle>:<id>": {icon,
+  // color}} -- nur in TrackTab gespeichert (wie viewColors), nie in die
+  // Programme geschrieben (Nutzervorgabe). Schluessel = Baum-Kennung.
+  extStyles: {},
 };
 
 // Spalten-Reihenfolge/-Sichtbarkeit/-Breite je Ansicht (Bearbeiten/Player,
@@ -802,6 +806,7 @@ function saveFilters() {
       sidebarW: state.sidebarW, treeClosed: state.treeClosed,
       treeOrder: state.treeOrder,
       viewPlace: state.viewPlace, viewColors: state.viewColors, folderOrder: state.folderOrder,
+      extStyles: state.extStyles,
       sortBeforeRecent: state.sortBeforeRecent || null,
       // Warteschlange selbst bleibt bewusst Session-only (wie state.selected)
       // -- nur die Wiedergabe-Vorlieben ueberleben einen Neustart.
@@ -1267,6 +1272,7 @@ function loadFilters() {
     const isObj = o => o && typeof o === "object" && !Array.isArray(o);
     if (isObj(s.viewPlace)) state.viewPlace = s.viewPlace;
     if (isObj(s.viewColors)) state.viewColors = s.viewColors;
+    if (isObj(s.extStyles)) state.extStyles = s.extStyles;
     if (isObj(s.folderOrder)) state.folderOrder = s.folderOrder;
     if (s.view === "recent" && isObj(s.sortBeforeRecent)) state.sortBeforeRecent = s.sortBeforeRecent;
     if (s.columnsByLayout && typeof s.columnsByLayout === "object") {
@@ -2419,7 +2425,8 @@ function extChildren(source, parentId, depth = 0) {
       id: `${source}:${n.id}`,
       view: n.kind === "folder" ? null : `${prefix}${n.id}`,
       label: n.name,
-      icon: PLAYLIST_ICONS[n.kind] || PLAYLIST_ICONS.playlist,
+      icon: extNodeIcon(source, n),
+      color: extNodeStyle(source, n.id).color || null,
       // Smart Playlists der Fremdsysteme tragen ein Schloss -- sie werden dort
       // berechnet, Tracks lassen sich weder hinzufuegen noch entfernen.
       // Normale Playlisten und Ordner bearbeitet das Menue extNodeMenuItems().
@@ -2432,6 +2439,22 @@ function extChildren(source, parentId, depth = 0) {
       count: n.kind === "folder" ? null : n.count,
       kids: extChildren(source, n.id, depth + 1),
     }));
+}
+
+// Eigenes Symbol/Farbe eines Music-/Rekordbox-Knotens (state.extStyles).
+function extNodeStyle(source, id) {
+  return state.extStyles[`${source}:${id}`] || {};
+}
+function extNodeIcon(source, n) {
+  return extNodeStyle(source, n.id).icon || PLAYLIST_ICONS[n.kind] || PLAYLIST_ICONS.playlist;
+}
+function setExtNodeStyle(source, id, icon, color) {
+  const styles = {...state.extStyles};
+  const key = `${source}:${id}`;
+  if (icon || color) styles[key] = {...(icon ? {icon} : {}), ...(color ? {color} : {})};
+  else delete styles[key];
+  state.extStyles = styles;
+  saveFilters();
 }
 
 function extRootNode(source, labelKey) {
@@ -3797,7 +3820,10 @@ function renderPlaylistHeader() {
   bar.style.display = "";
   const icon = document.getElementById("plHeadIcon");
   icon.innerHTML = String(node.kind).startsWith("ext_")
-    ? EXT_SOURCES[node.kind.slice(4)].icon
+    ? (node.icon || node.color
+      ? playlistBadgeHtml({icon: node.icon || PLAYLIST_ICONS[node.extKind] || PLAYLIST_ICONS.playlist,
+                           color: node.color, kind: "playlist"})
+      : EXT_SOURCES[node.kind.slice(4)].icon)
     : node.kind === "view"
     ? `<span class="tbadge tcircle" style="background:var(--dim)"><span class="tsym tsvg">${node.icon || ""}</span></span>`
     : playlistBadgeHtml(node);
@@ -5239,7 +5265,7 @@ function extNodeMenuItems(source, node) {
         {icon: ICONS.linkSync, label: t("rbpush.menu"), action: () => pushRekordboxPlaylist(node)},
     ]},
     {head: t("bulk.group_edit"), items: [
-      {icon: ICONS.edit, label: t("tree.rename"), action: () => renameExtNode(source, node)},
+      {icon: ICONS.edit, label: t("tree.edit"), action: () => renameExtNode(source, node)},
       columnViewMenuItem(`${EXT_SOURCES[source].prefix}${node.id}`, node.name),
     ]},
     {head: t("bulk.group_delete"), items: [
@@ -5320,9 +5346,26 @@ async function createExtNodeRun(source, parentId, folder, props) {
   }
 }
 
+// Bearbeiten wie bei eigenen Listen: Name geht ins Programm, Symbol und
+// Farbe bleiben in TrackTab (setExtNodeStyle()). Ordner: Symbol fest, nur
+// Farbe -- wie TrackTab-Ordner.
 async function renameExtNode(source, node) {
-  const props = await askPlaylistProps(t("tree.rename"), {name: node.name}, false);
-  if (!props || props.name === node.name) return;
+  const folder = node.kind === "folder";
+  const style = extNodeStyle(source, node.id);
+  const props = await askPlaylistProps(t("tree.dialog_edit"), {
+    name: node.name,
+    icon: folder ? TREE_FOLDER_ICONS.closed : extNodeIcon(source, node),
+    color: style.color || null,
+  }, true, undefined, true, null, null, false, {iconLocked: folder});
+  if (!props) return;
+  // Das Standard-Symbol der Art speichert nichts Eigenes (bleibt dann
+  // Standard, auch wenn sich PLAYLIST_ICONS einmal aendert).
+  const icon = folder || props.icon === (PLAYLIST_ICONS[node.kind] || PLAYLIST_ICONS.playlist)
+    ? null : props.icon;
+  setExtNodeStyle(source, node.id, icon, props.color);
+  renderTree();
+  if (state.view === `${EXT_SOURCES[source].prefix}${node.id}`) renderPlaylistHeader();
+  if (props.name === node.name) return;
   await withExtBusy(source, node.id, () => renameExtNodeRun(source, node, props));
 }
 async function renameExtNodeRun(source, node, props) {
@@ -5347,6 +5390,7 @@ async function deleteExtNode(source, node) {
 async function deleteExtNodeRun(source, node) {
   try {
     await extNodeEdit(source, {op: "delete", id: node.id});
+    setExtNodeStyle(source, node.id, null, null);
     // Geoeffnete Liste (oder eine darin) weg: zurueck auf die Bibliothek.
     if (extSourceOfView(state.view) === source) {
       const gone = new Set([node.id]);
@@ -5860,6 +5904,7 @@ function applyDjMarks(djb) {
     r.djBp = djEditedBpm(djb.bpms[r.p], r.bp);
     r.gridTempo = djb.tempo[r.p] || null;
     r.gridSeq = (djb.tempo_seq && djb.tempo_seq[r.p]) || null;
+    r.gridMain = (djb.tempo_main && djb.tempo_main[r.p]) || null;
     r.rbDiff = rbDiff[r.p] || null;
     r.rbTagFields = rbTagFields[r.p] || null;
     const cc = cueCounts[r.p];
@@ -8968,7 +9013,7 @@ function tiSortKey(stage) {
 const BP_SORT_STAGES = {
   rbdiff: r => !!(r.rbTagFields && r.rbTagFields.includes("bpm")),   // weicht von Rekordbox ab
   half: r => !!(r.rbDiff && r.rbDiff.includes("bpm_half")),           // halb/doppelt zu Rekordbox
-  grid: r => bpmGridOff(r.bp, r.gridTempo),                          // rote Zahl
+  grid: r => bpmGridOff(r.bp, r.gridTempo, r.gridMain, r.gridSeq),                          // rote Zahl
 };
 const BP_SORT_COLORS = {rbdiff: "var(--fake)", half: "var(--susp)", grid: "var(--fake)"};
 function bpSortKey(stage) {
@@ -9051,7 +9096,7 @@ const CELL_RENDERERS = {
   cp: r => `<td>${esc(r.cp || "")}</td>`,
   ge: r => `<td>${esc(r.ge || "")}</td>`,
   yr: r => `<td class="num">${r.yr || ""}</td>`,
-  bp: r => `<td class="num bpmcell">${cellLayout() === "dj" ? bpmCellHtml(r.bp, r.gridTempo, r.rb && RB_COMPARE ? "rekordbox" : "tracktab", r.gridSeq) : bpmCellHtml(r.bp)}</td>`,
+  bp: r => `<td class="num bpmcell">${cellLayout() === "dj" ? bpmCellHtml(r.bp, r.gridTempo, r.rb && RB_COMPARE ? "rekordbox" : "tracktab", r.gridSeq, r.gridMain) : bpmCellHtml(r.bp)}</td>`,
   ky: r => `<td>${keyBubble(r.ky, r.kr)}</td>`,
   eg: r => `<td>${energyCell(r.eg)}</td>`,
   mm: r => `<td>${rowTags(r).map(tg =>
@@ -9180,13 +9225,24 @@ async function copyPlainText(text) {
 // DJ-Editor geaendertes Tempo steht mit zwei Stellen da ("125,50"). Rot, wenn das Tempo
 // in der Datei nicht zum Beatgrid passt: tempo = [kleinstes, groesstes] im Grid.
 // Rote BPM der DJ-Liste: Tempo im Datei-Tag passt nicht zum Beatgrid. Auch die
-// Sortierstufe "grid" der Spalte BPM (BP_SORT_STAGES) haengt daran.
-const bpmGridOff = (bp, tempo) => !!(bp && tempo && (Math.abs(tempo[0] - bp) >= 0.05 || Math.abs(tempo[1] - bp) >= 0.05));
+// Sortierstufe "grid" der Spalte BPM (BP_SORT_STAGES) haengt daran. Bei Tempowechsel
+// oder Rampe (tempo = [min, max] weicht ab) zaehlt nur das am laengsten vorkommende
+// Tempo (main, djMainBpm()) -- das gehoert dann ins BPM-Feld (Nutzervorgabe), auf ganze
+// BPM gerundet, weil ID3/MP4 nur ganze Zahlen kennen.
+// Echter Tempowechsel = mindestens zwei Tempi in der Folge (seq: Abschnitte ab einem
+// Takt, Unterschied ab 1 BPM, dj.js djRebuildBeats()); kleine Schwankungen eines
+// Flex-Grids zaehlen nicht. Alte Eintraege ohne Folge: Spanne ab 1 BPM. Dieselbe Regel
+// wie db.grid_change_main().
+const gridHasTempoChange = (tempo, seq) => Array.isArray(seq) ? seq.length >= 2 : !!(tempo && tempo[1] - tempo[0] >= 1);
+const bpmGridOff = (bp, tempo, main, seq) => !!(bp && tempo && (main && gridHasTempoChange(tempo, seq)
+  ? Math.round(bp) !== Math.round(main)
+  : Math.abs(tempo[0] - bp) >= 0.05 || Math.abs(tempo[1] - bp) >= 0.05));
 // BPM-Zelle: zeigt immer den Wert aus der Datei (Nutzervorgabe), auch in der DJ-Ansicht nach
 // einer Grid-Bearbeitung. Weicht das Beatgrid ab (tempo = [min, max] der festen Abschnitte), ist
-// die Zahl rot und der Tooltip nennt das Grid-Tempo und, falls vorhanden, die Tempowechsel (seq).
-function bpmCellHtml(bp, tempo, source, seq) {
-  const off = bpmGridOff(bp, tempo) || !!(!bp && tempo);
+// die Zahl rot und der Tooltip nennt das Grid-Tempo, das am laengsten vorkommende (main) und,
+// falls vorhanden, die Tempowechsel (seq).
+function bpmCellHtml(bp, tempo, source, seq, main) {
+  const off = bpmGridOff(bp, tempo, main, seq) || !!(!bp && tempo);
   if (!bp && !off) return "";
   const fmt = v => String(Math.round(v * 100) / 100).replace(".", ",");
   const file = bp ? fmt(bp) : "–";
@@ -9197,6 +9253,7 @@ function bpmCellHtml(bp, tempo, source, seq) {
     tip = source
       ? t("dj.bpm_off_title_src", {file: fileText, grid, source: t("dj.source_" + source)})
       : t("dj.bpm_off_title", {file: fileText, grid});
+    if (main && gridHasTempoChange(tempo, seq)) tip += "\n" + t("dj.bpm_tip_main", {bpm: fmt(main)});
     if (seq && seq.length > 1) tip += "\n" + t("dj.bpm_tip_seq", {seq: seq.map(fmt).join(" → ")});
   }
   // Rote BPM: Hilfestellung, deshalb sofort.
@@ -9313,7 +9370,12 @@ function currentListNode() {
     // schaltet daran den Verlauf ab (editable = kind === "playlist").
     const key = id.slice(EXT_SOURCES[source].prefix.length);
     const n = EXT_TREES[source].nodes.find(x => String(x.id) === key);
-    return n ? {id: id, name: n.name, kind: `ext_${source}`, icon: null, color: null} : null;
+    // Symbol/Farbe aus state.extStyles; ohne beides zeigt die Kopfzeile das
+    // Programmsymbol (renderPlaylistHeader()).
+    const style = extNodeStyle(source, n.id);
+    return n ? {id: id, name: n.name, kind: `ext_${source}`,
+                icon: style.icon || null, color: style.color || null,
+                extKind: n.kind} : null;
   }
   if (id.startsWith("pl:") || id.startsWith("sm:")) {
     return PLAYLISTS.find(n => n.id === id.slice(3)) || null;
@@ -10931,6 +10993,12 @@ async function analyseBpmKey(rows, isDrop, opts) {
   const {workers = 2, quiet = false} = opts || {};
   const todo = rows.filter(r => !r.gone && (!isDrop || r.nativePath));
   if (!todo.length) return;
+  // Offener DJ-Editor: Grid und laengstes Tempo vorher speichern, sonst rechnet der
+  // Server bei einem Tempowechsel mit dem Stand vom Oeffnen (/api/dj-tempo).
+  if (typeof DJ !== "undefined" && DJ && !DJ.closed && todo.some(r => r.p === DJ.path)) {
+    await djSave(DJ);
+    await djStoreTempo(DJ);
+  }
   const pt = quiet ? null : progressToast(t("toast.bpmkey_running", {count: todo.length}));
   const queue = todo.slice();
   let written = 0, unchanged = 0, skipped = 0, skipMinutes = 0, locked = 0, failed = 0, lastError = "", missing = false;

@@ -2540,13 +2540,35 @@ def playlists() -> list[dict]:
                 "id": str(node.ID),
                 "parent": None if parent in (None, "", "root") else str(parent),
                 "kind": _RB_KIND.get(node.Attribute, "playlist"),
-                "count": counts.get(node.ID, 0),
+                "count": (_smart_count(db, node) if node.Attribute == _RB_SMART
+                          else counts.get(node.ID, 0)),
                 "name": node.Name or "",
                 "seq": node.Seq or 0,
             })
         return out
 
     return _query_cached(mod, _query)
+
+
+def _smart_count(db, node) -> int | None:
+    """
+    Anzahl lebender Tracks einer Smart Playlist. Smart Playlists haben keine
+    DjmdSongPlaylist-Zeilen, ohne eigene Zaehlung stuende im Baum immer 0.
+    Gleicher Soft-Delete-Filter wie playlist_tracks(). Gemessen: 313 Smart
+    Playlists in 0,3 s. None, wenn sich die Regel nicht auswerten laesst --
+    der Baum zeigt dann keine Zahl statt einer falschen.
+    """
+    from sqlalchemy import func, or_
+    from pyrekordbox.masterdb.models import DjmdContent
+    try:
+        return int(_smart_contents(db, node)
+                   .filter(or_(DjmdContent.rb_local_deleted == 0,
+                               DjmdContent.rb_local_deleted.is_(None)))
+                   .with_entities(func.count(DjmdContent.ID)).scalar() or 0)
+    except Exception as exc:                               # noqa: BLE001
+        if _is_stale_cache_error(exc):
+            raise
+        return None
 
 
 def _smart_contents(db, node):
@@ -2628,7 +2650,10 @@ def playlist_tracks(playlist_id: str) -> list[dict]:
             contents = [(s.Content, s.ID) for s in songs
                         if s.Content is not None and _live(s)]
         if node.Attribute == _RB_SMART:
-            contents = [(c, None) for c in contents]
+            # Die Regel-Abfrage trifft auch geloeschte DjmdContent-Zeilen
+            # (z. B. den alten Eintrag nach einem Formatwechsel) -- Rekordbox
+            # zeigt sie nicht, hier erschienen sie als "nicht in TrackTab".
+            contents = [(c, None) for c in contents if _live(c)]
         for content, entry_id in contents:
             artist = getattr(content, "Artist", None)
             rows.append({

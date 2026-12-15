@@ -904,26 +904,35 @@ function djRestoreRowCells(ed) {
   ed.r.djBp = ed.edited.grid ? djEditedBpm(djMainBpm(ed), ed.r.bp) : 0;
   djStoreTempo(ed);
   const bpmCell = djRowCell(ed, "bpmCell", ".bpmcell");
-  if (bpmCell) bpmCell.innerHTML = bpmCellHtml(ed.r.bp, ed.r.gridTempo, djGridSourceKey(ed), ed.r.gridSeq);
+  if (bpmCell) bpmCell.innerHTML = bpmCellHtml(ed.r.bp, ed.r.gridTempo, djGridSourceKey(ed), ed.r.gridSeq, ed.r.gridMain);
 }
 // Tempo-Spanne merken, damit die Liste auch ohne offenen Editor weiss, ob die Datei
-// zum Beatgrid passt. Nur, wenn sich etwas geaendert hat.
+// zum Beatgrid passt. Nur, wenn sich etwas geaendert hat. Liefert ein Promise (fertig,
+// wenn der Server es hat), Fehler werden geschluckt.
 function djStoreTempo(ed) {
-  if (!ed.loaded || (String(ed.tempoSpan) === String(ed.r.gridTempo) && String(ed.tempoSeq) === String(ed.r.gridSeq))) return;
+  if (!ed.loaded || (String(ed.tempoSpan) === String(ed.r.gridTempo) && String(ed.tempoSeq) === String(ed.r.gridSeq)
+    && (ed.tempoMain || null) === (ed.r.gridMain || null))) return;
   ed.r.gridTempo = ed.tempoSpan;
   ed.r.gridSeq = ed.tempoSeq;
+  ed.r.gridMain = ed.tempoMain || null;
   const [lo, hi] = ed.tempoSpan || [null, null];
-  fetch("/api/dj-tempo", {method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({path: ed.path, lo, hi, seq: ed.tempoSeq})}).catch(() => {});
+  return fetch("/api/dj-tempo", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({path: ed.path, lo, hi, seq: ed.tempoSeq, main: ed.tempoMain || null})}).catch(() => {});
 }
-// Tempo des laengsten Abschnitts, dieselbe Regel wie db.dj_edited_bpms().
+// Tempo, das am laengsten im Track vorkommt: Spielzeit je Tempo ueber alle festen
+// Abschnitte summiert, Rampen zaehlen nicht. Dieselbe Regel wie db.main_tempo() --
+// bei Tempowechseln der Wert fuers BPM-Feld der Datei (Nutzervorgabe).
 function djMainBpm(ed) {
-  let best = 0, bpm = 0;
+  const total = new Map();
   ed.segs.forEach((s, i) => {
-    const len = (i + 1 < ed.segs.length ? ed.segs[i + 1].t : ed.dur) - s.t;
-    if (len > best && !djIsRamp(ed, i)) { best = len; bpm = s.bpm; }
+    if (djIsRamp(ed, i)) return;
+    const len = Math.max(0, (i + 1 < ed.segs.length ? ed.segs[i + 1].t : ed.dur) - s.t);
+    const key = Math.round(s.bpm * 100) / 100;
+    total.set(key, (total.get(key) || 0) + len);
   });
-  return bpm;
+  let best = -1, bpm = 0;
+  for (const [key, len] of total) if (len > best || (len === best && key > bpm)) { best = len; bpm = key; }
+  return bpm || (ed.segs.length ? ed.segs[0].bpm : 0);
 }
 
 function djClose(ed) {
@@ -1292,6 +1301,9 @@ async function djSave(ed, leaving) {
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || String(res.status));
     if (data.path) ed.path = data.path;
+    // Grid gespeichert: auch Spanne und laengstes Tempo nachziehen, nicht erst beim
+    // Schliessen -- die BPM-Analyse liest sie (db.grid_change_main()).
+    if (fields.includes("grid")) await djStoreTempo(ed);
   } catch (err) {
     for (const f of fields) ed.dirty.add(f);
     note(t("dj.save_failed", {error: err.message}), true);
@@ -1834,6 +1846,7 @@ function djRebuildBeats(ed) {
   });
   ed.tempoSpan = steady.length
     ? [Math.min(...steady.map(s => s.bpm)), Math.max(...steady.map(s => s.bpm))] : null;
+  ed.tempoMain = ed.segs.length ? djMainBpm(ed) : null;
   ed.bt = Float64Array.from(times);
   ed.bn = Uint8Array.from(nums);
   ed.bb = Int32Array.from(bars);
@@ -2190,11 +2203,11 @@ function djSyncLabels(ed) {
   const bpm = seg >= 0 ? ed.segs[seg].bpm : 0;
   // BPM-Zelle: immer der Wert aus der Datei, rot bei Abweichung vom Beatgrid (Nutzervorgabe),
   // Tempo und Tempowechsel des Grids im Tooltip.
-  const cellKey = `${ed.tempoSpan}|${ed.tempoSeq}`;
+  const cellKey = `${ed.tempoSpan}|${ed.tempoSeq}|${ed.tempoMain}`;
   const bpmCell = djRowCell(ed, "bpmCell", ".bpmcell");
   if (cellKey !== ed._bpmCell && bpmCell) {
     ed._bpmCell = cellKey;
-    bpmCell.innerHTML = bpmCellHtml(ed.r.bp, ed.tempoSpan, djGridSourceKey(ed), ed.tempoSeq);
+    bpmCell.innerHTML = bpmCellHtml(ed.r.bp, ed.tempoSpan, djGridSourceKey(ed), ed.tempoSeq, ed.tempoMain);
   }
   // Rampen haben eigene Werkzeuge: wechselt die Position hinein oder heraus, neu aufbauen.
   const rampKey = seg >= 0 ? `${djIsRamp(ed, seg)}|${ed.segs.some((s, j) => djRampOpen(ed, j) && s.t <= pos + 1e-6)}|${djTempoMarkAt(ed) > 0}|${djTempoMarkTimes(ed).map(x => (x < pos - 0.01 ? "<" : x > pos + 0.01 ? ">" : "=")).join("")}` : "";

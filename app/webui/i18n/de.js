@@ -2280,6 +2280,7 @@ const I18N_DE = {
   "dj.key_loops": "Schleife über 64 bis 1 Schlag (obere Buchstabenreihe links), 1/2, 1/4 oder 1/8 Schlag (rechts davon), noch einmal: aus",
   "dj.bpm_off_title": "Datei: {file} BPM, Beatgrid: {grid} BPM",
   "dj.bpm_file_none": "keine Angabe",
+  "dj.bpm_tip_main": "Längstes Tempo im Track (gehört ins BPM-Feld): {bpm}",
   "dj.bpm_tip_seq": "Tempowechsel im Beatgrid: {seq}",
   "dj.bpm_off_title_src": "Datei: {file} BPM, Beatgrid aus {source}: {grid} BPM",
   "dj.source_rekordbox": "Rekordbox",
