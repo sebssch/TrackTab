@@ -73,6 +73,29 @@ _HOT_CUE_TABLE_COLORS = {
     49: [205, 80, 201], 56: [166, 61, 246], 60: [162, 116, 247], 62: [103, 115, 246],
 }
 _HOT_CUE_GREEN_INDEX = 22
+# Alle 62 Indizes, die ein CDJ setzen kann (dort gibt es mehr Farben als Rekordbox'
+# 16): RGB aus beat-link (Deep-Symmetry, CueList.findRekordboxColor()), nicht gemessen.
+# Nur Rueckfall fuer Indizes ausserhalb von _HOT_CUE_TABLE_COLORS. Vom CDJ gesetzte Cues
+# tragen Color = 255 (Bibliothek 2026-12-16: Index 43, in Rekordbox Pink, und zwei mit 21
+# von 2020) -- 21 ist also kein Altbestand, die frueher genannten 34/53 kommen nicht mehr vor.
+_HOT_CUE_DEVICE_COLORS = {
+    1: [48, 90, 255], 2: [80, 115, 255], 3: [80, 140, 255], 4: [80, 160, 255],
+    5: [80, 180, 255], 6: [80, 176, 242], 7: [80, 174, 232], 8: [69, 172, 219],
+    9: [0, 224, 255], 10: [25, 218, 240], 11: [50, 210, 230], 12: [33, 180, 185],
+    13: [32, 170, 160], 14: [31, 163, 146], 15: [25, 160, 140], 16: [20, 165, 132],
+    17: [20, 170, 125], 18: [16, 177, 118], 19: [48, 210, 110], 20: [55, 222, 90],
+    21: [60, 235, 80], 22: [40, 226, 20], 23: [125, 193, 61], 24: [140, 200, 50],
+    25: [155, 215, 35], 26: [165, 225, 22], 27: [165, 220, 10], 28: [170, 210, 8],
+    29: [180, 200, 5], 30: [180, 190, 4], 31: [186, 180, 4], 32: [195, 175, 4],
+    33: [225, 170, 0], 34: [255, 160, 0], 35: [255, 150, 0], 36: [255, 140, 0],
+    37: [255, 117, 0], 38: [224, 100, 27], 39: [224, 70, 30], 40: [224, 48, 30],
+    41: [224, 40, 35], 42: [230, 40, 40], 43: [255, 55, 111], 44: [255, 45, 111],
+    45: [255, 18, 123], 46: [245, 30, 140], 47: [235, 45, 160], 48: [230, 55, 180],
+    49: [222, 68, 207], 50: [222, 68, 141], 51: [230, 48, 180], 52: [230, 25, 220],
+    53: [230, 0, 255], 54: [220, 0, 255], 55: [204, 0, 255], 56: [180, 50, 255],
+    57: [185, 60, 255], 58: [197, 66, 255], 59: [170, 90, 255], 60: [170, 114, 255],
+    61: [130, 114, 255], 62: [100, 115, 255],
+}
 # Vorgabe ohne eigene Farbe: das Gruen. Muss zu djHotColor() in dj.js passen.
 _HOT_CUE_DEFAULT_COLOR = _HOT_CUE_TABLE_COLORS[_HOT_CUE_GREEN_INDEX]
 
@@ -693,10 +716,12 @@ def stale_content_entries() -> list[dict]:
 
 
 def _hot_cue_color(color: int | None, color_table_index: int | None) -> list[int]:
-    """Farbe eines Hot Cues. Nur die geprueften Farben: alles andere (kein Index, Altbestand
-    wie 0, 21, 34, 53) gilt als Standard-Gruen und bleibt beim Schreiben unberuehrt, solange
-    keine neue Farbe gewaehlt wird (_still_default_color())."""
-    return list(_HOT_CUE_TABLE_COLORS.get(color_table_index, _HOT_CUE_DEFAULT_COLOR))
+    """Farbe eines Hot Cues: zuerst die geprueften 16, sonst die Geraetetabelle (am CDJ
+    gesetzte Farben). Kein oder unbekannter Index (None, 0) gilt als Standard-Gruen
+    und bleibt beim Schreiben unberuehrt, solange keine neue Farbe gewaehlt wird
+    (_still_default_color())."""
+    rgb = _HOT_CUE_TABLE_COLORS.get(color_table_index) or _HOT_CUE_DEVICE_COLORS.get(color_table_index)
+    return list(rgb or _HOT_CUE_DEFAULT_COLOR)
 
 
 def _memory_cue_color(color: int | None) -> list[int]:
@@ -1007,8 +1032,9 @@ def _track_cues(db, content) -> list[dict]:
 # ERHOEHEN, sobald sich aendert, WIE gelesen wird (z. B. die Nummer einer Up-Phrase):
 # Der beim Abgleich festgehaltene Stand (rb_snapshot) traegt sie im Stempel und wird
 # dann still nachgelesen, statt jeden Track als "in Rekordbox geaendert" zu melden
-# (server._rb_snapshot_reread()). 2 = Up-Nummer aus k2/k3 (Up 2 = finaler Aufbau).
-READER_VERSION = 2
+# (server._rb_snapshot_reread()). 2 = Up-Nummer aus k2/k3 (Up 2 = finaler Aufbau),
+# 3 = Hot-Cue-Farben vom CDJ (_HOT_CUE_DEVICE_COLORS) statt Gruen.
+READER_VERSION = 3
 
 
 def track_state(path: str) -> dict:
@@ -1171,14 +1197,28 @@ def track_stamp(path: str) -> str | None:
 
 
 def cue_palettes() -> dict:
-    """Farbauswahl im Editor: genau die in Rekordbox geprueften Farben, Hot Cues (16, als
-    ColorTableIndex) in Rekordbox' Reihenfolge, Memory Cues (8, als Color 0-7) und "keine"."""
-    return {"hot": [list(v) for v in _HOT_CUE_TABLE_COLORS.values()],
+    """Farbauswahl: Hot Cues alle 62 Geraetefarben in Index-Reihenfolge (am CDJ waehlbar,
+    Rekordbox zeigt sie an; die 16 aus Rekordbox' Auswahl mit gemessenem RGB, die uebrigen
+    aus beat-link), Memory Cues (8, als Color 0-7) und "keine"."""
+    return {"hot": [list(_HOT_CUE_TABLE_COLORS.get(k) or v) for k, v in _HOT_CUE_DEVICE_COLORS.items()],
             "memory": [list(v) for v in _MEMORY_CUE_PALETTE.values()] + [list(_NO_COLOR_RGB)]}
 
 
 def _nearest(rgb, table: dict) -> int:
     return min(table, key=lambda k: sum((a - b) ** 2 for a, b in zip(table[k], rgb)))
+
+
+def _hot_cue_index(rgb) -> int:
+    """RGB -> ColorTableIndex. Eine am CDJ gesetzte Farbe kommt unveraendert zurueck
+    (genau gleiches RGB), alles andere auf die naechste der 16 geprueften Farben."""
+    rgb = list(rgb)
+    for k, v in _HOT_CUE_TABLE_COLORS.items():
+        if v == rgb:
+            return k
+    for k, v in _HOT_CUE_DEVICE_COLORS.items():
+        if v == rgb:
+            return k
+    return _nearest(rgb, _HOT_CUE_TABLE_COLORS)
 
 
 def _cue_fields(cue: dict) -> dict:
@@ -1189,7 +1229,7 @@ def _cue_fields(cue: dict) -> dict:
     rgb = list(cue.get("color") or [])
     if cue["kind"] == "hot":
         kind = _SLOT_HOT_KIND[int(cue["slot"])]
-        color, table = -1, _nearest(rgb or _HOT_CUE_DEFAULT_COLOR, _HOT_CUE_TABLE_COLORS)
+        color, table = -1, _hot_cue_index(rgb or _HOT_CUE_DEFAULT_COLOR)
     else:
         # An einem Beispiel in Rekordbox abgelesen: Active Memory Loop = Kind 4, normaler
         # Memory Loop = Kind 0 mit Ende. Die Spalte ActiveLoop bleibt dort bei beiden 0.
@@ -1213,7 +1253,9 @@ def _still_default_color(row, fields: dict) -> bool:
     aendern, was wirklich geaendert wurde."""
     if row.Kind == 0 or row.Kind == _MEMORY_LOOP_KIND:
         return row.Color in (None, -1) and fields["Color"] == _MEMORY_CUE_RED_INDEX
-    return row.ColorTableIndex not in _HOT_CUE_TABLE_COLORS and fields["ColorTableIndex"] == _HOT_CUE_GREEN_INDEX
+    return (row.ColorTableIndex not in _HOT_CUE_TABLE_COLORS
+            and row.ColorTableIndex not in _HOT_CUE_DEVICE_COLORS
+            and fields["ColorTableIndex"] == _HOT_CUE_GREEN_INDEX)
 
 
 def _beat_loop_size(cue: dict, in_ms: int, out_ms: int) -> int:
@@ -1257,6 +1299,11 @@ def _write_cues(db, content, cues: list[dict], now) -> None:
         else:
             names = ("Comment", "BeatLoopSize") if _still_default_color(row, fields) \
                 else ("Color", "ColorTableIndex", "Comment", "BeatLoopSize")
+            if row.Kind in _HOT_KIND_SLOT:
+                # Hot Cues: Color nie anfassen. Ein am CDJ gesetzter traegt dort 255, Rekordbox
+                # laesst das beim Umfaerben stehen und aendert nur ColorTableIndex (in Rekordbox
+                # geprueft 2026-12-16: 43/255 -> 1/255; eigener neuer Hot Cue: 49/-1).
+                names = tuple(n for n in names if n != "Color")
             changed = {k: fields[k] for k in names if getattr(row, k) != fields[k]}
             if changed:
                 _touch(db, [row], now, **changed)
@@ -1619,8 +1666,8 @@ def _update_in(db, path: str, cues, beats, phrases, now, tags=None,
         else:
             skipped.append("vocals")
     # Sperren, damit Rekordbox das Geschriebene nicht neu analysiert. Noch nicht
-    # analysierte Tracks nicht: das braeuchten sie erst noch. Eigene Analysedateien
-    # bekommen wie bei add_track() keine Sperre.
+    # analysierte Tracks ohne eigene Analysedateien nicht: das braeuchten sie erst noch.
+    # Eigene Analysedateien sperrt schon _attach_authored().
     if ([w for w in written if w != "tags"] and was_analysed
             and not int(content.Analysed) & _ANALYSIS_LOCK_BIT):
         _touch(db, [content], now, Analysed=int(content.Analysed) | _ANALYSIS_LOCK_BIT)
@@ -1841,7 +1888,11 @@ def _attach_authored(db, content, row, prep: dict, made: list[Path]) -> list[str
     content.Length = int(round((row["duration_s"] if row is not None else 0) or authored["seconds"]))
     rel = PurePosixPath("/PIONEER/USBANLZ") / _uuid_dir(content.UUID)
     content.AnalysisDataPath = str(rel / "ANLZ0000.DAT")
-    content.Analysed = 105     # Rekordbox' Wert fuer vollstaendig analysiert
+    # 105 = Rekordbox' Wert fuer vollstaendig analysiert, dazu die Analyse-Sperre: Rekordbox
+    # rechnet beim ersten Laden trotzdem die Wellenformen (PWV4-PWV7, PWVC, .3EX) selbst,
+    # laesst aber Grid und Phrasen unangetastet -- ohne Sperre rundet es PQTZ dabei neu
+    # (+-1-3 ms, siehe server._rb_reround_settle()). In Rekordbox geprueft 2026-12-16.
+    content.Analysed = 105 | _ANALYSIS_LOCK_BIT
     if phrases:
         content.ContentLink = int(content.ContentLink or 0) | _CONTENT_LINK_PSSI
     if prep.get("vocals"):

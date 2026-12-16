@@ -2122,10 +2122,42 @@ def _rb_snapshot_reread(snap: dict | None, state: dict, rb_stamp: str | None) ->
     if old == _rb_stamp(rb_stamp) or old.split("#r")[0] != rb_stamp:
         return None
     take = [f for f in db_mod.DJ_TRACK_FIELDS if snap[f] is not None and f not in (snap.get("changed") or [])]
+    # Vorher festhalten: _rb_snapshot_sync() schreibt snap in place fort.
+    digest = lambda v: None if v is None else _dj_hash(v)
+    before = {f: digest(snap[f]) for f in gridstore.REROUND_FIELDS}
     out = _rb_snapshot_sync(snap, state, take=take)
     out["stamp"] = _rb_stamp(rb_stamp)
     out["reread"] = True                   # nur fuer den Aufrufer, wird nicht gespeichert
+    # Hat die neue Lesart Grid oder Phrasen veraendert? Nur dann muss eine fruehere
+    # Uebernahme (gridstore) nachziehen -- eine Lesart nur fuer Cues (3 = CDJ-Farben)
+    # loeste sonst fuer jeden Track eine neue Dekodierung aus. Nicht gespeichert.
+    out["reread_grid"] = any(before[f] != digest(out[f]) for f in gridstore.REROUND_FIELDS)
     return out
+
+
+def _base_follow_reread(base: dict | None, snap: dict | None, state: dict, rb_stamp: str | None) -> list:
+    """Abgleich-Stand eines bearbeiteten Tracks (base["rb"]) nach einer neuen Lesart
+    (rekordbox.READER_VERSION) still nachziehen -- sonst meldet jeder bearbeitete Track,
+    dessen Gelesenes sich mit der Lesart aendert, "in Rekordbox geaendert" (z. B. Hot Cues
+    mit CDJ-Farbe, Lesart 3). Bruecke ist der festgehaltene Stand in ALTER Lesart (snap):
+    Rekordbox unveraendert seit dem Festhalten (gleicher Stempel), base["rb"][f] = dessen
+    Pruefsumme -> gilt jetzt das neu Gelesene. Felder mit offener Abweichung bleiben.
+    Aufrufen VOR dem Speichern eines nachgelesenen Snapshots (danach fehlt die Bruecke).
+    Aendert base in place, liefert die nachgezogenen Felder."""
+    if not base or not base["rb"] or not snap or rb_stamp is None or not snap.get("stamp"):
+        return []
+    if not state.get("available") or not state.get("present"):
+        return []
+    old = str(snap["stamp"])
+    if old == _rb_stamp(rb_stamp) or old.split("#r")[0] != rb_stamp:
+        return []
+    done = []
+    for f in db_mod.DJ_TRACK_FIELDS:
+        if (f in base["rb"] and snap.get(f) is not None and f not in (snap.get("changed") or [])
+                and base["rb"][f] == _dj_hash(snap[f]) and base["rb"][f] != _dj_hash(state[f])):
+            _base_note_rb(base, f, state)
+            done.append(f)
+    return done
 
 
 def _dj_rb_hashes(state: dict) -> dict:
@@ -2215,13 +2247,16 @@ def _dj_rb_diff(path: str, edits: dict, base: dict, stamps: dict | None = None,
         return [], False
     hashes = _dj_rb_hashes(state)
     result = [f for f in fields if f in base["rb"] and base["rb"][f] != hashes[f]]
-    if settled is not None and any(f in gridstore.REROUND_FIELDS for f in result):
+    if settled is not None and result:
         conn = db_mod.connect(cfgmod.load())
         try:
             snap = db_mod.get_rb_snapshot(conn, path)
         finally:
             conn.close()
-        if _rb_reround_settle(snap, state, base):
+        rb_stamp = (stamps or {}).get(path) or rekordbox_mod.track_stamp(path)
+        # Erst die neue Lesart (Bruecke = Snapshot in alter Lesart), dann die Neurundung.
+        if (_base_follow_reread(base, snap, state, rb_stamp)
+                + _rb_reround_settle(snap, state, base)):
             # Gespeichert wird erst unter self.lock, dort frisch gelesen (_get_dj_bpms()).
             settled.append((path, state))
             result = [f for f in fields if f in base["rb"] and base["rb"][f] != hashes[f]]
@@ -2286,7 +2321,14 @@ def _mytag_names(cfg: dict, paths: list[str]) -> dict | None:
                 if edited is not None:
                     mood_edits[p] = edited
         else:
-            moods = db_mod.genremood_map(conn)
+            # Nur die Stimmungen -- genremood_map() parst auch die Genre-Listen
+            # (doppelt so viel JSON), die hier keiner braucht.
+            moods = {}
+            for r in conn.execute("SELECT path, moods FROM genremood"):
+                try:
+                    moods[r["path"]] = {"m": json.loads(r["moods"] or "{}")}
+                except (TypeError, ValueError):
+                    moods[r["path"]] = {}
             user_tags = db_mod.user_tags_map(conn)
             mood_edits = db_mod.mood_edits_map(conn)
     finally:
@@ -2313,7 +2355,7 @@ def _mytag_set_base(cfg: dict, items: dict) -> None:
             conn.close()
 
 
-def _mytag_changes(cfg: dict, paths=None) -> dict | None:
+def _mytag_changes(cfg: dict, paths=None, names: dict | None = None) -> dict | None:
     """Was wurde in Rekordbox' TrackTab-Spalte seit dem letzten Abgleich geaendert?
     {pfad: {"added": [Name], "removed": [Name]}}, nur Tracks mit Aenderung.
     TrackTab schreibt nach Rekordbox (Quelle); Aenderungen dort werden nie still
@@ -2324,7 +2366,9 @@ def _mytag_changes(cfg: dict, paths=None) -> dict | None:
       removed = im Stand, nicht mehr in Rekordbox, in TrackTab noch geltend
     Ohne Stand (nie abgeglichen oder andere Spalte): Stand = Rekordbox & TrackTab,
     also nur "added". Was beide Seiten gleich geaendert haben, ist keine Aenderung.
-    None = Einstellung aus, Rekordbox nicht lesbar oder Spalte fehlt."""
+    None = Einstellung aus, Rekordbox nicht lesbar oder Spalte fehlt.
+    names: schon berechnetes _mytag_names() (Pfad -> Namen), spart das zweite
+    Lesen, wenn der Aufrufer es fuer dieselben Pfade ohnehin gebildet hat."""
     if not cfg.get("rekordbox_mytags"):
         return None
     category = _mytag_category(cfg)
@@ -2343,7 +2387,10 @@ def _mytag_changes(cfg: dict, paths=None) -> dict | None:
     todo = [p for p in (paths if paths is not None else values) if p in values and p in known]
     if not todo:
         return {}
-    mine_all = _mytag_names(cfg, todo) or {}
+    if names is not None and all(p in names for p in todo):
+        mine_all = names
+    else:
+        mine_all = _mytag_names(cfg, todo) or {}
     out: dict = {}
     for p in todo:
         rb = values[p]                                   # klein -> Name
@@ -2358,10 +2405,10 @@ def _mytag_changes(cfg: dict, paths=None) -> dict | None:
     return out
 
 
-def _mytag_open_paths(cfg: dict, paths=None) -> set:
+def _mytag_open_paths(cfg: dict, paths=None, names: dict | None = None) -> set:
     """Tracks mit offenen Aenderungen in Rekordbox: deren My Tags schreibt TrackTab
     nicht, bis im Dialog entschieden ist (sonst ueberschriebe ein Update sie)."""
-    return set(_mytag_changes(cfg, paths) or {})
+    return set(_mytag_changes(cfg, paths, names) or {})
 
 
 def _mytag_groups(changes: dict) -> list[dict]:
@@ -2414,7 +2461,7 @@ def _mytag_items(cfg: dict, paths: list[str]) -> dict:
     names = _mytag_names(cfg, paths)
     if names is None:
         return {}
-    blocked = _mytag_open_paths(cfg, paths)
+    blocked = _mytag_open_paths(cfg, paths, names)
     category = _mytag_category(cfg)
     return {p: {"category": category, "names": n} for p, n in names.items() if p not in blocked}
 
@@ -2456,7 +2503,7 @@ def _tag_rows(cfg: dict, path: str | None = None, paths: list[str] | None = None
     names = _mytag_names(cfg, list(rows))
     if names is not None:
         category = _mytag_category(cfg)
-        blocked = _mytag_open_paths(cfg, None if paths is None else list(dict.fromkeys(paths)))
+        blocked = _mytag_open_paths(cfg, None if paths is None else list(dict.fromkeys(paths)), names)
         for p, row in rows.items():
             if p in blocked:
                 continue
@@ -3317,6 +3364,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._get_rekordbox_extras()
         elif route == "/api/dj-track":
             self._get_dj_track()
+        elif route == "/api/dj-rb-preview":
+            self._get_dj_rb_preview()
         elif route == "/api/dj-vocals":
             self._get_dj_vocals()
         elif route == "/api/vocals/status":
@@ -6450,7 +6499,7 @@ class _Handler(BaseHTTPRequestHandler):
             todo = [(p, db_mod.get_rb_snapshot(conn, p)) for p in paths[offset:offset + limit]]
         finally:
             conn.close()
-        imported, changed, updates = 0, 0, []
+        imported, changed, updates, follow = 0, 0, [], []
         for path, snap in todo:
             rb_stamp, anlz_time = rekordbox_mod.track_stamp_info(path)
             stamp = _rb_stamp(rb_stamp)
@@ -6474,6 +6523,7 @@ class _Handler(BaseHTTPRequestHandler):
                 # Nur die Lesart ist neu: still nachziehen, auch eine fruehere Uebernahme.
                 changed += bool(reread["changed"])
                 updates.append((path, reread))
+                follow.append((path, state, rb_stamp))
                 continue
             before = {f: snap[f] is not None for f in db_mod.DJ_TRACK_FIELDS} if snap else {}
             out = _rb_snapshot_sync(snap, state)
@@ -6484,13 +6534,19 @@ class _Handler(BaseHTTPRequestHandler):
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
+                # Abgleich-Stand bearbeiteter Tracks folgt der neuen Lesart -- VOR dem
+                # Speichern der Snapshots, deren alte Fassung ist die Bruecke.
+                for path, state, rb_stamp in follow:
+                    base = db_mod.get_dj_base(conn, path)
+                    if _base_follow_reread(base, db_mod.get_rb_snapshot(conn, path), state, rb_stamp):
+                        db_mod.save_dj_track(conn, path, {}, base)
                 for path, out in updates:
                     db_mod.save_rb_snapshot(conn, path, out)
             finally:
                 conn.close()
         # Fruehere Uebernahmen dieser Tracks folgen der neuen Lesart -- im Hintergrundlauf
         # nach dem Abgleich (je Track eine Dekodierung), nicht hier.
-        GRID_SEED.refresh_later(p for p, out in updates if out.get("reread"))
+        GRID_SEED.refresh_later(p for p, out in updates if out.get("reread_grid"))
         self._json({"ok": True, "total": len(paths), "next": offset + len(todo),
                     "imported": imported, "changed": changed})
 
@@ -7573,7 +7629,6 @@ class _Handler(BaseHTTPRequestHandler):
                             conn = db_mod.connect(cfg)
                             try:
                                 db_mod.move_path(conn, new_path, final_path)
-                                entry["row"] = self._compact_row(conn, cfg, final_path)
                             finally:
                                 conn.close()
                         new_path = final_path
@@ -7582,6 +7637,9 @@ class _Handler(BaseHTTPRequestHandler):
                         conn = db_mod.connect(cfg)
                         try:
                             db_mod.mark_music_added(conn, [new_path])
+                            # Zeile erst NACH mark_music_added() bauen: rows_to_payload()
+                            # liest daraus im/da, nach da sortiert der Client.
+                            entry["row"] = self._compact_row(conn, cfg, new_path)
                         finally:
                             conn.close()
                     entry["music_relinked"] = True
@@ -8291,29 +8349,38 @@ class _Handler(BaseHTTPRequestHandler):
             stamp = rekordbox_mod.lead_stamp(path)
         return wavedetail_mod.lead(path, os.path.getmtime(path), lead_fn, stamp)
 
-    def _dj_track_payload(self, path: str, cfg: dict) -> dict:
+    def _dj_track_payload(self, path: str, cfg: dict, preview_load: list | None = None) -> dict:
         """Was der DJ-Editor je Track braucht, alles auf der eigenen Zeitachse:
         je Beatgrid, Phrasen und Cues die Bearbeitung oder sonst die Quelle nach
         beatgrid_source. Rekordbox-Werte werden hier um den
         gemessenen Versatz korrigiert, damit der Client nur eine Zeitachse kennt
         und das Speichern nichts doppelt verschiebt. Dazu der Abgleich-Stand:
         'changed' = in Rekordbox geaendert, seit zuletzt abgeglichen wurde,
-        'pending' = eigene Bearbeitung noch nicht dorthin geschrieben."""
+        'pending' = eigene Bearbeitung noch nicht dorthin geschrieben.
+        preview_load: Probelauf fuer "Rekordbox laden" mit diesen Feldern (Vorschau im
+        DJ-Editor) -- dieselbe Rechnung wie nach _post_dj_rekordbox() "load" (Bearbeitung
+        verworfen, festgehaltener Stand = Live-Stand), schreibt aber nichts."""
         source = str(cfg.get("beatgrid_source") or "fallback")
         state = rekordbox_mod.track_state(path)
         # Festgehaltener Stand mit alter Lesart, Rekordbox unveraendert: still nachlesen.
         reread = None
-        if state.get("available") and state.get("present"):
+        if state.get("available") and state.get("present") and preview_load is None:
             conn = db_mod.connect(cfg)
             try:
                 snap = db_mod.get_rb_snapshot(conn, path)
             finally:
                 conn.close()
-            reread = _rb_snapshot_reread(snap, state, rekordbox_mod.track_stamp(path)) if snap else None
+            rb_stamp = rekordbox_mod.track_stamp(path)
+            reread = _rb_snapshot_reread(snap, state, rb_stamp) if snap else None
             if reread is not None:
                 with self.lock:
                     conn = db_mod.connect(cfg)
                     try:
+                        # Unter dem Lock frisch: Abgleich-Stand mit der alten Lesart als Bruecke.
+                        old = db_mod.get_rb_snapshot(conn, path)
+                        base = db_mod.get_dj_base(conn, path)
+                        if _base_follow_reread(base, old, state, rb_stamp):
+                            db_mod.save_dj_track(conn, path, {}, base)
                         db_mod.save_rb_snapshot(conn, path, reread)
                     finally:
                         conn.close()
@@ -8336,7 +8403,9 @@ class _Handler(BaseHTTPRequestHandler):
                         conn.close()
         # Fehlt der eigene Stand, gilt Rekordbox' Grid ab jetzt als TrackTabs (gridstore);
         # eine fruehere Uebernahme folgt einer neuen Lesart.
-        gridstore.seed_from_rekordbox(cfg, path, self.lock, state, refresh=reread is not None)
+        if preview_load is None:
+            gridstore.seed_from_rekordbox(cfg, path, self.lock, state,
+                                          refresh=bool(reread and reread.get("reread_grid")))
         conn = db_mod.connect(cfg)
         try:
             edits = db_mod.get_dj_track(conn, path)
@@ -8346,6 +8415,14 @@ class _Handler(BaseHTTPRequestHandler):
             snap = db_mod.get_rb_snapshot(conn, path)
         finally:
             conn.close()
+        if preview_load:
+            # Wie "load": Bearbeitung weg, festgehaltener Stand folgt dem Live-Stand.
+            edits = dict(edits)
+            snap = dict(snap) if snap else None
+            for f in preview_load:
+                edits[f] = None
+                if snap is not None:
+                    snap[f] = None
         use_rb = source != "tracktab"
 
         # Festgehaltener Stand vor dem Live-Stand: Aenderungen in Rekordbox kommen nur per Knopf.
@@ -8423,6 +8500,18 @@ class _Handler(BaseHTTPRequestHandler):
             self._reject_missing(path)
             return
         self._json(self._dj_track_payload(path, cfgmod.load()))
+
+    def _get_dj_rb_preview(self) -> None:
+        """Vorschau fuer "Aus Rekordbox uebernehmen" im DJ-Editor: derselbe Payload wie
+        /api/dj-track, so wie er nach dem Laden der Felder 'fields' (Komma-Liste) waere.
+        Schreibt nichts, kein self.lock."""
+        q = self._query()
+        path = q.get("path", "")
+        if not path or not self._authorize_fast(path):
+            self._reject_missing(path)
+            return
+        fields = [f for f in str(q.get("fields") or "").split(",") if f in db_mod.DJ_TRACK_FIELDS]
+        self._json(self._dj_track_payload(path, cfgmod.load(), preview_load=fields or list(db_mod.DJ_TRACK_FIELDS)))
 
     def _get_dj_vocals(self) -> None:
         """Vocal-Leiste des DJ-Editors (vocals.payload()). Eigener Endpunkt statt Teil von
@@ -8522,7 +8611,9 @@ class _Handler(BaseHTTPRequestHandler):
                     for p, state in settled:
                         snap = db_mod.get_rb_snapshot(conn, p)
                         base = db_mod.get_dj_base(conn, p)
-                        if not _rb_reround_settle(snap, state, base):
+                        rb_stamp = stamps.get(p) or rekordbox_mod.track_stamp(p)
+                        if not (_base_follow_reread(base, snap, state, rb_stamp)
+                                + _rb_reround_settle(snap, state, base)):
                             continue
                         if snap:
                             db_mod.save_rb_snapshot(conn, p, snap)

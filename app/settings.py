@@ -1150,7 +1150,7 @@ def _read_local() -> dict:
         return {}
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            data = yaml.safe_load(fh)
+            data = cfgmod.yaml_load(fh)
     except OSError as exc:
         raise ValueError(f"Einstellungsdatei nicht lesbar: {exc.strerror or exc}") from exc
     except yaml.YAMLError:

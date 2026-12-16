@@ -12,7 +12,7 @@
 
 var REPLACE_RULES;        // gespeicherte Regeln (/api/settings -> replace_rules)
 var RULE_COMPILED;        // {sig, rules: [{rule, terms}]} der aktiven Regeln
-var RULE_EVAL_CACHE;      // WeakMap Zeile -> {sig, ev}
+var RULE_EVAL_CACHE;      // WeakMap Zeile -> {sig, key, ev}, siehe ruleEval()
 var RP;                   // offener Dialog
 var RP_LAST;              // zuletzt gewaehlte Felder/Optionen (nur diese Sitzung)
 var TAG_SYNC_QUEUE;       // Pfade fuer /api/tag-replace-finish (Quick Fix)
@@ -223,18 +223,35 @@ function applyRulesToValue(value, field, row, allow) {
 // Je Zeile: {fields: {feld: neu} nach ALLEN Regeln | null, tags: [{old, new}] der eigenen
 // Tags nach ALLEN Regeln | null, issues: [je Regel eine]}. Eine Meldung traegt die Aenderungen
 // NUR dieser Regel: fields (Textfelder) und tagChanges ([{orig, new}], orig = Tag in der DB).
+//
+// Gemerkt je Zeilenobjekt, gueltig solange Regeln (sig) UND der gelesene Inhalt
+// der Zeile (key: Textfelder + eigene Tags) gleich sind. Frueher hing der Eintrag
+// nur an den Regeln, deshalb verwarf jede Zeilenaenderung (invalidateFieldValueCache(),
+// neue eigene Tags, Einzelpruefungen) den ganzen Speicher -- das naechste Zaehlen
+// der Auffaelligkeiten im Seitenbaum kostete dann ~250 ms (6 Regeln, 11.073 Zeilen),
+// beim Seitenstart zweimal. Jetzt rechnet nur neu, was sich wirklich geaendert hat.
+function ruleRowKey(r, fields) {
+  const tags = USER_TAGS.get(r.p);
+  let key = tags && tags.length ? tags.join("\u0001") : "";
+  for (const f of fields) key += "\u0002" + (r[f.rk] || "");
+  return key;
+}
 function ruleEval(r) {
   const none = {fields: null, tags: null, issues: []};
   if (!r || r.gone || r.ext || !r.p) return none;
-  const sig = compiledRules().sig;
+  const compiled = compiledRules();
+  const sig = compiled.sig;
+  if (!compiled.rules.length) return none;
+  const fields = replaceFields();
+  const key = ruleRowKey(r, fields);
   if (!RULE_EVAL_CACHE) RULE_EVAL_CACHE = new WeakMap();
   const hit = RULE_EVAL_CACHE.get(r);
-  if (hit && hit.sig === sig) return hit.ev;
+  if (hit && hit.sig === sig && hit.key === key) return hit.ev;
   let running = null, runTags = null;
   const issues = [];
-  for (const {rule, terms} of compiledRules().rules) {
+  for (const {rule, terms} of compiled.rules) {
     let own = null, ownTags = null;
-    for (const f of replaceFields()) {
+    for (const f of fields) {
       if (!rule.fields.includes(f.key)) continue;
       const cur = running && f.key in running ? running[f.key] : (r[f.rk] || "").trim();
       if (!cur) continue;
@@ -262,7 +279,7 @@ function ruleEval(r) {
   }
   const tags = runTags ? runTags.filter(e => e.cur !== e.orig).map(e => ({old: e.orig, new: e.cur})) : null;
   const ev = running || (tags && tags.length) ? {fields: running, tags: tags && tags.length ? tags : null, issues} : none;
-  RULE_EVAL_CACHE.set(r, {sig, ev});
+  RULE_EVAL_CACHE.set(r, {sig, key, ev});
   return ev;
 }
 function ruleFieldsFor(r) { return ruleEval(r).fields; }
@@ -290,7 +307,6 @@ function ruleFixCodes(r) { return ruleEval(r).issues.filter(i => !issueIgnored(r
 async function applyRuleTags(r, changes) {
   await saveUserTags({paths: [r.p], add: changes.map(c => c.new), remove: changes.map(c => c.old)});
 }
-function resetRuleIssueCache() { RULE_EVAL_CACHE = new WeakMap(); }
 
 // Vorschlag des Tags-Dialogs: Regeln auf den Server-Vorschlag bzw. den
 // aktuellen Feldinhalt. -> {value, rules} oder null.
@@ -303,7 +319,6 @@ function tagsRuleSuggestion(field, base, row) {
 function adoptReplaceRules(rules) {
   REPLACE_RULES = Array.isArray(rules) ? rules.map(normalizeRule) : [];
   RULE_COMPILED = null;
-  resetRuleIssueCache();
 }
 async function postReplaceRules(rules) {
   const res = await fetch("/api/replace-rules", {method: "POST",

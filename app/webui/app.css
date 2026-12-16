@@ -3342,6 +3342,9 @@ canvas.dj-zoom { height:220px; cursor:grab; }
   background:color-mix(in srgb, #e8860c 16%, var(--card)); border:1px solid color-mix(in srgb, #e8860c 45%, var(--line)); }
 .dj-banner > span { flex:1 1 200px; }
 .dj-banner[hidden], .dj-rb[hidden], .dj-colorpop[hidden] { display:none; }
+.dj-banner.previewing { background:color-mix(in srgb, var(--accent) 12%, var(--card)); border-color:color-mix(in srgb, var(--accent) 50%, var(--line)); }
+/* Vorschau Rekordbox/TrackTab: Rahmen um die Wellenform, solange Bearbeiten gesperrt ist. */
+.dj-screen.previewing { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
 .dj-pads { display:grid; grid-template-columns:repeat(8, minmax(0, 1fr)); gap:5px; }
 .dj-pad { position:relative; display:flex; align-items:center; gap:6px; height:36px; min-width:0; padding:0 8px; font:inherit; font-size:12px;
   border:1px dashed var(--line); border-radius:6px; background:none; color:var(--dim); cursor:pointer; overflow:hidden; }

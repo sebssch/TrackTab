@@ -241,7 +241,6 @@ const ALL_MOODS = MOODS.concat(THEMES);
 let MOOD_EDITS = new Map(Object.entries((META && META.moodEdits) || {}));
 function adoptMoodEdits(obj) {
   MOOD_EDITS = new Map(Object.entries(obj || {}));
-  resetRuleIssueCache();
 }
 
 // Geltende Stimmungen einer Zeile: die von Hand gesetzten, sonst die gemessenen.
@@ -279,8 +278,8 @@ let GENERATOR_CURVES = [];
 // Aenderung komplett vom Server uebernommen (adoptUserTags()).
 let USER_TAGS = new Map(Object.entries((META && META.userTags) || {}));
 function adoptUserTags(obj) {
+  // Ersetzungsregeln auf Tags (replace.js): ruleEval() vergleicht die Tags je Zeile selbst.
   USER_TAGS = new Map(Object.entries(obj || {}));
-  resetRuleIssueCache();       // Ersetzungsregeln auf Tags (replace.js)
 }
 
 // Alle Tags einer Zeile: erkannte Stimmungen und DJ-Stimmungen, dann die
@@ -2527,7 +2526,10 @@ function treeRoots() {
   // eigene DB-Zeile im "Pruefliste"-Ordner (sys_verdicts).
   const tagIssuesView = VIEWS.find(v => v.id === "tag_issues");
   const tagIssuesNode = {id: "view:tag_issues", view: "tag_issues", label: tagIssuesView.label,
-                          icon: TREE_ICONS.tag_issues, count: live().filter(tagIssuesView.test).length,
+                          // Nicht tagIssuesView.test: das liest den Bubble-Filter der offenen
+                          // Liste (Ignorierte, Album-Cover) -- die Zahl im Baum soll davon
+                          // unabhaengig sein, auch wenn updateCards() nachgeholt wird.
+                          icon: TREE_ICONS.tag_issues, count: live().filter(r => rowIssues(r).length > 0).length,
                           kids: [], top: true};
   // Alle festen Ansichten sind Knoten wie Listen: Farbe aus state.viewColors,
   // Platz aus state.viewPlace (Vorgabe VIEW_DEFAULT_PLACE), Reihenfolge in
@@ -4152,8 +4154,9 @@ function selectView(id) {
     if (ga) ga.checked = false;
   }
   syncColumnsForView();
-  saveFilters(); syncSortHeaders(); updateCards(); render();
+  saveFilters(); syncSortHeaders(); markTreeActive(); render();
   renderPlaylistHeader();
+  updateCardsAfterPaint();
 }
 
 // Oeffnet eine Music.app- oder Rekordbox-Playlist: Inhalt holen (einmal je
@@ -5560,7 +5563,46 @@ function initSidebarResize() {
 }
 
 // --- Kennzahlen ---
+// Ein Listenwechsel (selectView()) aendert keine Zahl im Seitenbaum, nur die
+// Markierung der offenen Liste. updateCards() zaehlt aber bei jedem Aufruf alle
+// festen Ansichten neu (Auffaelligkeiten ~20 ms, Tags ~11 ms an 11.073 Zeilen)
+// und baut den Baum neu -- rund 30 ms je Klick, vor dem ersten Bild der Tabelle.
+// selectView() setzt deshalb nur die Markierung sofort (markTreeActive()) und
+// holt den vollen Lauf nach dem Zeichnen nach. Das Ergebnis ist dasselbe wie
+// vorher, nur ein Bild spaeter; ein zwischenzeitlicher updateCards()-Aufruf
+// von anderer Stelle macht den nachgeholten ueberfluessig (cardsRev) -- aber
+// nur, wenn er NACH dem letzten Wechsel lief: jeder Aufruf merkt den Stand neu
+// (cardsLaterRev), auch wenn schon ein Lauf aussteht. Sonst verschluckte ein
+// updateCards() zwischen zwei Wechseln den Lauf fuer den zweiten (z. B. die
+// neu berechnete Zahl einer Smart Playlist).
+let cardsRev = 0;
+let cardsLaterRev = 0;
+let cardsLaterPending = false;
+function updateCardsAfterPaint() {
+  cardsLaterRev = cardsRev;
+  if (cardsLaterPending) return;
+  cardsLaterPending = true;
+  let done = false;
+  const go = () => {
+    if (done) return;
+    done = true;
+    cardsLaterPending = false;
+    if (cardsRev === cardsLaterRev) updateCards();
+  };
+  // Hintergrund-Tab: requestAnimationFrame feuert nicht, der Zeitgeber springt ein.
+  requestAnimationFrame(() => setTimeout(go, 0));
+  setTimeout(go, 150);
+}
+function markTreeActive() {
+  const host = document.getElementById("tree");
+  if (!host) return;
+  for (const b of host.querySelectorAll(".treenode[data-view]")) {
+    b.classList.toggle("on", b.dataset.view === state.view);
+  }
+}
+
 function updateCards() {
+  cardsRev++;
   // Die frueheren Verdikt-Schaltflaechen ueber der Suche sind entfallen: die
   // feste Ordnergruppe "Pruef listen" im Seitenbaum (db._SYSTEM_PLAYLISTS)
   // leistet dasselbe an einer Stelle statt an zweien, und fuer eine
@@ -11424,7 +11466,6 @@ async function analyseGenreMood(rows, isDrop, opts) {
         // Aus dem Mood-Feld uebernommene eigene Tags (db.adopt_mood_field_tags()).
         if (Array.isArray(data.user_tags) && (isDrop || data.row)) {
           if (data.user_tags.length) USER_TAGS.set(r.p, data.user_tags); else USER_TAGS.delete(r.p);
-          resetRuleIssueCache();
         }
         if (isDrop) {
           Object.assign(r, genreMoodToRow(data.result), fieldsToDropRow(data.fields || {}));
@@ -12447,7 +12488,7 @@ function addDropConvertResult(r, freshRow) {
 let fieldValueCache = {};
 let groupCountsCache = {};
 const ALBUM_COUNTS_KEY = "\u0000album";   // kein Zeilenfeld, siehe albumGroupCounts()
-function invalidateFieldValueCache() { albumOpenCache = null; fieldValueCache = {}; groupCountsCache = {}; coverDupCache = null; albumCoverCache = null; resetRuleIssueCache(); }
+function invalidateFieldValueCache() { albumOpenCache = null; fieldValueCache = {}; groupCountsCache = {}; coverDupCache = null; albumCoverCache = null; }
 
 // Alle vorkommenden Werte eines Feldes MIT Trackzahl -- Grundlage der
 // Genre-/Album-/Interpret-Bubbleleiste und der Zusammenfuehrungs-Vorschlaege
@@ -14037,13 +14078,12 @@ function fieldsToDropRow(fields) {
 }
 
 // Gespeicherte Tag-Felder in eine Einzelpruefungs-Zeile uebernehmen -- das
-// Gegenstueck zu applyRowUpdate() fuer Zeilen ohne DB-Zeile. Suchbereich und
-// Regel-Auffaelligkeiten (ruleEval() merkt je Zeilenobjekt) haengen an
-// Interpret/Titel/Kommentar und muessen danach neu gebildet werden.
+// Gegenstueck zu applyRowUpdate() fuer Zeilen ohne DB-Zeile. Der Suchbereich
+// haengt an Interpret/Titel/Pfad und muss danach neu gebildet werden; die
+// Regel-Auffaelligkeiten (ruleEval()) erkennen geaenderte Felder selbst.
 function adoptDropFields(r, fields) {
   Object.assign(r, fieldsToDropRow(fields || {}));
   dropScopeCache(r);
-  resetRuleIssueCache();
 }
 
 // isDrop: wie bei openTagsPopup() stammen die Zeilen dann aus den
@@ -22295,6 +22335,20 @@ function onValueBubblesClick(ev) {
   render();
 }
 
+// Ausser Sicht (andere Liste, Vorschlaege-Modus) wandert der Inhalt der Leiste
+// aus dem Dokument in valueBoxBuilt.parked, statt nur per hidden ausgeblendet
+// stehen zu bleiben: bei ~7.000 Alben sind das rund 50.000 Knoten, die jedes
+// weitere render() in jeder anderen Liste spuerbar verteuerten (gemessen 48 ->
+// 38 ms an 11.073 Zeilen). Zurueck kommen dieselben Knoten, nichts wird neu
+// gebaut, solange Feld und Werteliste gleich bleiben.
+function parkValueBox(row) {
+  const built = valueBoxBuilt;
+  if (!built || built.parked || !row.firstChild) return;
+  const range = document.createRange();
+  range.selectNodeContents(row);
+  built.parked = range.extractContents();
+}
+
 function renderPlaylistHeaderValueBox() {
   wireValueBoxOnce();
   const field = GRP_VIEW_FIELD[state.view];
@@ -22307,6 +22361,7 @@ function renderPlaylistHeaderValueBox() {
     modeSwitch.hidden = true;
     bubblesRow.hidden = true;
     mergeHost.hidden = true;
+    parkValueBox(bubblesRow);
     return;
   }
   const st = valueBoxState[field];
@@ -22327,6 +22382,7 @@ function renderPlaylistHeaderValueBox() {
   if (st.mode !== "values" && state.layout === "edit") {
     expandBtn.hidden = true;
     bubblesRow.hidden = true;
+    parkValueBox(bubblesRow);
     mergeHost.hidden = false;
     renderMergeSuggestions(field, mergeHost, st.mode);
     return;
@@ -22344,6 +22400,9 @@ function renderPlaylistHeaderValueBox() {
   let built = valueBoxBuilt;
   if (!built || built.field !== field || built.values !== values || built.title !== title) {
     built = valueBoxBuilt = buildValueBubbles(bubblesRow, field, values, title);
+  } else if (built.parked) {
+    bubblesRow.appendChild(built.parked);
+    built.parked = null;
   }
   // Aktive Bubble umsetzen statt neu bauen.
   const vf = state.valueFilter;

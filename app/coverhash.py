@@ -39,6 +39,11 @@ MIN_MAD = 1.0
 
 _LOCK = threading.Lock()
 _canon: dict[str, str] = {}                # Fingerabdruck (hex) -> Kennung
+# Fingerabdruck (hex, klein) -> Platzhalterfarben (placeholder()). Gemerkt wie
+# _canon: jeder Report-Bau fragt alle ~11.000 Zeilen ab, die Rechnung je Zeile
+# (zwei numpy-Mittelwerte) kostete dort rund 0,2 s je Neubau.
+# register_all() raeumt Eintraege weg, die kein Report-Bau mehr nennt.
+_place: dict[str, str] = {}
 # Vertreter in Anmeldereihenfolge, als zusammenhaengende Matrix (waechst durch
 # Verdoppeln). |Mittelwert a - Mittelwert b| ist eine untere Schranke der
 # mittleren Abweichung -- nur Vertreter in diesem Fenster kommen in Frage
@@ -87,14 +92,32 @@ def placeholder(value: str | None) -> str:
     '' ohne Fingerabdruck im aktuellen Format. Der Client zeichnet daraus
     einen senkrechten Verlauf hinter das Cover (coverPlaceholderStyle() in
     app.js) -- wirkt wie ein unscharfes Vorschaubild, ohne eine eigene
-    Messung: das Mini-Bild liegt fuer den Cover-Vergleich ohnehin vor."""
+    Messung: das Mini-Bild liegt fuer den Cover-Vergleich ohnehin vor.
+
+    Prozessweit gemerkt (_place); register_all() rechnet alle eines
+    Report-Baus vorab in einem Zug."""
     if not is_fingerprint(value):
         return ""
-    px = np.frombuffer(bytes.fromhex(value), dtype=np.uint8).reshape(THUMB_SIZE, THUMB_SIZE, 3)
+    value = value.lower()
+    known = _place.get(value)
+    if known is not None:
+        return known
+    px = np.frombuffer(bytes.fromhex(value), dtype=np.uint8).reshape(1, THUMB_BYTES)
+    result = _placeholders(px)[0]
+    with _LOCK:
+        _place[value] = result
+    return result
+
+
+def _placeholders(rows: np.ndarray) -> list[str]:
+    """Platzhalterfarben fuer n Mini-Bilder (n x THUMB_BYTES, uint8) in einem
+    Zug. np.round rundet wie Pythons round() (Haelfte zur geraden Zahl)."""
     half = THUMB_SIZE // 2
-    top = px[:half].reshape(-1, 3).mean(axis=0)
-    bottom = px[half:].reshape(-1, 3).mean(axis=0)
-    return "".join("%02x" % int(round(c)) for c in (*top, *bottom))
+    px = rows.reshape(len(rows), THUMB_SIZE, THUMB_SIZE, 3)
+    top = px[:, :half].reshape(len(rows), -1, 3).mean(axis=1)
+    bottom = px[:, half:].reshape(len(rows), -1, 3).mean(axis=1)
+    cols = np.round(np.concatenate([top, bottom], axis=1)).astype(np.int64)
+    return ["".join("%02x" % c for c in row) for row in cols.tolist()]
 
 
 def canonical(value: str | None) -> str:
@@ -146,7 +169,14 @@ def register_all(values) -> None:
     """Alle Fingerabdruecke eines Report-Baus in fester Reihenfolge anmelden,
     damit die Gruppierung nicht von der Zeilenreihenfolge abhaengt."""
     with _LOCK:
-        todo = sorted({v.lower() for v in values if is_fingerprint(v)} - _canon.keys())
+        current = {v.lower() for v in values if is_fingerprint(v)}
+        # Platzhalter nur fuer die Cover der Bibliothek behalten: nach Cover-
+        # Aenderungen bliebe sonst jeder alte Fingerabdruck bis zum Neustart
+        # liegen. (_canon bleibt vollstaendig -- die Gruppen-Kennungen muessen
+        # ueber die Laufzeit stabil sein.)
+        for stale in _place.keys() - current:
+            del _place[stale]
+        todo = sorted(current - _canon.keys())
         if not todo:
             return
         # Mini-Bilder, Mittelwerte und Streuungen in einem Zug -- je Zeile
@@ -157,3 +187,6 @@ def register_all(values) -> None:
         stds = rows.std(axis=1)
         for i, v in enumerate(todo):
             _assign(v, rows[i], float(means[i]), float(stds[i]))
+        # Platzhalter gleich mit, gleiche Schluessel wie _canon.
+        for v, place in zip(todo, _placeholders(rows.astype(np.uint8))):
+            _place.setdefault(v, place)

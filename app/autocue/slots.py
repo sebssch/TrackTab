@@ -16,8 +16,8 @@ das eine in das andere um. Die Reihenfolge der Memory-Zeilen ist reine
 Anzeige -- nur die Zeilennummer einer Regel wird zur Slot-ID ("memory_3"),
 und bei Auto-Regeln auf dieselbe Zone gewinnt die erste.
 
-Farben nur aus rekordbox.cue_palettes(): andere RGB-Werte wuerden beim
-Schreiben nach Rekordbox ohnehin auf die naechste Palettenfarbe gerundet.
+Farben nur aus rekordbox.cue_palettes() (Hot Cues: alle 62 Geraetefarben): andere RGB-Werte
+wuerden beim Schreiben nach Rekordbox ohnehin auf die naechste Palettenfarbe gerundet.
 """
 from __future__ import annotations
 

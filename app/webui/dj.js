@@ -1203,6 +1203,7 @@ function djCueFromServer(c) {
 }
 
 function djAdopt(ed, data) {
+  ed.preview = null;                 // neuer Stand vom Server: eine Vorschau waere veraltet
   ed.src = {grid: data.grid.source, phrases: data.phrases.source, cues: data.cues.source};
   ed.edited = {grid: data.grid.edited, phrases: data.phrases.edited, cues: data.cues.edited};
   ed.uncertain = !!data.phrases.uncertain;
@@ -1290,7 +1291,7 @@ function djPayload(ed, fields) {
 
 async function djSave(ed, leaving) {
   clearTimeout(ed.saveTimer);
-  if (!ed.dirty.size) return;
+  if (!ed.dirty.size || ed.preview) return;
   const fields = [...ed.dirty];
   ed.dirty.clear();
   const body = JSON.stringify(djPayload(ed, fields));
@@ -1919,11 +1920,18 @@ function djState(ed) {
           phrases: JSON.stringify(ed.phrases), cues: JSON.stringify(ed.cues)};
 }
 function djPush(ed) {
+  if (ed.preview) return;
   ed.undo.push(djState(ed));
   if (ed.undo.length > 200) ed.undo.shift();
   ed.redo = [];
 }
 function djTouched(ed, ...fields) {
+  if (ed.preview) {
+    // Auffangnetz: ein Weg, der an der Sperre vorbei etwas geaendert hat, wird zurueckgesetzt.
+    djPreviewBlocked(ed);
+    djPreviewShow(ed, ed.preview.side === "rekordbox" ? ed.preview.rb : ed.preview.saved);
+    return;
+  }
   if (fields.includes("grid")) djRebuildBeats(ed);
   if (ed.phrasesCarried) {
     ed.phrasesCarried = false;
@@ -2240,6 +2248,7 @@ function djHot(ed, slot) { return ed.cues.find(c => c.kind === "hot" && c.slot =
 function djCueById(ed, id) { return ed.cues.find(c => c.id === id) || null; }
 
 function djAddHot(ed, slot, ev) {
+  if (djPreviewBlocked(ed)) return;
   djPush(ed);
   const pos = djSnapBeat(ed, djPos(ed), ev);
   ed.cues = ed.cues.filter(c => !(c.kind === "hot" && c.slot === slot));
@@ -2260,6 +2269,7 @@ function djSelectCue(ed, id) {
 }
 
 function djAddMemory(ed, ev) {
+  if (djPreviewBlocked(ed)) return;
   const hasLoop = ed.loop && ed.loop.on && ed.loop.end != null;
   const pos = hasLoop ? ed.loop.start : djSnapBeat(ed, djPos(ed), ev);
   if (ed.cues.some(c => c.kind === "memory" && Math.abs(c.position_s - pos) < 0.002 && (c.loop_s != null) === !!hasLoop)) return;
@@ -2287,6 +2297,7 @@ function djToggleLoopKind(ed, id) {
 }
 
 function djDeleteCue(ed, id) {
+  if (djPreviewBlocked(ed)) return;
   djPush(ed);
   ed.cues = ed.cues.filter(c => c.id !== id);
   if (ed.selCue === id) ed.selCue = null;
@@ -2310,6 +2321,8 @@ function djGoCue(ed, cue) {
 // er schon, springt er nur hin und spielt weiter.
 function djHotDown(ed, slot, ev) {
   const cue = djHot(ed, slot);
+  // Vorschau: belegte Hot Cues lassen sich anspielen, setzen und loeschen nicht.
+  if ((ev.shiftKey || !cue) && djPreviewBlocked(ed)) return;
   // Shift loescht wie am Player. Cmd+Zahl geht an den Browser (Tab wechseln).
   if (ev.shiftKey) { if (cue) djDeleteCue(ed, cue.id); return; }
   if (!cue) { djAddHot(ed, slot, ev); return; }
@@ -2483,6 +2496,7 @@ function djRemoveSegmentAt(ed, i) {
   djRenumberFrom(ed, Math.max(0, i - 1));
 }
 function djTap(ed) {
+  if (djPreviewBlocked(ed)) return;
   if (ed.audio.paused || djRampSeg(ed) >= 0) return;
   const now = performance.now();
   if (ed.taps.length && now - ed.taps[ed.taps.length - 1] > 2500) { ed.taps = []; ed.tapPushed = false; }
@@ -2522,6 +2536,7 @@ function djPhraseAt(ed, sec) { return ed.phrases.findIndex(p => sec >= p.start &
 // Ohne Phrasen gilt der ganze Track (ab dem ersten Schlag) als eine: Teilen legt beide
 // Haelften an, statt nur ab der Abspielposition -- sonst bliebe der Anfang ohne Phrase.
 function djCutPhrase(ed, ev) {
+  if (djPreviewBlocked(ed)) return;
   const floor = djPhraseFloor(ed);
   const at = Math.max(floor, djSnapDrag(ed, djPos(ed), ev));
   djPush(ed);
@@ -2566,6 +2581,7 @@ function djSetPhraseKind(ed, kind) {
 }
 // Die Luecke uebernimmt der Vorgaenger, beim ersten Eintrag der Nachfolger.
 function djDeletePhrase(ed) {
+  if (djPreviewBlocked(ed)) return;
   const i = ed.selPhrase, p = ed.phrases[i];
   if (!p) { note(t("dj.select_phrase"), "soft"); return; }
   djPush(ed);
@@ -2999,12 +3015,110 @@ function djRenderRekordbox(ed) {
       </div>`;
   }
   banner.hidden = !rb.changed.length;
+  const pv = ed.preview && ed.preview.side;
+  banner.classList.toggle("previewing", !!pv);
+  ed.root.querySelector(".dj-screen").classList.toggle("previewing", !!pv);
   if (rb.changed.length) {
-    banner.innerHTML = `<span>${esc(t("dj.rb_changed", {fields: names(rb.changed)}))}</span>
-      <button class="dj-btn wide" data-dj="rbtake">${esc(t("dj.rb_take"))}</button>
-      <button class="dj-btn wide" data-dj="rbkeep">${esc(t("dj.rb_keep"))}</button>`;
+    // Wie die Vorschlaege bei Genre: erster Klick zeigt den Stand in der Wellenform, der zweite uebernimmt.
+    const btn = side => `<button class="dj-btn wide dj-pvbtn${pv === side ? " on" : ""}" data-dj="rbpreview" data-side="${side}"
+        title="${esc(t(pv === side ? "dj.rb_preview_apply_title" : "dj.rb_preview_title"))}">${pv === side ? ICONS.check : ICONS.eye}<span>${
+        esc(t((pv === side ? "dj.rb_apply_" : "dj.rb_preview_") + side))}</span></button>`;
+    banner.innerHTML = `<span>${esc(pv ? t(pv === "rekordbox" ? "dj.rb_preview_rb" : "dj.rb_preview_tt")
+        : t("dj.rb_changed", {fields: names(rb.changed)}))}</span>
+      ${btn("rekordbox")}
+      ${btn("tracktab")}
+      ${pv ? `<button class="dj-btn wide" data-dj="rbpreviewend" title="${esc(t("dj.rb_preview_end_title"))}">${ICONS.eyeOff}<span>${esc(t("dj.rb_preview_end"))}</span></button>` : ""}`;
   }
 }
+
+// ── Vorschau: Stand aus Rekordbox oder TrackTab ─────────
+// ed.preview = {side, saved, rb}: saved = eigener Stand (djState()) beim Start, rb = Stand nach
+// "Aus Rekordbox uebernehmen" (/api/dj-rb-preview, dieselbe Rechnung wie das Laden). Gezeigt
+// wird durch Tauschen von ed.segs/phrases/cues -- Wellenform, Pads, Listen und Tasten arbeiten
+// damit unveraendert, Hot Cues lassen sich also anspielen. Bearbeiten ist gesperrt: djPush()/
+// djTouched()/djSave() tun nichts, die Bearbeitungs-Einstiege fragen djPreviewBlocked().
+async function djPreview(ed, side) {
+  if (ed.preview && ed.preview.side === side) { djPreviewApply(ed); return; }
+  if (!ed.preview) {
+    await djSave(ed);
+    if (ed.closed) return;
+    ed.preview = {side: null, saved: djState(ed), rb: null};
+  }
+  const pv = ed.preview;
+  if (side === "rekordbox" && !pv.rb) {
+    const fields = (ed.rb && ed.rb.changed) || [];
+    try {
+      const res = await fetch(`/api/dj-rb-preview?path=${encodeURIComponent(ed.path)}&fields=${encodeURIComponent(fields.join(","))}`);
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || String(res.status));
+      pv.rb = djPreviewState(pv.saved, data, fields);
+    } catch (err) {
+      note(t("dj.rb_preview_failed", {error: err.message}), true);
+      if (ed.preview === pv && !pv.side) ed.preview = null;
+      djRenderAll(ed);
+      return;
+    }
+    if (ed.closed || ed.preview !== pv) return;
+  }
+  pv.side = side;
+  djPreviewShow(ed, side === "rekordbox" ? pv.rb : pv.saved);
+}
+
+// Stand nach dem Laden: geladene Felder aus dem Server-Payload, die uebrigen bleiben.
+function djPreviewState(saved, data, fields) {
+  const out = {...saved};
+  if (fields.includes("grid")) {
+    const segs = data.grid.segments || djSegmentsFromBeats(data.grid.beats || []);
+    for (const s of segs) if (s.ramp) s.ramp = {beats: s.ramp.beats, anchors: s.ramp.anchors || []};
+    out.segs = JSON.stringify(segs);
+  }
+  if (fields.includes("phrases")) {
+    out.phrases = JSON.stringify((data.phrases.items || []).map(p => ({start: p.start, end: p.end, kind: p.kind, num: p.num || 0})));
+  }
+  if (fields.includes("cues")) out.cues = JSON.stringify((data.cues.items || []).map(djCueFromServer));
+  return out;
+}
+
+function djPreviewShow(ed, st) {
+  ed.segs = JSON.parse(st.segs);
+  ed.phrases = JSON.parse(st.phrases);
+  ed.cues = JSON.parse(st.cues);
+  ed.selCue = null; ed.selPhrase = -1;
+  ed.gridRef = null;
+  djRebuildBeats(ed);
+  djRenumberPhrases(ed);
+  djRenderAll(ed);
+  requestWavePaint();
+}
+
+function djPreviewEnd(ed) {
+  const pv = ed.preview;
+  if (!pv) return;
+  ed.preview = null;
+  djPreviewShow(ed, pv.saved);
+}
+
+function djPreviewApply(ed) {
+  const side = ed.preview.side;
+  djPreviewEnd(ed);
+  djRekordbox(ed, side === "rekordbox" ? "load" : "keep", ed.rb.changed);
+}
+
+// true = gerade Vorschau, Bearbeiten gesperrt (mit Hinweis, hoechstens alle 2 s).
+function djPreviewBlocked(ed) {
+  if (!ed.preview) return false;
+  const now = Date.now();
+  if (!ed.preview.noted || now - ed.preview.noted > 2000) {
+    ed.preview.noted = now;
+    note(t("dj.rb_preview_locked"), "soft");
+  }
+  return true;
+}
+
+// Waehrend der Vorschau erlaubt: Abspielen, Springen, Zoomen, Loops, Ansicht.
+const DJ_PREVIEW_ACTIONS = new Set(["toggle", "jump", "prevcue", "nextcue", "zoomin", "zoomout", "mode", "side",
+  "q", "loopin", "loopout", "looplen", "loopexit", "cuejump", "tempomark", "memorynav", "metro", "gridscope",
+  "rbpreview", "rbpreviewend"]);
 
 // Eine Abgleich-Aktion ausfuehren. Der Server antwortet mit dem neuen Stand des
 // Tracks, Rueckgaengig beginnt danach von vorn.
@@ -3075,6 +3189,7 @@ function djCloseColors(ed) {
   pop.innerHTML = "";
 }
 
+// Hot Cues: alle 62 Geraetefarben (wie am CDJ, Rekordbox zeigt sie an), Memory Cues 8 + "keine".
 function djOpenColors(ed, id, anchor) {
   const cue = djCueById(ed, id);
   const colors = cue && ed.palettes && ed.palettes[cue.kind === "hot" ? "hot" : "memory"];
@@ -3179,6 +3294,7 @@ function djOnClick(ed, ev) {
   if (!ev.target.closest(".dj-colorpop") && !(el && el.dataset.dj === "cuecolor")) djCloseColors(ed);
   if (!el || el.disabled) return;
   const d = el.dataset, id = d.id ? Number(d.id) : null;
+  if (ed.preview && !DJ_PREVIEW_ACTIONS.has(d.dj) && djPreviewBlocked(ed)) return;
   switch (d.dj) {
     case "toggle": djToggle(ed); break;
     case "jump": djJump(ed, Number(d.n)); break;
@@ -3205,8 +3321,8 @@ function djOnClick(ed, ev) {
     case "rbload": djRbLoad(ed); break;
     case "rbupdate": djRbUpdate(ed); break;
     case "rbadd": djRbAdd(ed); break;
-    case "rbtake": djRekordbox(ed, "load", ed.rb.changed); break;
-    case "rbkeep": djRekordbox(ed, "keep", ed.rb.changed); break;
+    case "rbpreview": djPreview(ed, d.side); break;
+    case "rbpreviewend": djPreviewEnd(ed); break;
     case "tap": djTap(ed); break;
     case "half": djScaleBpm(ed, 0.5); break;
     case "double": djScaleBpm(ed, 2); break;
@@ -3252,6 +3368,7 @@ function djOnClick(ed, ev) {
 
 function djOnChange(ed, ev) {
   const el = ev.target;
+  if (djPreviewBlocked(ed)) { djRenderAll(ed); return; }
   if (el.matches(".dj-bpminput")) {
     // Nach dem Uebernehmen den Fokus abgeben: sonst baut sich die Leiste nicht neu auf
     // (djRenderTools() wartet auf das Feld) und die Pfeiltasten bleiben im Feld.
@@ -3591,7 +3708,8 @@ document.addEventListener("keydown", ev => {
   // Solange Cmd gedrueckt ist, meldet macOS kein keyup anderer Tasten: die Anzeige bliebe stehen.
   if (mod && ed.jumpHeld) djReleaseJump(ed);
   let done = true;
-  if (mod && lower === "z") { if (ev.shiftKey) djRedo(ed); else djUndo(ed); }
+  if (key === "Escape" && ed.preview) djPreviewEnd(ed);
+  else if (mod && lower === "z") { if (!djPreviewBlocked(ed)) { if (ev.shiftKey) djRedo(ed); else djUndo(ed); } }
   else if (mod) done = false;
   else if (hotSlot) { if (!ev.repeat) djHotDown(ed, hotSlot, ev); }
   else if (ev.altKey && key.length === 1) done = false;
@@ -3697,6 +3815,8 @@ function djWireZoom(ed) {
       const px = e.clientX - rect.left;
       if (!drag.moved && Math.abs(px - x) < 3) return;
       if (!drag.moved) {
+        // Vorschau: Ziehen spult nur, nichts wird verschoben.
+        if (ed.preview && drag.kind !== "scrub") { djPreviewBlocked(ed); drag.kind = "scrub"; }
         drag.moved = true;
         if (drag.kind === "scrub" && drag.wasPlaying) ed.audio.pause();
         if (["cue", "edge", "grid", "stretch", "anchor"].includes(drag.kind)) djPush(ed);

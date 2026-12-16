@@ -10,7 +10,9 @@ eigene Rechnung: PWV4-PWV7 ersetzt Rekordbox beim ersten Laden selbst; PWV3, PWA
 bleiben stehen (an AIF, FLAC, M4A, WAV und MP3 geprueft). Grid (PQTZ) und damit die Phrasen
 rundet Rekordbox dabei neu (+-1 ms, erster Schlag bis 3 ms, manchmal ein Schlag mehr am Ende,
 an echter Bibliothek 2026-12 gesehen) -- der Abgleich wertet das nicht als Aenderung
-(server._rb_reround_settle()).
+(server._rb_reround_settle()). Seit 2026-12-16 legt _attach_authored() solche Tracks mit
+Analyse-Sperre an: die Wellenformen rechnet Rekordbox dann trotzdem neu, Grid und Phrasen
+bleiben Byte fuer Byte stehen (an einem MP3 in Rekordbox geprueft).
 
 Original: Copyright der rbxport-Autoren, GPL-2.0-oder-spaeter. Diese Datei ist eine
 veraenderte Fassung (2026, Sebastian Gabler: Uebertragung nach Python, FFT-Faltung) und
