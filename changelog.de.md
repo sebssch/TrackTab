@@ -3,7 +3,7 @@
 Alle nennenswerten Änderungen an TrackTab werden hier festgehalten.
 Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) (Added/Changed/Fixed).
 
-## [2.3.0] - 2026-12-01
+## [2.3.0] - 2026-12-16
 
 ### Added
 - Seitenbaum: Playlisten und Ordner in Music App und Rekordbox lassen sich wie eigene Listen über „…“ → „Bearbeiten“ mit Symbol und Farbe versehen (Ordner nur Farbe). Beides speichert nur TrackTab, in den Programmen ändert sich nichts; der Name wird weiterhin dort umbenannt.
@@ -16,7 +16,7 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 
 ### Changed
 - DJ-Ansicht und Auto-Cue-Slots: Für Hot Cues stehen alle 62 Farben eines CDJ zur Wahl statt der 16 aus Rekordbox' Auswahl – Rekordbox zeigt sie ebenfalls an.
-- DJ-Ansicht: Bei „In Rekordbox geändert“ heißen die Knöpfe jetzt „Vorschau Rekordbox“ und „Vorschau TrackTab“: Sie zeigen den Stand zuerst in Wellenform und Pads (Hot Cues lassen sich anspielen, Bearbeiten ist solange gesperrt), danach übernimmt „Rekordbox übernehmen“ bzw. „TrackTab übernehmen“. Esc oder „Vorschau beenden“ bricht ab.
+- DJ-Ansicht: Bei „In Rekordbox geändert“ heißen die Knöpfe jetzt „Vorschau Rekordbox“ und „Vorschau TrackTab“: Sie zeigen den Stand zuerst in Wellenform und Pads (Hot Cues lassen sich anspielen, Bearbeiten ist solange gesperrt), danach übernimmt „Rekordbox übernehmen“ bzw. „TrackTab übernehmen“. Esc oder „Vorschau beenden“ bricht ab. Der Hinweis auf die Sperre verschwindet nach wenigen Sekunden von selbst.
 - Rekordbox: Tracks, die TrackTab mit eigener Analyse (Beatgrid, Phrasen) neu anlegt, bekommen gleich die Analyse-Sperre. Rekordbox rechnet beim ersten Laden trotzdem seine eigene Wellenform, verschiebt aber Beatgrid und Phrasen nicht mehr um 1–3 ms.
 - Tracks mit Tempowechsel oder Beat-Rampe: Ins BPM-Feld der Datei gehört das Tempo, das am längsten im Track vorkommt (Spielzeit je Tempo zusammengezählt, Rampen zählen nicht). Die BPM-/Tonart-Analyse schreibt bei solchen Tracks diesen Wert aus dem Beatgrid statt einer Messung über den ganzen Track – auch bei gesperrtem Beatgrid. Die BPM-Zahl der DJ-Ansicht ist bei ihnen nur noch rot, wenn die Datei davon abweicht; der Hinweis beim Überfahren nennt das längste Tempo. Gilt für Tracks, die einmal im DJ-Editor offen waren, bearbeitete Beatgrids sofort.
 - Rekordbox „My Tag“: dieselben Einträge wie im Mood-Feld der Datei (ohne Doppelte, z. B. „Fröhlich“ neben Happy) und jetzt auch bei „Rekordbox Update“ in der DJ-Ansicht und beim Tag-Abgleich, nicht mehr nur beim Hinzufügen zu einer Playlist. Abweichende My Tags zählen als Abweichung zu Rekordbox. Änderungen, die du in Rekordbox in der TrackTab-Spalte machst (hinzugefügt, entfernt, umbenannt), erkennt TrackTab und fragt im Dialog „My Tags in Rekordbox geändert“, ob sie übernommen oder verworfen werden (auch später über Quellen → „Rekordbox-Tags prüfen“, ein Punkt am Quellen-Icon zeigt Offenes); bis dahin bleiben diese Tracks beim Schreiben unberührt. Auch neu angelegte Tracks und Stems bekommen ihre My Tags; leere Tags verschwinden aus der Spalte. Die Spalte „Rekordbox“ aktualisiert sich nach einer Tag-Änderung sofort.

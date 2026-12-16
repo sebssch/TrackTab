@@ -5779,7 +5779,10 @@ function toastLevel(text, warn) {
 // verpassen. Den Schliessen-Knopf selbst gibt es unabhaengig davon auf JEDEM
 // Toast, damit auch nicht-sticky Toasts sich vorzeitig manuell wegklicken
 // lassen, statt auf den Timer warten zu muessen.
-function toast(text, warn, sticky) {
+// ms: eigene Verweildauer, verschwindet dann unabhaengig von der Stufe von selbst
+// (z. B. ein wiederkehrender Hinweis, der nicht weggeklickt werden soll). Liefert
+// den Toast, damit der Aufrufer ihn vorzeitig entfernen kann (.dismiss()).
+function toast(text, warn, sticky, ms) {
   const host = document.getElementById("toasts");
   if (!host) return;
   const el = document.createElement("div");
@@ -5803,10 +5806,13 @@ function toast(text, warn, sticky) {
   // Verweildauer nach Stufe (Nutzervorgabe): ok verschwindet nach 10 s, info
   // bleibt stehen (kein Prozess-Handle -- der Nutzer schliesst ihn), warn und
   // error muessen von Hand weggeklickt werden.
-  if (!sticky && toastLevel(text, warn) === "ok") {
-    startToastTimer(el, TOAST_OK_MS);
-    setTimeout(dismiss, TOAST_OK_MS);
+  el.dismiss = dismiss;
+  const life = ms || (!sticky && toastLevel(text, warn) === "ok" ? TOAST_OK_MS : 0);
+  if (life) {
+    startToastTimer(el, life);
+    setTimeout(dismiss, life);
   }
+  return el;
 }
 var TOAST_OK_MS = 10000;
 
@@ -5820,7 +5826,7 @@ function startToastTimer(el, ms) {
   el.appendChild(line);
 }
 
-function note(text, warn, sticky) { toast(text, warn, sticky); }
+function note(text, warn, sticky, ms) { return toast(text, warn, sticky, ms); }
 
 // Fortschritts-Toast fuer mehrstufige Aktionen (mehrere Dateien nacheinander,
 // z.B. "Dateien öffnen"/"neu analysieren" in den Einzelprüfungen, oder ein

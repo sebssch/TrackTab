@@ -1204,6 +1204,7 @@ function djCueFromServer(c) {
 
 function djAdopt(ed, data) {
   ed.preview = null;                 // neuer Stand vom Server: eine Vorschau waere veraltet
+  djPreviewNoteClear(ed);
   ed.src = {grid: data.grid.source, phrases: data.phrases.source, cues: data.cues.source};
   ed.edited = {grid: data.grid.edited, phrases: data.phrases.edited, cues: data.cues.edited};
   ed.uncertain = !!data.phrases.uncertain;
@@ -3095,6 +3096,7 @@ function djPreviewEnd(ed) {
   const pv = ed.preview;
   if (!pv) return;
   ed.preview = null;
+  djPreviewNoteClear(ed);
   djPreviewShow(ed, pv.saved);
 }
 
@@ -3104,15 +3106,22 @@ function djPreviewApply(ed) {
   djRekordbox(ed, side === "rekordbox" ? "load" : "keep", ed.rb.changed);
 }
 
-// true = gerade Vorschau, Bearbeiten gesperrt (mit Hinweis, hoechstens alle 2 s).
+// true = gerade Vorschau, Bearbeiten gesperrt. Der Hinweis verschwindet nach
+// DJ_PREVIEW_NOTE_MS von selbst; ein neuer ersetzt den alten, statt sich zu stapeln.
+const DJ_PREVIEW_NOTE_MS = 4000;
 function djPreviewBlocked(ed) {
   if (!ed.preview) return false;
   const now = Date.now();
   if (!ed.preview.noted || now - ed.preview.noted > 2000) {
     ed.preview.noted = now;
-    note(t("dj.rb_preview_locked"), "soft");
+    djPreviewNoteClear(ed);
+    ed.previewNote = note(t("dj.rb_preview_locked"), "soft", false, DJ_PREVIEW_NOTE_MS);
   }
   return true;
+}
+function djPreviewNoteClear(ed) {
+  if (ed.previewNote && ed.previewNote.isConnected) ed.previewNote.dismiss();
+  ed.previewNote = null;
 }
 
 // Waehrend der Vorschau erlaubt: Abspielen, Springen, Zoomen, Loops, Ansicht.
