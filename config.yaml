@@ -18,11 +18,12 @@ exclude_dirs:                  # Verzeichnisnamen, die uebersprungen werden
   - "Samples"
 
 min_duration_s: 30.0           # Kuerzere Dateien (Jingles, Effekte) ignorieren
+watch_library: true            # Neue Dateien in den Ordnern per FSEvents erkennen (ohne Scan)
 
 update_ignore_version: ""      # Vom Update-Hinweis beim Start gesetzt ("Diese Version ignorieren"), leer = nichts ignoriert
 update_check_on_start: true    # Beim App-Start bei GitHub nach einer neueren Version fragen (Ergebnis 24 h zwischengespeichert)
 
-cover_auto_fill: true          # Beim Scan Cover aus Music.app uebernehmen (nur neue Dateien + DB-Cache-Abgleich, nie beim Import)
+cover_auto_fill: true          # Beim Scan Cover aus Music.app uebernehmen (Scan, Aufnehmen neuer Dateien nach dem Music-Schritt; nie beim Import aus Einzelpruefungen)
 
 external_browser: "/Applications/Safari.app"   # Browser fuer die Web-UI, leer = Systemstandard
 

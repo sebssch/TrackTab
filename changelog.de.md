@@ -3,6 +3,29 @@
 Alle nennenswerten Änderungen an TrackTab werden hier festgehalten.
 Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) (Added/Changed/Fixed).
 
+## [2.4.0] - 2026-12-18
+
+### Added
+- Neue Dateien ohne Scan: TrackTab bemerkt neue Audiodateien in den Bibliotheksordnern (Käufe aus iTunes, von Hand hineingelegte Tracks) über macOS selbst – auch solche, die gespeichert wurden, während TrackTab geschlossen war. Gemessen wird dabei nichts; ein Hinweis nennt die Anzahl und führt zum Aufnehmen. Abschaltbar unter Einstellungen → Bibliothek („Neue Dateien in den Ordnern erkennen“).
+- Neue Dateien aufnehmen: misst nur die neuen Dateien (Cutoff, Lautheit, BPM & Tonart, Genre – vorausgewählt ist, was in den Einstellungen an ist), prüft sie gegen Music.app und fügt fehlende dort hinzu, sieht in Rekordbox nach (nur lesend) und übernimmt danach fehlende Cover aus Music.app. Kopiert Music.app eine Datei in seinen Medienordner, führt TrackTab den Track unter der Kopie und legt das Original in den Papierkorb – nur bei nachweislich gleichem Ton und wenn die Kopie in einem Bibliotheksordner liegt. Regeln, Umbenennen und Schreiben nach Rekordbox laufen hier nie mit.
+- Verschobene oder umbenannte Dateien werden beim Scan und beim Aufnehmen wiedergefunden, statt als neuer Track plus „Datei fehlt“ aufzutauchen: Playlisten, Cues, Messungen und Rekordbox-Zuordnung ziehen mit. Nur bei eindeutigem Treffer; Tracks auf einer gerade nicht angeschlossenen Platte bleiben unangetastet.
+- Einzelprüfungen: Jede geöffnete Datei wird gleich mit der Bibliothek verglichen. Liegt dort schon eine Kopie, bekommt die Zeile einen lila Rahmen mit dem Etikett „Bereits in Bibliothek“ (gleicher Ton) bzw. „Bereits in Bibliothek?“ (nur Interpret, Titel und Länge passen). Der Hinweis beim Überfahren nennt die Treffer mit Format und Bitrate, ein Klick zeigt sie in der Bibliothek.
+- Duplikate: Kopien mit identischem Ton werden auch dann erkannt, wenn sich ihre Tags unterscheiden (Tippfehler im Titel, vertauschter Interpret). Der Gruppenkopf sagt dann „Gleiches Audio, andere Tags“. Kommt durch die neue Erkennung eine Kopie zu einer schon als „Kein Duplikat“ bestätigten Gruppe, erscheint die Gruppe wieder unter „Offen“; deine bisherigen Bestätigungen bleiben erhalten.
+
+### Changed
+- „Bibliothek scannen“ ist ein Dialog mit drei Reitern: „Neue Dateien“ (aufnehmen), „Update der Bibliothek“ (geänderte Dateien messen, fehlende Messungen nachholen, Verschiebungen erkennen, Fehlende entfernen) und „Vollständiger Scan“ (alles neu messen). Update und vollständiger Scan nehmen neue Dateien nicht mehr selbst auf, sondern merken sie für den ersten Reiter vor. Die Kommandozeile (`scan`) nimmt weiterhin direkt auf.
+- Auffälligkeiten werden automatisch neu geprüft, wenn sich ihre Regeln oder die zugehörigen Einstellungen ändern; der Schalter dafür im Scan-Dialog entfällt.
+- Tabelle: Ausgewählte und zuletzt angeklickte Tracks tragen einen Rahmen in der Designfarbe (Einstellungen → Darstellung), auch aufgeklappt um die ganze Karte. Der gerade abgespielte Track behält nur sein Wiedergabe-Symbol.
+- Suche: Badges mit Pfad zeigen nur den Dateinamen („…/Datei.mp3“) in der Schreibweise der Datei, der volle Pfad steht im Tooltip.
+
+### Fixed
+- Duplikate: Ein Gast-Interpret, der einmal im Titel („Latch [feat. Sam Smith]“) und einmal im Interpreten-Feld („Disclosure & Sam Smith“) steht oder nur bei einer Kopie genannt ist, verhinderte die Erkennung.
+- Duplikate: Importierte Tracks und geänderte Tags (Interpret, Titel) wirkten sich erst nach dem Neuladen der Seite auf die Duplikat-Liste aus.
+- Duplikate: Zwei gleichnamige Einträge aus Music App oder Rekordbox ohne lokale Datei landeten ungeprüft in einer Gruppe.
+- Duplikate: Zwischen den Kopien einer Gruppe standen doppelte Linien, aufgeklappte Kopien rundeten die Karte mitten in der Gruppe ab.
+- Suche: „Bereits in Bibliothek“ und der Klick auf den Titel in der Player-Leiste fanden Dateien mit Klammern oder Anführungszeichen im Pfad nicht oder zeigten den ganzen Ordner.
+- Suche: Ein großgeschriebener Parameter wie „/Pfad“ wurde im Badge nicht als Parameter erkannt.
+
 ## [2.3.0] - 2026-12-16
 
 ### Added

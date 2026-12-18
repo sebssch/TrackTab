@@ -66,6 +66,12 @@ GROUPS = [
                      "Scan). Ein kleinerer Wert lässt den Mac während des Scans "
                      "flüssiger bedienbar, der Scan dauert dafür länger. Gilt ab "
                      "dem nächsten Scan, ohne neu scannen zu müssen."},
+            {"key": "watch_library", "type": "bool", "width": "full", "break": True,
+             "label": "Neue Dateien in den Ordnern erkennen",
+             "help": "macOS meldet neue Dateien in den Ordnern (z. B. Käufe aus "
+                     "iTunes oder von Hand hineingelegte Tracks), auch solche, die "
+                     "gespeichert wurden, während TrackTab geschlossen war. Gemessen "
+                     "wird dabei nichts, ohne Wirkung auf die Geschwindigkeit."},
             {"key": "orphan_cleanup", "type": "button", "label": "Verwaiste Ordner",
              "icon": "trash", "after": "library_paths"},
         ],

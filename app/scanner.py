@@ -47,6 +47,27 @@ def iter_files(cfg: dict, roots: list[str] | None = None):
                 yield full, st.st_size, st.st_mtime
 
 
+def is_library_file(cfg: dict, path: str) -> bool:
+    """Dieselbe Regel wie iter_files() fuer EINEN Pfad (Datei-Beobachter,
+    app/newfiles.py): passende Endung, kein '._'-Begleiter, unterhalb eines
+    Bibliotheksordners, kein versteckter oder ausgeschlossener Ordner dazwischen.
+    Prueft nicht, ob die Datei existiert."""
+    name = os.path.basename(path)
+    if name.startswith("._") or Path(name).suffix.lower() not in {
+            e.lower() for e in cfg["extensions"]}:
+        return False
+    excluded = {d.lower() for d in cfg["exclude_dirs"]}
+    for root in cfg["library_paths"] or []:
+        for base in {os.path.expanduser(str(root)).rstrip("/"),
+                     os.path.realpath(os.path.expanduser(str(root))).rstrip("/")}:
+            if not base or not path.startswith(base + "/"):
+                continue
+            dirs = path[len(base) + 1:].split("/")[:-1]
+            if not any(d.startswith(".") or d.lower() in excluded for d in dirs):
+                return True
+    return False
+
+
 def count_files(cfg: dict, roots: list[str] | None = None) -> int:
     return sum(1 for _ in iter_files(cfg, roots))
 

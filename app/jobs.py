@@ -31,6 +31,82 @@ _PRUNE_GUARD_MIN = 25
 _PRUNE_GUARD_SHARE = 0.25
 
 
+def _dead_roots(cfg: dict, existing: set[str] | None = None) -> list[str]:
+    """Bibliotheksordner, die gerade nicht erreichbar sind (externe Platte nicht
+    eingehaengt, Zugriff entzogen) -- bzw. mit 'existing' (Scan): in denen der
+    Scan keine einzige Datei gefunden hat. Dieselbe Regel wie _safe_prune().
+    Liefert Praefixe mit abschliessendem Trenner."""
+    dead: list[str] = []
+    for root in cfg.get("library_paths") or []:
+        base = os.path.expanduser(str(root))
+        prefix = base.rstrip(os.sep) + os.sep
+        if not os.path.isdir(base) or (
+                existing is not None and not any(p.startswith(prefix) for p in existing)):
+            dead.append(prefix)
+    return dead
+
+
+def find_relinks(conn, cfg: dict, all_files: list, whole: bool,
+                 existing: set[str] | None = None) -> tuple[dict, dict, list[str]]:
+    """Dateien ohne DB-Zeile gegen Zeilen, deren Datei fehlt, abgleichen
+    (scanner.find_moved_among(): mindestens zwei Merkmale, eindeutig, gleiche
+    Endung). Schreibt NICHTS (liest Tags, darf ausserhalb des Server-Locks
+    laufen); umgeschrieben wird mit apply_relinks(). Gesucht wird nur bei
+    whole (ganze Bibliothek bzw. alle neuen Dateien als Kandidaten), ein
+    Teil-Scan sieht nicht alle Kandidaten -- die Eindeutigkeit gilt nur ueber
+    den ganzen Pool. Zeilen unter nicht erreichbaren Bibliotheksordnern
+    (_dead_roots()) gelten nicht als fehlend: dort schuetzt _safe_prune() sie,
+    hier duerfen sie ebenso wenig auf eine Kopie anderswo umziehen.
+    Liefert ({alt: neu}, {alt: audio_hash}, [neue Pfade ohne Zeile])."""
+    from . import tags as tags_mod
+    known = {r["path"]: r for r in conn.execute(
+        "SELECT path, size, duration_s, artist, title, audio_hash FROM files")}
+    new = [(p, s) for p, s, _m in all_files if p not in known]
+    if not new or not whole:
+        return {}, {}, [p for p, _s in new]
+    on_disk = {p for p, _s, _m in all_files}
+    dead = _dead_roots(cfg, existing)
+    missing = [{"path": p, "size": r["size"], "duration_s": r["duration_s"],
+                "artist": r["artist"], "title": r["title"],
+                "audio_hash": r["audio_hash"] or ""}
+               for p, r in known.items()
+               if p not in on_disk and not any(p.startswith(d) for d in dead)
+               and not os.path.isfile(p)]
+    if not missing:
+        return {}, {}, [p for p, _s in new]
+    candidates = []
+    for p, size in new:
+        try:
+            candidates.append({"path": p, "size": size, **tags_mod.read_identity(p)})
+        except Exception:                                  # noqa: BLE001
+            continue
+    found = scanner.find_moved_among(missing, candidates)
+    hashes = {m["path"]: m["audio_hash"] for m in missing}
+    return dict(found["matches"]), hashes, [p for p, _s in new]
+
+
+def apply_relinks(conn, matches: dict, hashes: dict,
+                  check_audio: bool = True) -> list[dict]:
+    """Treffer aus find_relinks() umschreiben (db.move_path(): Playlisten,
+    Merklisten, Cues, Rekordbox-Zuordnung ziehen mit). check_audio: am neuen
+    Ort die Audio-Kennung vergleichen (ffmpeg -- der Server laesst das unter
+    seinem Lock aus und prueft danach selbst). Liefert [{old, new, audio_hash,
+    replaced}]; replaced = andere Aufnahme am neuen Ort."""
+    from . import media
+    relinked: list[dict] = []
+    for old, new_path in matches.items():
+        if not os.path.isfile(new_path) or os.path.isfile(old):
+            continue                                       # inzwischen anders
+        if db_mod.row_for_path(conn, new_path) is not None:
+            continue
+        if db_mod.move_path(conn, old, new_path):
+            old_hash = hashes.get(old, "")
+            fresh = media.audio_fingerprint(new_path) if old_hash and check_audio else ""
+            relinked.append({"old": old, "new": new_path, "audio_hash": old_hash,
+                             "replaced": bool(fresh and fresh != old_hash)})
+    return relinked
+
+
 def _safe_prune(conn, cfg: dict, all_files: list, result: dict) -> None:
     """Raeumt Zeilen verschwundener Dateien ab -- aber nicht, wenn die Dateien
     wahrscheinlich nur gerade nicht erreichbar sind.
@@ -80,7 +156,8 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
              on_progress=None, should_cancel=None, cover_scan: bool = False,
              skip_spectral: bool = False, skip_loudness: bool = False,
              recheck_tag_issues: bool = False,
-             genremood: bool = False, on_tags_written=None) -> dict:
+             genremood: bool = False, on_tags_written=None,
+             defer_new: bool = False, genremood_parts: set[str] | None = None) -> dict:
     """
     Analysiert die Bibliothek inkrementell.
 
@@ -99,6 +176,16 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
     fuer alle Dateien ohne Ergebnis an, mit force fuer alle Dateien (siehe
     _analyse_genremood()). on_tags_written(pfad, felder) meldet jede Datei, in die
     dieser Schritt Tags geschrieben hat -- der Server merkt sie fuer Music.app vor.
+    genremood_parts: Teilmenge von {"bpmkey", "genremood"} (None = beide).
+
+    defer_new=True (Scan aus der Oberflaeche, "Update"/"Vollstaendig"): Dateien
+    ohne DB-Zeile werden NICHT aufgenommen, sondern in result["deferred_new"]
+    zurueckgegeben -- der Server merkt sie als neue Dateien vor, aufgenommen
+    wird nur ueber "Neue Dateien" (eine Kette fuer alle Wege). Vorher werden
+    Zeilen, deren Datei fehlt, unter diesen Dateien wiedergefunden
+    (find_relinks()/apply_relinks(), verschoben/umbenannt): die Zeile zieht um statt
+    geloescht zu werden (result["relinked"]). Die Kommandozeile nimmt neue
+    Dateien weiter direkt auf (kein Server, keine Liste).
     """
     report = on_progress or (lambda *a: None)
     cancelled = should_cancel or (lambda: False)
@@ -128,7 +215,26 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
         # dafuer eine zweite Zeile an, waehrend die alte liegen bleibt und
         # die Gesamtzahl bis zum naechsten --prune verfaelscht.
         renamed = db_mod.reconcile_case_renames(conn, all_files)
+        relinked: list[dict] = []
+        deferred: list[str] = []
+        if defer_new:
+            matches, hashes, new_paths = find_relinks(
+                conn, cfg, all_files, whole=not paths,
+                existing={p for p, _s, _m in all_files})
+            relinked = apply_relinks(conn, matches, hashes)
+            moved_to = {r["new"] for r in relinked}
+            deferred = [p for p in new_paths if p not in moved_to]
+            if deferred:
+                skip = set(deferred)
+                all_files = [f for f in all_files if f[0] not in skip]
         cache = {} if force else db_mod.cached_keys(conn)
+        # Wiedergefunden, aber andere Aufnahme (Treffer ueber Tags + Dauer):
+        # move_path() hat Groesse/mtime der neuen Datei festgeschrieben, der
+        # Cache hielte sie fuer aktuell -> neu messen (db.save(drop_replaced)
+        # verwirft dann die Messungen der alten Aufnahme).
+        for r in relinked:
+            if r.get("replaced"):
+                cache.pop(r["new"], None)
         job_cfg = cfg
         if skip_spectral or skip_loudness:
             job_cfg = {**cfg, "_skip_spectral": skip_spectral,
@@ -164,7 +270,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
         total = len(todo)
         result = {"found": len(all_files), "todo": total, "done": 0,
                   "cancelled": False, "removed": 0, "renamed": len(renamed),
-                  "catchup": catchup}
+                  "catchup": catchup, "relinked": relinked, "deferred_new": deferred}
         report(0, total, "analysieren")
         if not total:
             if prune and not limit and not paths:
@@ -177,7 +283,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
             _backfill_compilations(conn)
             _recheck_tag_issues(conn, cfg, result, enabled=recheck_tag_issues)
             _analyse_genremood(conn, cfg, result, genremood, report, cancelled, force,
-                               on_tags_written)
+                               on_tags_written, parts=genremood_parts)
             return result
 
         batch: list[dict] = []
@@ -245,7 +351,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
         _recheck_tag_issues(conn, cfg, result, enabled=recheck_tag_issues)
         if not result["cancelled"]:
             _analyse_genremood(conn, cfg, result, genremood, report, cancelled, force,
-                               on_tags_written)
+                               on_tags_written, parts=genremood_parts)
         return result
     finally:
         conn.close()
@@ -400,7 +506,8 @@ def _recheck_tag_issues(conn, cfg: dict, result: dict, enabled: bool) -> None:
     result["tag_issues_rechecked"] = stats["total"]
 
 
-def _genremood_plan(conn, cfg: dict, force: bool = False):
+def _genremood_plan(conn, cfg: dict, force: bool = False,
+                    paths: set[str] | None = None, parts: set[str] | None = None):
     """Was der Scan-Schritt _analyse_genremood() messen wuerde:
     (gm_order, bk_todo, bk_cfg, max_seconds) oder None, wenn keine der beiden
     Analysen verfuegbar/eingeschaltet ist. gm_order ist eine Liste in
@@ -409,11 +516,15 @@ def _genremood_plan(conn, cfg: dict, force: bool = False):
     force nach Einstellung bpmkey_write_* ("yes" = alle Dateien, abweichende
     Werte werden ueberschrieben; "if_empty" = weiter nur leere). Eine Stelle fuer den Scan und den
     Zaehler im Scan-Dialog (scan_counts()) -- sonst zeigte der Dialog eine
-    andere Zahl, als der Scan dann abarbeitet."""
+    andere Zahl, als der Scan dann abarbeitet.
+
+    paths (Aufnehmen neuer Dateien, analyse_paths()): nur diese Dateien, und
+    BPM/Tonart nach bpmkey_write_* wie eingestellt (wie force, aber ohne den
+    Rest der Bibliothek). parts: Teilmenge von {"genremood", "bpmkey"}, None = beide."""
     from . import bpmkey, genremood
-    gm_ok = genremood.available() and bool(
+    gm_ok = genremood.available() and (parts is None or "genremood" in parts) and bool(
         cfg.get("measure_genre", True) or cfg.get("measure_mood", True))
-    bk_ok = bpmkey.available() and bool(
+    bk_ok = bpmkey.available() and (parts is None or "bpmkey" in parts) and bool(
         cfg.get("measure_bpm", True) or cfg.get("measure_key", True))
     if not (gm_ok or bk_ok):
         return None
@@ -421,6 +532,9 @@ def _genremood_plan(conn, cfg: dict, force: bool = False):
     max_seconds = float(cfg.get("bpmkey_max_minutes") or 10) * 60
     gm_order = db_mod.paths_needing_genremood(
         conn, max_seconds, genremood.ANALYSIS_VERSION, force) if gm_ok else []
+    if paths is not None:
+        gm_order = [p for p in gm_order if p in paths]
+    as_set = force or paths is not None
     # Normaler Scan: nur ergaenzen ("if_empty" statt der eingestellten
     # Ueberschreib-Variante). Vollstaendig (force): wie eingestellt -- "yes"
     # misst alle Dateien und ueberschreibt abweichende Werte.
@@ -435,12 +549,14 @@ def _genremood_plan(conn, cfg: dict, force: bool = False):
             if mode == "no":
                 bk_cfg[field] = "no"
                 continue
-            bk_cfg[field] = mode if force else "if_empty"
+            bk_cfg[field] = mode if as_set else "if_empty"
             need[flag] = True
-            every[flag] = force and mode == "yes"
+            every[flag] = as_set and mode == "yes"
     bk_todo = set(db_mod.paths_needing_bpmkey(
         conn, max_seconds, need["bpm"], need["key"], every["bpm"], every["key"])) \
         if (need["bpm"] or need["key"]) else set()
+    if paths is not None:
+        bk_todo &= paths
     return gm_order, bk_todo, bk_cfg, max_seconds
 
 
@@ -456,7 +572,17 @@ def scan_counts(conn, cfg: dict) -> dict:
                                    SPECTRAL_SKIPPED_REASON)
     plan = _genremood_plan(conn, cfg)
     plan_all = _genremood_plan(conn, cfg, force=True)
+
+    def part(name: str, force: bool):
+        """Zaehler je Analyse (Dialog mit getrennten Schaltern)."""
+        p = _genremood_plan(conn, cfg, force, parts={name})
+        if p is None:
+            return None
+        return len(p[1]) if name == "bpmkey" else len(p[0])
     return {
+        "bpmkey": part("bpmkey", False), "bpmkey_all": part("bpmkey", True),
+        "genre": part("genremood", False), "genre_all": part("genremood", True),
+        "parts": analysis_parts(cfg),
         "total": total,
         "cutoff": sum(1 for cut, _ in gaps.values() if cut),
         "loudness": sum(1 for _, loud in gaps.values() if loud),
@@ -491,7 +617,8 @@ def _keep_switched_off(conn, cfg: dict, path: str, gm: dict) -> dict:
 
 def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
                        report, cancelled, force: bool = False,
-                       on_tags_written=None) -> None:
+                       on_tags_written=None, paths: set[str] | None = None,
+                       parts: set[str] | None = None) -> None:
     """Genre, Stimmung, Energie sowie BPM und Tonart fuer alle erfolgreich
     gescannten Dateien nachtragen, denen etwas davon fehlt -- nur auf
     ausdruecklichen Wunsch (Schalter im Scan-Dialog, 'genremood' im
@@ -523,7 +650,7 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
     if not enabled:
         return
     from . import audit_log, bpmkey, genremood, taganomaly
-    plan = _genremood_plan(conn, cfg, force)
+    plan = _genremood_plan(conn, cfg, force, paths, parts)
     if plan is None:
         return
     gm_order, bk_todo, bk_cfg, max_seconds = plan
@@ -634,6 +761,40 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
                 break
             for p in itertools.islice(pending, len(finished)):
                 running.add(pool.submit(measure, p))
+
+
+def analyse_paths(cfg: dict, paths: list[str], parts: set[str],
+                  should_cancel=None, on_tags_written=None, on_progress=None) -> dict:
+    """BPM/Tonart und/oder Genre/Stimmung (parts) fuer genau diese Dateien,
+    BPM/Tonart nach bpmkey_write_* wie eingestellt -- derselbe Weg wie der
+    Scan-Schritt (_analyse_genremood()), nur ohne den Rest der Bibliothek.
+    Fuer das Aufnehmen neuer Dateien (server._IngestJob)."""
+    result: dict = {}
+    if not paths or not parts:
+        return result
+    conn = db_mod.connect(cfg)
+    try:
+        _analyse_genremood(conn, cfg, result, True,
+                           on_progress or (lambda *_: None),
+                           should_cancel or (lambda: False),
+                           on_tags_written=on_tags_written,
+                           paths=set(paths), parts=set(parts))
+    finally:
+        conn.close()
+    return result
+
+
+def analysis_parts(cfg: dict) -> dict[str, bool]:
+    """Welche Analysen fuer neue Dateien in Frage kommen: verfuegbar UND in den
+    Einstellungen eingeschaltet UND mit einem Ort zum Schreiben (BPM/Tonart:
+    nicht beide bpmkey_write_* auf "no"). Der Dialog zeigt nur diese."""
+    from . import bpmkey, genremood
+    bk = bpmkey.available() and any(
+        cfg.get("measure_" + f, True) and bpmkey._mode(cfg.get("bpmkey_write_" + f, "yes")) != "no"
+        for f in ("bpm", "key"))
+    gm = genremood.available() and bool(
+        cfg.get("measure_genre", True) or cfg.get("measure_mood", True))
+    return {"bpmkey": bool(bk), "genremood": bool(gm)}
 
 
 class ScanJob:

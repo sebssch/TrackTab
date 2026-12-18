@@ -5,6 +5,29 @@
 All notable changes to TrackTab are recorded here.
 Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) (Added/Changed/Fixed).
 
+## [2.4.0] - 2026-12-18
+
+### Added
+- New files without scanning: TrackTab notices new audio files in the library folders (iTunes purchases, tracks dropped in by hand) through macOS itself – including ones saved while TrackTab was closed. Nothing is measured; a notice shows the count and leads to adding them. Can be turned off under Settings → Library (“Detect new files in the folders”).
+- Adding new files: measures only the new files (cutoff, loudness, BPM & key, genre – preselected is what is enabled in the settings), checks them against Music.app and adds missing ones there, looks them up in Rekordbox (read-only) and then takes missing covers from Music.app. If Music.app copies a file into its media folder, TrackTab tracks the copy and moves the original to the Trash – only if the audio is demonstrably the same and the copy lies in a library folder. Rules, renaming and writing to Rekordbox never run here.
+- Moved or renamed files are found again during scans and when adding, instead of showing up as a new track plus “File missing”: playlists, cues, measurements and the Rekordbox link move along. Only on an unambiguous match; tracks on a drive that is currently not connected stay untouched.
+- Single checks: every opened file is compared with the library right away. If a copy already exists there, the row gets a purple frame with the label “Already in library” (same audio) or “Already in library?” (only artist, title and length match). Hovering lists the matches with format and bitrate, a click shows them in the library.
+- Duplicates: copies with identical audio are recognised even if their tags differ (typo in the title, swapped artist). The group header then says “Same audio, different tags”. If the new detection adds a copy to a group already confirmed as “Not a duplicate”, the group shows up under “Open” again; your earlier confirmations are kept.
+
+### Changed
+- “Scan library” is a dialog with three tabs: “New files” (add), “Update library” (measure changed files, catch up on missing measurements, detect moves, remove missing files) and “Full scan” (measure everything again). Update and full scan no longer add new files themselves but set them aside for the first tab. The command line (`scan`) still adds them directly.
+- Tag issues are re-checked automatically when their rules or the related settings change; the switch for this in the scan dialog is gone.
+- Table: selected and last clicked tracks get a frame in the accent colour (Settings → Appearance), around the whole card when expanded too. The track currently playing only keeps its playback icon.
+- Search: badges with a path show only the file name (“…/file.mp3”) as written in the file, the full path is in the tooltip.
+
+### Fixed
+- Duplicates: a guest artist named once in the title (“Latch [feat. Sam Smith]”) and once in the artist field (“Disclosure & Sam Smith”), or only on one of the copies, prevented detection.
+- Duplicates: imported tracks and changed tags (artist, title) only affected the duplicates list after reloading the page.
+- Duplicates: two entries of the same name from the Music app or Rekordbox without a local file ended up in a group without any check.
+- Duplicates: double lines appeared between the copies of a group, and expanded copies rounded off the card in the middle of the group.
+- Search: “Already in library” and clicking the title in the player bar missed files with brackets or quotes in their path, or showed the whole folder.
+- Search: a capitalised parameter such as “/Path” was not recognised as a parameter in the badge.
+
 ## [2.3.0] - 2026-12-16
 
 ### Added

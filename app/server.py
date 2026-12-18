@@ -67,7 +67,9 @@ from . import coverfill
 from . import coverthumb
 from . import db as db_mod
 from . import errlog
+from . import fswatch
 from . import jobs
+from . import newfiles as newfiles_mod
 from . import lookup as lookup_mod
 from . import media
 from . import pwa as pwa_mod
@@ -90,6 +92,61 @@ _AUDIO_TYPES = {
 
 SCAN = jobs.ScanJob()
 GRID_SEED = gridstore.SeedJob()
+# Zentraler Datei-Beobachter (FSEvents) und sein erster Abnehmer. Ein neuer
+# Abnehmer meldet sich ueber FSWATCH.subscribe() an, bevor _start_fswatch()
+# laeuft -- kein zweiter Strom, siehe app/fswatch.py.
+FSWATCH = fswatch.Watcher()
+NEW_FILES = newfiles_mod.NewFiles()
+
+
+_TAGCHECK_LOCK = threading.Lock()
+
+
+def _recheck_tags_if_new(cfg: dict, delay: float = 20) -> None:
+    """Hat sich die Auffaelligkeiten-Erkennung geaendert (taganomaly.stamp():
+    VERSION oder eine Einstellung, die detect() liest, weicht vom gemerkten
+    Stand in data/tagcheck.json ab), alle bekannten Dateien einmal neu
+    bewerten -- nur Tags lesen, kein Messen. Laeuft im eigenen Thread (Start:
+    mit Verzoegerung, damit der Start nicht wartet; nach /api/settings kurz).
+    Ersetzt den frueheren Schalter "Auffaelligkeiten neu pruefen" im
+    Scan-Dialog; die CLI behaelt recheck-tags."""
+    from . import taganomaly
+    marker = cfgmod.resolve(cfg["db_path"]).parent / "tagcheck.json"
+
+    def done() -> str | None:
+        try:
+            return json.loads(marker.read_text("utf-8")).get("stamp")
+        except (OSError, ValueError):
+            return None
+    if done() == taganomaly.stamp(cfg):
+        return
+    time.sleep(delay)
+    with _TAGCHECK_LOCK:
+        cfg = cfgmod.load()
+        want = taganomaly.stamp(cfg)
+        if done() == want or SCAN.is_running():
+            return                                   # erledigt bzw. naechster Anlass
+        try:
+            conn = db_mod.connect(cfg)
+            try:
+                res = taganomaly.recheck_all(conn, cfg)
+            finally:
+                conn.close()
+            cfgmod.atomic_write_text(marker, json.dumps({"stamp": want, "ts": time.time(),
+                                                         "total": res.get("total", 0)}))
+            REPORT.mark_dirty(cfg)
+        except Exception as exc:                     # noqa: BLE001
+            errlog.log("Auffaelligkeiten neu pruefen", exc)
+
+
+def _start_fswatch(cfg: dict) -> None:
+    """Eigener Thread: der erste Start gleicht die Bibliotheksordner einmal ab
+    (newfiles), das darf den Serverstart nicht aufhalten."""
+    try:
+        NEW_FILES.attach(FSWATCH, cfg)
+        FSWATCH.start(cfg)
+    except Exception as exc:                         # noqa: BLE001
+        errlog.log("Datei-Beobachter starten", exc)
 
 # Der laufende Server, damit ihn /api/quit und die App-Huelle (macapp.py) von
 # aussen anhalten koennen. serve() setzt ihn, request_stop() haelt ihn an.
@@ -3401,6 +3458,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(settings_mod.describe())
         elif route == "/api/scan/status":
             self._json({"ok": True, **SCAN.state})
+        elif route == "/api/new-files":
+            self._get_new_files()
+        elif route == "/api/new-files/plan":
+            self._get_new_files_plan()
         elif route == "/api/grid-seed/status":
             self._json({"ok": True, **GRID_SEED.status()})
         elif route == "/api/rekordbox-tags-sync/status":
@@ -4685,6 +4746,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._post_analyse()
         elif route == "/api/reanalyse":
             self._post_reanalyse()
+        elif route == "/api/new-files/ingest":
+            self._post_new_files_ingest()
         elif route == "/api/prune":
             self._post_prune()
         elif route == "/api/relink":
@@ -10018,6 +10081,266 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "row": compact,
                      "music_queued": music_queued})
 
+    def _external_presence(self, cfg: dict, paths: list[str]
+                           ) -> tuple[dict[str, float | None], dict[str, bool], bool]:
+        """Music.app-"date added" und Rekordbox-Praesenz fuer einige Pfade mit
+        DB-Zeile (neu analysieren, neue Dateien aufnehmen). Liefert
+        (added_dates, rekordbox_present, rekordbox_running) zum Schreiben ueber
+        db.set_music_added()/set_rekordbox_present().
+
+        Ausserhalb des Locks: beides sind Fremdsysteme (AppleScript startet
+        notfalls Music.app, Rekordbox liegt in einer SQLCipher-Datei). Rekordbox
+        nur, wenn eingerichtet (_rekordbox_available()) UND nicht laufend
+        (laufendes Rekordbox riskiert eine beschaedigte master.db). Laeuft es,
+        bleibt der Cache unveraendert und running=True geht an den Client, der
+        einen Hinweis zeigt statt den Cache stillschweigend veralten zu lassen."""
+        added_dates: dict[str, float | None] = {}
+        rekordbox_present: dict[str, bool] = {}
+        rekordbox_running = False
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                vorab = [row for row in (db_mod.row_for_path(conn, p) for p in paths)
+                         if row is not None]
+                marked = {row["path"] for row in vorab
+                          if db_mod.is_music_added(conn, row["path"])}
+            finally:
+                conn.close()
+        if cfg.get("external_music"):
+            added_dates = _music_dates_checked(vorab, marked)
+        if self._rekordbox_available(cfg):
+            rekordbox_running = rekordbox_mod.is_running()
+            if not rekordbox_running:
+                for row in vorab:
+                    rekordbox_present[row["path"]] = rekordbox_mod.content_present(
+                        row["path"])
+        return added_dates, rekordbox_present, rekordbox_running
+
+    def _post_new_files_ingest(self) -> None:
+        """Neue Dateien aufnehmen, die der Datei-Beobachter gemeldet hat
+        (GET /api/new-files). Schritte kommen vom Dialog (payload "steps"),
+        gelten aber nur, soweit _ingest_steps() sie anbietet -- Regeln,
+        Umbenennen und Schreiben nach Rekordbox gibt es hier nie. Reihenfolge:
+
+        1. messen wie ein Scan (Cutoff/Qualitaet, Lautheit nach Schalter),
+        2. Music.app-"date added" und Rekordbox-Praesenz (_external_presence()),
+           VOR der Analyse: sonst merkte _scan_tags_written() die geschriebenen
+           Tags eines schon in Music.app stehenden Tracks nicht vor,
+        3. BPM/Tonart, Genre/Stimmung (jobs.analyse_paths(), schreibt nach den
+           Einstellungen in die Datei),
+        4. was Music.app noch nicht kennt, dort hinzufuegen (nach dem
+           Tag-Schreiben, damit Music die fertigen Tags liest; Kopie in den
+           Medienordner -> move_path() wie _post_add_to_library()).
+
+        Zeilen kompakt zurueck, der Client haengt sie an (adoptLibraryRows()),
+        ohne Neuladen und ohne die Ansichten zu sperren. Der Client schickt
+        kleine Bloecke nacheinander ("x von y", Abbrechen zwischen Bloecken).
+
+        Freigabe: nur Pfade, die NEW_FILES gerade listet (wie _PickedPaths fuer
+        die Dateiauswahl) -- sonst liesse sich jede Datei des Kontos in die
+        Datenbank und damit ueber /api/audio lesbar machen. Laeuft ein Scan,
+        409 (der nimmt sie ohnehin mit). Alles Externe ohne Lock."""
+        try:
+            payload = json.loads(self._body(1_000_000).decode("utf-8"))
+            wanted = [str(p) for p in payload.get("paths") or []]
+            asked = payload.get("steps") or {}
+            if not isinstance(asked, dict):
+                raise TypeError("steps")
+        except (ValueError, TypeError, AttributeError) as exc:
+            self._fail(f"Ungültige Anfrage: {exc}")
+            return
+        if SCAN.is_running():
+            self._json({"ok": False, "error": "scan_running"}, 409)
+            return
+        cfg = cfgmod.load()
+        offered = self._ingest_steps(cfg)
+        steps = {k: bool(v and asked.get(k, True)) for k, v in offered.items()}
+        listed = NEW_FILES.listed()
+        if payload.get("relink_only"):
+            pool = [p for p in listed if os.path.isfile(p) and scanner.is_library_file(cfg, p)]
+            self._json({"ok": True, "relinked": self._ingest_relink(cfg, pool)})
+            return
+        paths = [p for p in dict.fromkeys(wanted)
+                 if p in listed and os.path.isfile(p) and scanner.is_library_file(cfg, p)]
+        skipped = [p for p in wanted if p not in paths]
+        empty = {"ok": True, "rows": [], "skipped": skipped, "in_music": 0,
+                 "music_added": 0, "in_rekordbox": 0, "trashed": 0,
+                 "rekordbox": {"running": False}}
+        if not paths:
+            self._json(empty)
+            return
+        # Verschoben/umbenannt statt neu prueft der Client vorher EINMAL ueber
+        # alle gelisteten Dateien ({"relink_only": true}, _ingest_relink()):
+        # je Block waere ein Treffer nur innerhalb von 4 Dateien "eindeutig".
+        try:
+            jobs.run_scan(cfg, paths=paths, skip_spectral=not steps["measure"],
+                          skip_loudness=not steps["loudness"])
+        except Exception as exc:                     # noqa: BLE001
+            self._fail(f"Analyse fehlgeschlagen: {exc}", 500)
+            return
+        run_cfg = dict(cfg)
+        if not steps["music"]:
+            run_cfg["external_music"] = ""
+        added_dates: dict = {}
+        rekordbox_present: dict = {}
+        rekordbox_running = False
+        if steps["music"] or steps["rekordbox"]:
+            added_dates, rekordbox_present, rekordbox_running = \
+                self._external_presence(run_cfg, paths)
+            if not steps["rekordbox"]:
+                rekordbox_present, rekordbox_running = {}, False
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                for pfad, added_ts in added_dates.items():
+                    db_mod.set_music_added(conn, pfad, added_ts)
+                for pfad, present in rekordbox_present.items():
+                    db_mod.set_rekordbox_present(conn, pfad, present)
+                known = [p for p in paths if db_mod.row_for_path(conn, p) is not None]
+            finally:
+                conn.close()
+        parts = {k for k in ("bpmkey", "genremood") if steps[k]}
+        analysis: dict = {}
+        if parts and known:
+            try:
+                analysis = jobs.analyse_paths(
+                    cfg, known, parts,
+                    on_tags_written=lambda path, fields: _scan_tags_written(cfg, path, fields))
+            except Exception as exc:                 # noqa: BLE001
+                analysis = {"error": str(exc)}
+        # Music.app: was dort fehlt, hinzufuegen (Nutzervorgabe: immer, wenn
+        # Music.app eingerichtet ist). Gekaufte Tracks stehen schon drin.
+        final = {p: p for p in known}
+        music_new: list[str] = []
+        music_error = ""
+        if steps["music"]:
+            missing = [p for p in known if not added_dates.get(p)]
+            # Gegenprobe ueber den Pfad im Bibliotheks-Index: die Titelsuche
+            # kann einen Track verfehlen (anderer Titel in Music.app), ein
+            # zweites "add" legte dann einen doppelten Eintrag an. Ist der
+            # Index nicht lesbar, wird nichts hinzugefuegt.
+            if missing:
+                try:
+                    index: dict[str, float] = {}
+                    for t in MUSIC_INDEX.get():
+                        if t["path"]:
+                            index[db_mod.path_norm_key(t["path"])] = t["added"] or time.time()
+                except Exception as exc:             # noqa: BLE001
+                    errlog.log("ingest-music", exc)
+                    music_error = str(exc) or "Music.app nicht lesbar"
+                    missing = []
+                found = {p: index[db_mod.path_norm_key(p)] for p in missing
+                         if db_mod.path_norm_key(p) in index}
+                if found:
+                    added_dates.update(found)
+                    with self.lock:
+                        conn = db_mod.connect(cfg)
+                        try:
+                            for pfad, ts in found.items():
+                                db_mod.set_music_added(conn, pfad, ts)
+                        finally:
+                            conn.close()
+                missing = [p for p in missing if p not in found]
+            if missing:
+                try:
+                    locations = media.add_to_music_library(missing)
+                    MUSIC_INDEX.invalidate()
+                    music_new = missing
+                except Exception as exc:             # noqa: BLE001
+                    locations = []
+                    music_error = str(exc)
+                for old, new in zip(missing, locations):
+                    audit_log.log("import", old, "Music-Bibliothek (neue Datei)")
+                    if not (new and new != old and os.path.isfile(new)):
+                        continue
+                    # Kopie ausserhalb der Bibliotheksordner: die Zeile bleibt
+                    # beim Original (dort wuerde der naechste Scan sie als
+                    # fehlend entfernen) -- und das Original bleibt liegen.
+                    if scanner.is_library_file(cfg, new):
+                        final[old] = new
+                    else:
+                        audit_log.log("import", old, f"Music-Kopie ausserhalb der Bibliothek: {new}")
+        # Music.app hat kopiert (Medienordner): das Original bliebe als
+        # ungefuehrte Doppelung liegen. Nutzervorgabe: ohne Rueckfrage in den
+        # Papierkorb -- aber nur, wenn die Kopie existiert und nachweislich
+        # derselbe Ton ist (Audio-Kennung).
+        trashed = 0
+        for old, new in final.items():
+            if new == old or not os.path.isfile(new):
+                continue
+            try:
+                # Leere Kennung = nicht lesbar: zwei Fehlschlaege waeren sonst "gleich".
+                fp_old = media.audio_fingerprint(old)
+                same = bool(fp_old) and fp_old == media.audio_fingerprint(new)
+            except Exception:                        # noqa: BLE001
+                same = False
+            if not same:
+                continue
+            try:
+                media.move_to_trash(old)
+                audit_log.log("papierkorb", old, f"Original nach Music-Kopie {new}")
+                trashed += 1
+            except Exception as exc:                 # noqa: BLE001
+                errlog.log("ingest: Original in den Papierkorb", exc)
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                for old, new in final.items():
+                    if new != old:
+                        db_mod.move_path(conn, old, new)
+                        audit_log.log("verschoben", new, f"vorher {old}")
+                if music_new:
+                    db_mod.mark_music_added(conn, [final[p] for p in music_new])
+            finally:
+                conn.close()
+        # Cover aus Music.app fuer die gerade hinzugefuegten Tracks: der Cover-
+        # Schritt von run_scan() oben lief, bevor Music.app sie kannte. Dieselbe
+        # Funktion wie der Scan (jobs._fill_covers(), Einstellung
+        # cover_auto_fill), nur diese Pfade; AppleScript ohne self.lock.
+        covers_filled = 0
+        if music_new:
+            cover_result: dict = {}
+            conn = db_mod.connect(cfg)
+            try:
+                jobs._fill_covers(conn, cfg, cover_result,
+                                  only=[final[p] for p in music_new])
+            finally:
+                conn.close()
+            covers_filled = cover_result.get("covers_filled", 0)
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                rows = [row for row in (db_mod.row_for_path(conn, final[p]) for p in known)
+                        if row is not None]
+                for row in rows:
+                    db_mod.log_event(conn, "track_added", row["path"],
+                                     in_music=db_mod.is_music_added(conn, row["path"]))
+                marks = self._mark_sets(conn)
+            finally:
+                conn.close()
+            self._rebuild(cfg)
+        # Kannte Rekordbox das Original schon (Praesenz-Schritt), zeigt es nach
+        # dem Umzug auf die Music-Kopie sonst ins Leere -- erst recht, wenn das
+        # Original im Papierkorb liegt. Gleicher Ton -> umbiegen wie Auto-Relocate.
+        rb_moves = [{"path": new, "prior_path": old} for old, new in final.items()
+                    if new != old and rekordbox_present.get(old)]
+        if rb_moves:
+            try:
+                _rekordbox_relocate(cfg, rb_moves, [])
+            except Exception as exc:                 # noqa: BLE001
+                errlog.log("ingest: Rekordbox nach Music-Kopie", exc)
+        compact = report_mod.rows_to_payload(rows, cfg, *marks)
+        self._json({"ok": True, "rows": compact, "skipped": skipped,
+                    "in_music": sum(1 for p in known if added_dates.get(p)),
+                    "music_added": len(music_new), "music_error": music_error,
+                    "moved": sum(1 for o, n in final.items() if o != n),
+                    "trashed": trashed, "covers_filled": covers_filled,
+                    "in_rekordbox": sum(1 for v in rekordbox_present.values() if v),
+                    "analysed": analysis.get("tags_written", 0),
+                    "analysis_failed": analysis.get("bpmkey_failed", 0)
+                    + analysis.get("genremood_failed", 0),
+                    "rekordbox": {"running": rekordbox_running}})
+
     def _post_reanalyse(self) -> None:
         """
         Misst bereits bekannte Dateien noch einmal, auch wenn sich Groesse und
@@ -10069,36 +10392,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._fail(f"Analyse fehlgeschlagen: {exc}", 500)
             return
 
-        # Music.app und Rekordbox ebenfalls ausserhalb des Locks befragen --
-        # beides sind Fremdsysteme (AppleScript startet notfalls Music.app,
-        # Rekordbox liegt in einer SQLCipher-Datei). Erst die Antworten
-        # einsammeln, dann weiter unten in einem kurzen Abschnitt schreiben.
-        added_dates: dict[str, float | None] = {}
-        rekordbox_present: dict[str, bool] = {}
-        rekordbox_running = False
-        with self.lock:
-            conn = db_mod.connect(cfg)
-            try:
-                vorab = [row for row in (db_mod.row_for_path(conn, p) for p in paths)
-                         if row is not None]
-                marked = {row["path"] for row in vorab
-                          if db_mod.is_music_added(conn, row["path"])}
-            finally:
-                conn.close()
-        if cfg.get("external_music"):
-            added_dates = _music_dates_checked(vorab, marked)
-        # Rekordbox: Praesenz-Check nur, wenn Rekordbox eingestellt/gefunden
-        # ist (siehe _rekordbox_available()) UND nicht gerade laeuft
-        # (laufendes Rekordbox riskiert eine beschaedigte master.db, siehe
-        # rekordbox.py). Laeuft es, bleibt der Cache unveraendert und die
-        # Antwort meldet running=True, damit der Client einen Hinweis-Toast
-        # zeigt statt den Cache stillschweigend veraltet zu lassen.
-        if self._rekordbox_available(cfg):
-            rekordbox_running = rekordbox_mod.is_running()
-            if not rekordbox_running:
-                for row in vorab:
-                    rekordbox_present[row["path"]] = rekordbox_mod.content_present(
-                        row["path"])
+        added_dates, rekordbox_present, rekordbox_running = \
+            self._external_presence(cfg, paths)
 
         with self.lock:
             conn = db_mod.connect(cfg)
@@ -10337,9 +10632,165 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
+    def _get_new_files(self) -> None:
+        """Neue Dateien in den Bibliotheksordnern, die die Datenbank noch nicht
+        kennt (Datei-Beobachter, app/newfiles.py). Nur lesen, kein Lock."""
+        # Die Liste gilt auch bei abgeschaltetem Beobachter: der Scan merkt neue
+        # Dateien dort ebenfalls vor (_after_scan()).
+        cfg = cfgmod.load()
+        on = bool(cfg.get("watch_library", True))
+        self._json({"ok": True, "enabled": on, "watcher": FSWATCH.status(),
+                    **NEW_FILES.snapshot()})
+
+    def _ingest_relink(self, cfg: dict, pool: list[str]) -> list[dict]:
+        """Neue Dateien, die in Wahrheit verschoben/umbenannt sind (eine Zeile
+        mit fehlender Datei passt eindeutig, jobs.find_relinks()): Zeile zieht
+        um statt eines zweiten Tracks. Pool = ALLE gelisteten neuen Dateien,
+        sonst waere die Eindeutigkeit nur je Block geprueft. Suchen (Tags
+        lesen, stat) ohne Lock, Umschreiben unter Lock, Audio-Kennung und
+        Neumessung einer anderen Aufnahme wieder ohne. Liefert kompakte
+        Zeilen [{old, new, row}] fuer applyMovedPaths()."""
+        files = []
+        for p in pool:
+            try:
+                files.append((p, os.stat(p).st_size, 0))
+            except OSError:
+                continue
+        if not files:
+            return []
+        conn = db_mod.connect(cfg)
+        try:
+            matches, hashes, _new = jobs.find_relinks(conn, cfg, files, whole=True)
+        finally:
+            conn.close()
+        if not matches:
+            return []
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                relinked = jobs.apply_relinks(conn, matches, hashes, check_audio=False)
+            finally:
+                conn.close()
+            if relinked:
+                self._rebuild(cfg)
+        if not relinked:
+            return []
+        for r in relinked:
+            if r["audio_hash"]:
+                fresh = media.audio_fingerprint(r["new"])
+                r["replaced"] = bool(fresh and fresh != r["audio_hash"])
+        replaced = [r["new"] for r in relinked if r["replaced"]]
+        if replaced:
+            try:
+                jobs.run_scan(cfg, paths=replaced, force=True)
+            except Exception as exc:                 # noqa: BLE001
+                errlog.log("ingest: andere Aufnahme neu messen", exc)
+        self._relink_followup(cfg, relinked, "neue Datei")
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                gebaut = self._compact_rows(conn, cfg, [r["new"] for r in relinked])
+            finally:
+                conn.close()
+            self._rebuild(cfg)
+        return [{"old": r["old"], "new": r["new"], "row": row}
+                for r, row in zip(relinked, gebaut)]
+
+    def _relink_followup(self, cfg: dict, relinked: list[dict], why: str) -> None:
+        """Nacharbeit nach jobs.apply_relinks() (Scan und Aufnehmen): Protokoll,
+        Music-Vormerkungen und -Index (CLAUDE.md: wer Pfade von Music-Tracks
+        umschreibt, ruft MUSIC_TAGS.moved()), Rekordbox-Pfad fuer Tracks, die
+        Rekordbox kennt (andere Aufnahme = ersetzen statt umbiegen)."""
+        for r in relinked:
+            audit_log.log("verschoben", r["new"], f"vorher {r['old']} ({why})")
+        conn = db_mod.connect(cfg)
+        try:
+            rb_known = db_mod.rekordbox_known_paths(conn)
+            in_music = set(db_mod.music_added_map(conn))
+        finally:
+            conn.close()
+        music_pairs = {r["old"]: r["new"] for r in relinked if r["new"] in in_music}
+        if music_pairs:
+            MUSIC_TAGS.moved(music_pairs)
+            MUSIC_INDEX.invalidate()
+        moves = [{"path": r["new"], "prior_path": r["old"]}
+                 for r in relinked if r["new"] in rb_known]
+        if moves and self._rekordbox_available(cfg):
+            try:
+                _rekordbox_relocate(cfg, moves,
+                                    [r["new"] for r in relinked if r.get("replaced")])
+            except Exception as exc:                 # noqa: BLE001
+                errlog.log(f"Rekordbox nach Verschiebung ({why})", exc)
+
+    def _ingest_steps(self, cfg: dict) -> dict[str, bool]:
+        """Welche Schritte das Aufnehmen neuer Dateien anbietet -- allein aus den
+        Einstellungen (Nutzervorgabe: kein eigener Einstellungsblock, was dort
+        aus ist, erscheint im Dialog gar nicht). Messen (Cutoff/Qualitaet) und
+        Lautheit immer; Regeln, Umbenennen und Schreiben nach Rekordbox nie."""
+        parts = jobs.analysis_parts(cfg)
+        return {
+            "measure": True,
+            "loudness": True,
+            "bpmkey": parts["bpmkey"],
+            "genremood": parts["genremood"],
+            "music": bool(cfg.get("external_music")),
+            "rekordbox": self._rekordbox_available(cfg),
+        }
+
+    @staticmethod
+    def _music_media_root(cfg: dict) -> str | None:
+        """Medienordner von Music.app, abgeleitet aus den Pfaden, die dort schon
+        liegen (music_added): der haeufigste Vorfahr namens "Media.localized",
+        "Media" oder "iTunes Media". Sonst die Vorgabeorte, falls vorhanden.
+        Music.app selbst gibt den Ort per AppleScript nicht heraus."""
+        names = {"Media.localized", "Media", "iTunes Media"}
+        counts: dict[str, int] = {}
+        conn = db_mod.connect(cfg)
+        try:
+            added = list(db_mod.music_added_map(conn))
+        finally:
+            conn.close()
+        for path in added[:5000]:
+            parts = path.split(os.sep)
+            for i in range(len(parts) - 1, 0, -1):
+                if parts[i] in names:
+                    root = os.sep.join(parts[:i + 1])
+                    counts[root] = counts.get(root, 0) + 1
+                    break
+        if counts:
+            return max(counts, key=counts.get)
+        home = os.path.expanduser("~/Music")
+        for cand in ("Music/Media.localized", "Music/Media", "iTunes/iTunes Media"):
+            full = os.path.join(home, cand)
+            if os.path.isdir(full):
+                return full
+        return None
+
+    def _get_new_files_plan(self) -> None:
+        """Daten fuer den Aufnehmen-Dialog: alle fertigen neuen Dateien (nicht
+        nur die ersten 200), die angebotenen Schritte (_ingest_steps()), die Zahl
+        der Worker fuer die Zeitschaetzung und -- nur mit Music.app -- welche
+        Dateien ausserhalb des Music-Medienordners liegen (Hinweis "Dateien beim
+        Hinzufuegen kopieren"). Nur lesen."""
+        cfg = cfgmod.load()
+        snap = NEW_FILES.snapshot(limit=newfiles_mod.MAX_PENDING)
+        steps = self._ingest_steps(cfg)
+        outside: list[str] = []
+        media_root = None
+        if steps["music"]:
+            media_root = self._music_media_root(cfg)
+            if media_root:
+                prefix = os.path.realpath(media_root) + os.sep
+                outside = [p for p in snap["paths"]
+                           if not os.path.realpath(p).startswith(prefix)]
+        self._json({"ok": True, "paths": snap["paths"], "steps": steps,
+                    "workers": cfgmod.worker_count(), "media_root": media_root,
+                    "outside_media": outside, "scan_running": SCAN.is_running()})
+
     def _post_settings(self) -> None:
         try:
             payload = json.loads(self._body(1_000_000).decode("utf-8"))
+            old_cfg = dict(cfgmod.load())
             cfg = settings_mod.save(payload)
         except ValueError as exc:
             self._fail(str(exc))
@@ -10351,6 +10802,17 @@ class _Handler(BaseHTTPRequestHandler):
         with self.lock:
             stats = self._reclassify(cfg)
             self._rebuild(cfg)
+        # Ordner oder Schalter geaendert: Strom nur bei anderen Ordnern neu
+        # (neue Ordner gleicht der Beobachter selbst ab), Endungen/
+        # ausgeschlossene Ordner gleicht NEW_FILES ab.
+        def _fswatch_settings() -> None:
+            FSWATCH.refresh()
+            NEW_FILES.settings_changed(old_cfg, cfg)
+        threading.Thread(target=_fswatch_settings, name="fswatch-refresh",
+                         daemon=True).start()
+        # Regeln/Wortlisten der Auffaelligkeiten geaendert: im Hintergrund neu pruefen.
+        threading.Thread(target=_recheck_tags_if_new, args=(cfg, 2),
+                         name="tagcheck", daemon=True).start()
         self._json({"ok": True, "values": settings_mod.current(cfg),
                     "extensions": cfgmod.allowed_extensions(cfg), **stats})
 
@@ -11097,7 +11559,12 @@ class _Handler(BaseHTTPRequestHandler):
             skip_loudness=bool(payload.get("skip_loudness")),
             recheck_tag_issues=bool(payload.get("recheck_tags")),
             genremood=bool(payload.get("genremood")),
+            genremood_parts=({k for k in ("bpmkey", "genremood") if payload.get("parts", {}).get(k)}
+                             if isinstance(payload.get("parts"), dict) else None),
             on_tags_written=lambda path, fields: _scan_tags_written(cfg, path, fields),
+            # Neue Dateien nimmt nur "Neue Dateien" auf (/api/new-files/ingest),
+            # der Scan merkt sie vor (_after_scan()) -- eine Kette fuer alle Wege.
+            defer_new=True,
         )
         if not started:
             self._fail("Scan konnte nicht gestartet werden", 409)
@@ -11135,6 +11602,17 @@ class _Handler(BaseHTTPRequestHandler):
         """Wartet auf das Ende des Scans und backt den Report neu."""
         while SCAN.is_running():
             time.sleep(0.4)
+        result = SCAN.state.get("finished") or {}
+        try:
+            NEW_FILES.add_found(result.get("deferred_new") or [])
+        except Exception as exc:                     # noqa: BLE001
+            errlog.log("scan: neue Dateien vormerken", exc)
+        relinked = result.get("relinked") or []
+        if relinked:
+            try:
+                self._relink_followup(cfg, relinked, "Scan")
+            except Exception as exc:                 # noqa: BLE001
+                errlog.log("scan: Nacharbeit nach Verschiebung", exc)
         if not SCAN.state.get("error"):
             # Laeuft ohnehin schon im Hintergrund-Thread: hier wird der
             # vorgemerkte Bau gleich zu Ende gefuehrt, damit ein Fehler im
@@ -11250,6 +11728,10 @@ def serve(console, port: int = 8756, open_browser: bool = True) -> int:
     stemjob_mod.cleanup_all()
     threading.Thread(target=_backfill_cover_hashes_bg, args=(cfg,),
                      name="cover-hash-backfill", daemon=True).start()
+    threading.Thread(target=_recheck_tags_if_new, args=(cfg,),
+                     name="tagcheck", daemon=True).start()
+    threading.Thread(target=_start_fswatch, args=(cfg,),
+                     name="fswatch-start", daemon=True).start()
 
     url = f"http://127.0.0.1:{port}/tracktab.html"
     console.print(f"[bold green]Report läuft:[/bold green] {url}")
@@ -11268,6 +11750,12 @@ def serve(console, port: int = 8756, open_browser: bool = True) -> int:
     finally:
         _HTTPD = None
         httpd.server_close()
+        # Beobachter zuerst: er schreibt beim Anhalten die Nummer der letzten
+        # weitergegebenen Meldung, der naechste Start holt ab dort nach.
+        try:
+            FSWATCH.stop()
+        except Exception as exc:                       # noqa: BLE001
+            console.print(f"[dim]Datei-Beobachter beim Beenden: {exc}[/dim]")
         # Vorgemerkte Tag-Aenderungen fuer Music.app jetzt abschicken: die
         # Vormerkung liegt nur im Speicher und waere mit dem Prozess weg
         # (Beenden innerhalb des Sammelfensters von _MusicTagSync).

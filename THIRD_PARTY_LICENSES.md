@@ -90,6 +90,8 @@ Texte, die ein Paket nicht selbst mitbringt (flatbuffers, SQLCipher), liegen von
 
 Die Laufzeit des Pakets (CPython) steht unter der PSF-Lizenz 2.0 (Text samt Copyright-Vermerken in `licenses/python/CPython-<Version>/`). Sie stammt aus Homebrew (`python@3.14`) und bringt drei Bibliotheken mit, die nicht in CPythons eigenem Lizenztext stehen: **mpdecimal** (BSD-2-Clause, Modul `decimal`, Text in [licenses/native/mpdecimal/](licenses/native/mpdecimal/)), **zstd** (BSD-3-Clause, wahlweise GPL-2.0, Modul `compression.zstd`, Text in [licenses/native/zstd/](licenses/native/zstd/)) und **SQLite** (gemeinfrei, Modul `sqlite3`, <https://sqlite.org/copyright.html>). Zum Bündeln dient **PyInstaller** (GPL-2.0-oder-später mit Ausnahme, die die Weitergabe der damit gebauten Programme erlaubt; reines Build-Werkzeug, nicht Teil der App).
 
+Der Datei-Beobachter (`app/fswatch.py`) spricht **FSEvents** aus `CoreServices.framework` und Grand Central Dispatch aus `libSystem` direkt über Pythons `ctypes` an. Beide sind Systembibliotheken von macOS (wie Accelerate oben), werden nicht gebündelt und brauchen keinen eigenen Lizenzeintrag; dafür gibt es bewusst kein zusätzliches Python-Paket (`pyobjc-framework-FSEvents`, `watchdog`).
+
 ## 4. Oberfläche und übernommener Code
 
 | Bestandteil | Lizenz | Quelle |

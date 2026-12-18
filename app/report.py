@@ -148,6 +148,10 @@ def iter_payload(rows, cfg: dict, ignored: set[str] | None = None,
             "lra": round(r["lra_lu"] or 0.0, 1),
             "sz": int(r["size"] or 0),
             "hs": r["file_hash"] or "",
+            # Audio-Kennung ohne Tags (media.audio_fingerprint()), fuer die
+            # Duplikatpruefung im Client gekuerzt: 16 Hex-Zeichen = 64 Bit
+            # reichen fuer Gleichheit innerhalb einer Bibliothek.
+            "ah": (r["audio_hash"] or "")[:16],
             "rs": reasons,
             "sp": spectrum,
             "ti": tag_issues,

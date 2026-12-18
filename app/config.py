@@ -224,6 +224,9 @@ def defaults() -> dict:
         "extensions": [".mp3", ".aif", ".aiff"],
         "exclude_dirs": [".git"],
         "min_duration_s": 30.0,
+        # Datei-Beobachter (app/fswatch.py, app/newfiles.py): neue Dateien in
+        # den Bibliotheksordnern ueber macOS' FSEvents erkennen, ohne Scan.
+        "watch_library": True,
 
         # Beim Bibliothek-Scan automatisch das in Music.app hinterlegte
         # Cover uebernehmen, wenn eine neue Datei noch keins hat (und bei

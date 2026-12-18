@@ -1151,6 +1151,8 @@ body[data-drops="on"] #dropsPanel { display:block; }
 #scanLine.warn { color:var(--susp); }
 #scanLine .phase { color:var(--fg); font-weight:600; }
 #scanLine .nums { font-variant-numeric:tabular-nums; }
+#scanLine .nfhint { color:var(--fg); display:inline-flex; align-items:center; gap:6px; }
+#scanLine .nfhint .btnicon { color:var(--accent); }
 .bar { display:inline-block; width:220px; height:6px; border-radius:3px;
        background:var(--line); overflow:hidden; flex:none; }
 .bar i { display:block; height:100%; background:var(--accent); border-radius:3px; transition:width .3s; }
@@ -1761,6 +1763,17 @@ body.overlay-open { overflow:hidden; }
 .rbpushlist .rbpushname { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .rbpushlist small { flex:0 0 auto; color:var(--fake); }
 .rbpushlist small.same { color:var(--dim); }
+.scanbox { max-width:600px; width:100%; }
+.scantabs { display:flex; width:100%; margin:4px 0 6px; }
+.scantabs .lsbtn { flex:1 1 0; justify-content:center; }
+.scansec { color:var(--dim); font-size:12px; margin:16px 0 2px; }
+.scanintro { color:var(--dim); font-size:12px; line-height:1.45; margin:10px 0 0; }
+.optrow.locked .toggle { opacity:.55; pointer-events:none; }
+.optrow .optlock { color:var(--dim); display:inline-flex; margin-right:6px; }
+.scanfoot { display:flex; align-items:center; gap:12px; margin-top:14px; }
+.scanfoot .confirmbtns { margin-top:0; margin-left:auto; }
+.ingestestimate { color:var(--dim); font-size:13px; }
+#scanLine .nfcancel { margin-left:8px; }
 .mytaglist .mytagrow { display:flex; align-items:center; gap:10px; padding:7px 10px;
   border-bottom:1px solid var(--line); }
 .mytaglist .mytagrow:last-child { border-bottom:none; }
@@ -2490,7 +2503,9 @@ button.view.on span { color:var(--accent); }
 .tiptip { position:fixed; z-index:200; pointer-events:none; max-width:280px;
   background:var(--fg); color:var(--card); border-radius:6px; padding:5px 9px;
   font-size:12px; line-height:1.35; opacity:0; transform:translateY(2px);
-  transition:opacity .12s ease, transform .12s ease; }
+  transition:opacity .12s ease, transform .12s ease;
+  /* Lange Woerter ohne Leerzeichen (Pfade, URLs) umbrechen statt ueberlaufen. */
+  overflow-wrap:anywhere; }
 .tiptip.show { opacity:1; transform:none; }
 .tiptip b { display:block; font-weight:500; }
 .tiptip span { display:block; opacity:.75; margin-top:1px; }
@@ -2599,6 +2614,50 @@ table.trk > tbody > tr.detail .grid {
 table.trk > tbody > tr.row.expanded:hover + tr.detail .grid {
   --edge-l:inset 1px 0 0 0 var(--stickyline); --edge-b:inset 0 -1px 0 0 var(--stickyline); }
 
+/* Zeilen-Rahmen: Zeilen-Hinweise (rowFlags() in app.js, Farbe --rf am <tr>
+   aus der --dc-*-Palette, mit Etikett) und ausgewaehlte bzw. angeklickte
+   Zeilen (.picked, .kbcursor; Designfarbe --accent, ohne Etikett) teilen sich denselben Rahmen ueber
+   --rframe. Gezeichnet ueber die Kanten-Variablen der Karte, damit Rundung,
+   Hover, fixierte Spalten und aufgeklappte Detailzeile weiter stimmen.
+   Auswahl geht vor (steht spaeter, gleiche Spezifitaet). Toenung und mehr
+   Luft oben (fuer das Etikett) nur bei Hinweisen. Die gerade abgespielte
+   Zeile (.nowplaying) bekommt bewusst KEINEN Rahmen, nur ihr Symbol
+   (Nutzervorgabe). */
+table.trk > tbody > tr.row.rowflag { --rframe:var(--rf); }
+table.trk > tbody > tr.detail.rowflag-cont { --rframe:var(--rf); }
+table.trk > tbody > tr.row:is(.picked, .kbcursor),
+table.trk > tbody > tr.row:is(.picked, .kbcursor).expanded + tr.detail { --rframe:var(--accent); }
+table.trk > tbody > tr.row:is(.rowflag, .picked, .kbcursor) > td,
+table.trk > tbody > tr.row:is(.rowflag, .picked, .kbcursor):hover > td {
+  --edge-t:inset 0 2px 0 0 var(--rframe); --edge-b:inset 0 -2px 0 0 var(--rframe); }
+table.trk > tbody > tr.row:is(.rowflag, .picked, .kbcursor) > td:first-child,
+table.trk > tbody > tr.row:is(.rowflag, .picked, .kbcursor):hover > td:first-child { --edge-l:inset 2px 0 0 0 var(--rframe); }
+table.trk > tbody > tr.row:is(.rowflag, .picked, .kbcursor) > td:last-child,
+table.trk > tbody > tr.row:is(.rowflag, .picked, .kbcursor):hover > td:last-child { --edge-r:inset -2px 0 0 0 var(--rframe); }
+table.trk > tbody > tr.row:is(.rowflag, .picked, .kbcursor).expanded > td { --edge-b:0 0 transparent; }
+table.trk > tbody > tr.row:is(.rowflag, .picked, .kbcursor).expanded > td.links { --edge-b:inset 0 -2px 0 0 var(--rframe); }
+table.trk > tbody > tr.detail.rowflag-cont .grid,
+table.trk > tbody > tr.row:is(.picked, .kbcursor).expanded + tr.detail .grid,
+table.trk > tbody > tr.row:is(.rowflag, .picked, .kbcursor).expanded:hover + tr.detail .grid {
+  --edge-l:inset 2px 0 0 0 var(--rframe); --edge-b:inset 0 -2px 0 0 var(--rframe); }
+table.trk > tbody > tr.row.rowflag > td,
+table.trk > tbody > tr.row.rowflag:hover > td { --rowgap:12px; padding-top:26px; }
+table.trk > tbody > tr.row.rowflag:not(.picked):not(.kbcursor):not(.expanded) {
+  --rowtint:color-mix(in srgb, var(--rf) 7%, transparent); }
+.rowflag-tags { position:absolute; top:0; left:0; z-index:1; display:flex; gap:4px;
+  white-space:nowrap; pointer-events:none; }
+.rowflag-tag { pointer-events:auto; display:inline-flex; align-items:center; gap:5px;
+  margin:0; padding:3px 10px 4px 9px; border:0; border-radius:8px 0 8px 0;
+  background:var(--rf); color:#fff; font:inherit; font-size:11.5px; font-weight:700;
+  line-height:1.2; cursor:pointer; }
+.rowflag-tag + .rowflag-tag { border-radius:0 0 8px 8px; }
+.rowflag-tag:not([data-rowflag]) { cursor:default; }
+.rowflag-tag:hover { filter:brightness(1.08); }
+.rowflag-tag svg { width:12px; height:12px; flex:none; }
+/* Dunkles Design: die Palette ist dort hell, weisse Schrift saeuft ab. */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .rowflag-tag { color:var(--card); } }
+:root[data-theme="dark"] .rowflag-tag { color:var(--card); }
+
 /* Gruppenkopf (nach Album gruppieren, Duplikate): etwas mehr Luft nach oben,
    damit die Gruppen sich voneinander absetzen. */
 table.trk > tbody > tr.albumgroup > td { --rowgap:14px; padding:7px 10px; }
@@ -2621,6 +2680,40 @@ table.trk > tbody > tr.albumgroup.dupgroup > td { padding:10px 12px; --r-bot:0px
 table.trk > tbody > tr.albumgroup.dupgroup.dupclosed > td { --r-bot:10px; cursor:pointer; }
 table.trk > tbody > tr.row.dupmember > td { --rowgap:0px; --r-top:0px; --r-bot:0px; }
 table.trk > tbody > tr.row.dupmember.duplast > td { --r-bot:10px; }
+/* Linien zwischen den Kopien: je Naht genau EINE Linie. Kopien ohne Rahmen
+   (nicht markiert) und der Gruppenkopf geben ihre Unterkante ab, die Naht
+   zeichnet die Oberkante der Zeile darunter. Eine markierte Kopie (2 px
+   Designfarbe) behaelt ihre Unterkante, dann entfaellt die graue Oberkante
+   der naechsten -- ausser die ist ebenfalls markiert, dann gilt deren
+   Oberkante. Rahmen = inset-Schatten, kein Layout-Versatz. Mitten in der
+   Karte keine Rundung: auch nicht unten an einer aufgeklappten Kopie
+   ("Öffnen" und Detailzeile runden sonst die Karte ab). */
+table.trk > tbody > tr.albumgroup.dupgroup:not(.dupclosed) > td { --edge-b:0 0 transparent; }
+table.trk > tbody > tr.row.dupmember:not(.duplast):not(.picked, .kbcursor) > td,
+table.trk > tbody > tr.row.dupmember:not(.duplast):not(.picked, .kbcursor):hover > td,
+table.trk > tbody > tr.row.dupmember:not(.duplast):not(.picked, .kbcursor).expanded > td.links,
+table.trk > tbody > tr.row.dupmember:not(.duplast):not(.picked, .kbcursor).expanded:hover > td.links,
+table.trk > tbody > tr.row.dupmember:not(.duplast):not(.picked, .kbcursor).expanded + tr.detail .grid,
+table.trk > tbody > tr.row.dupmember:not(.duplast):not(.picked, .kbcursor).expanded:hover + tr.detail .grid,
+table.trk > tbody > tr.row.dupmember:is(.picked, .kbcursor):has(+ tr.row.dupmember:is(.picked, .kbcursor)) > td,
+table.trk > tbody > tr.row.dupmember:is(.picked, .kbcursor):has(+ tr.row.dupmember:is(.picked, .kbcursor)):hover > td,
+table.trk > tbody > tr.row.dupmember:is(.picked, .kbcursor).expanded:has(+ tr.detail + tr.row.dupmember:is(.picked, .kbcursor)) > td.links,
+table.trk > tbody > tr.row.dupmember:is(.picked, .kbcursor).expanded:has(+ tr.detail + tr.row.dupmember:is(.picked, .kbcursor)):hover > td.links,
+table.trk > tbody > tr.row.dupmember:is(.picked, .kbcursor).expanded + tr.detail:has(+ tr.row.dupmember:is(.picked, .kbcursor)) .grid {
+  --edge-b:0 0 transparent; }
+table.trk > tbody > tr.row.dupmember:is(.picked, .kbcursor) + tr.row.dupmember:not(.picked, .kbcursor) > td,
+table.trk > tbody > tr.row.dupmember:is(.picked, .kbcursor) + tr.row.dupmember:not(.picked, .kbcursor):hover > td,
+table.trk > tbody > tr.row.dupmember:is(.picked, .kbcursor).expanded + tr.detail + tr.row.dupmember:not(.picked, .kbcursor) > td,
+table.trk > tbody > tr.row.dupmember:is(.picked, .kbcursor).expanded + tr.detail + tr.row.dupmember:not(.picked, .kbcursor):hover > td {
+  --edge-t:0 0 transparent; }
+/* Hover auf einer unmarkierten Kopie: ihre Unterkante ist die Oberkante der
+   naechsten Zeile -- die nimmt dann die Hover-Farbe an (ausser sie ist
+   markiert, dann bleibt deren Designfarbe). */
+table.trk > tbody > tr.row.dupmember:not(.duplast):not(.picked, .kbcursor):hover + tr.row.dupmember:not(.picked, .kbcursor) > td,
+table.trk > tbody > tr.row.dupmember:not(.duplast):not(.picked, .kbcursor).expanded:hover + tr.detail + tr.row.dupmember:not(.picked, .kbcursor) > td {
+  --edge-t:inset 0 1px 0 0 var(--stickyline); }
+table.trk > tbody > tr.row.dupmember:not(.duplast).expanded > td.links { --r-bot:0px; }
+table.trk > tbody > tr.row.dupmember:not(.duplast).expanded + tr.detail .grid { border-radius:0; }
 tr.row.dupkept:not(:hover):not(.picked) { --rowtint:var(--ok-bg); }
 table.trk > tbody > tr.row.dupmember > td.dupdiff {
   --rowtint:color-mix(in srgb, var(--susp-bg) 75%, transparent); }

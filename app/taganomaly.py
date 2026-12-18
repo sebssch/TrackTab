@@ -24,6 +24,12 @@ from pathlib import Path
 
 from . import tags as tags_mod
 
+# Stand der Erkennung. Hoeher setzen, wenn sich die Regeln in detect() aendern
+# (neuer Code, andere Schwelle): beim naechsten Start prueft der Server alle
+# bekannten Dateien einmal im Hintergrund neu (server._recheck_tags_if_new()).
+# Ersetzt den frueheren Schalter "Auffaelligkeiten neu pruefen" im Scan-Dialog.
+VERSION = 1
+
 # Dieselbe Endungs-Routing wie tags.py -- dort privat, hier dupliziert statt
 # auf die Unterstrich-Namen eines fremden Moduls zuzugreifen.
 _ID3_LIKE_SUFFIXES = (".mp3", ".wav", ".aiff", ".aif")
@@ -174,6 +180,17 @@ _RULE_CODES = {
     "tagwatch_trackno": TRACKNO_IN_TITLE, "tagwatch_remix": REMIX_NOTATION,
     "tagwatch_case": CASE_ALL, "tagwatch_quotes": TYPO_QUOTES,
 }
+
+
+def stamp(cfg: dict) -> str:
+    """Stand, an dem die gespeicherten Auffaelligkeiten haengen: VERSION plus
+    alle Einstellungen, die detect() liest (Regeln, Wortlisten, Ziel-
+    Schreibweisen). Aendert sich einer davon, prueft der Server alle Dateien
+    neu (server._recheck_tags_if_new())."""
+    import hashlib
+    keys = sorted(set(_RULE_DEFAULTS) | set(_LIST_KEYS) | set(_CHOICES))
+    blob = json.dumps({k: cfg.get(k) for k in keys}, sort_keys=True, default=str)
+    return f"{VERSION}|{hashlib.sha1(blob.encode('utf-8')).hexdigest()[:12]}"
 
 
 def enabled_issues(issues: list[dict], cfg: dict) -> list[dict]:

@@ -1668,6 +1668,8 @@ const ICONS = {
   database: SVG(LUCIDE_ICONS["database"]),
   chartColumn: SVG(LUCIDE_ICONS["chart-column"]),
   databaseArrowDown: SVG(LUCIDE_ICONS["database-arrow-down"]),
+  // Neue Dateien aufnehmen (Datei-Beobachter) -- Vorschlag, Tausch nur hier.
+  newFiles: SVG(LUCIDE_ICONS["file-plus"]),
   databaseBackup: SVG(LUCIDE_ICONS["database-backup"]),
   bookDown: SVG(LUCIDE_ICONS["book-down"]),
   // Einstellungen: "Zuruecksetzen" (Vorschlag, Tausch nur hier) und das ?
@@ -5603,6 +5605,7 @@ function markTreeActive() {
 
 function updateCards() {
   cardsRev++;
+  syncDupGroups();
   // Die frueheren Verdikt-Schaltflaechen ueber der Suche sind entfallen: die
   // feste Ordnergruppe "Pruef listen" im Seitenbaum (db._SYSTEM_PLAYLISTS)
   // leistet dasselbe an einer Stelle statt an zweien, und fuer eine
@@ -6046,6 +6049,9 @@ async function initStorage() {
       document.getElementById("btnReplace").hidden = false;
       await syncMarks({djLater: true});
       loadPlaylistLinks().then(() => setTimeout(syncAllLinks, 3000));
+      // Neue Dateien in den Bibliotheksordnern (Datei-Beobachter); der erste
+      // Abgleich nach einem Neustart laeuft im Server, daher kurz versetzt.
+      setTimeout(pollNewFiles, 1500);
       // Laeuft noch eine Vocal-Analyse (vor dem Neuladen gestartet), ihren Fortschritt zeigen.
       djResumeVocals();
       fetch("/api/settings").then(r => r.json()).then(s => {
@@ -6255,9 +6261,29 @@ function searchFullText() {
 }
 function syncSearchQuery() { state.q = searchFullText().toLowerCase(); }
 // Text in /Parameter-Ausdruecke (Badges) und uebrigen freien Text zerlegen.
+// Kleinschreibung mit Positionszuordnung: manche Zeichen werden dabei laenger
+// ("\u0130" -> "i\u0307"), dann passen Positionen im kleingeschriebenen Text
+// nicht mehr zum Original. map[k] = Position im Original zu Position k.
+function lowerWithMap(text) {
+  const lower = text.toLowerCase();
+  if (lower.length === text.length) return {lower, map: null};
+  let out = "";
+  const map = [];
+  let pos = 0;
+  for (const ch of text) {
+    const lc = ch.toLowerCase();
+    for (let k = 0; k < lc.length; k++) map.push(pos);
+    out += lc;
+    pos += ch.length;
+  }
+  map.push(pos);
+  return {lower: out, map};
+}
 function splitSearchText(text) {
-  const {filters} = parseSearchQuery(text.toLowerCase());
-  const ranges = filters.map(f => [f.start, f.end]).sort((x, y) => x[0] - y[0]);
+  const {lower, map} = lowerWithMap(text);
+  const {filters} = parseSearchQuery(lower);
+  const back = k => (map ? map[k] : k);
+  const ranges = filters.map(f => [back(f.start), back(f.end)]).sort((x, y) => x[0] - y[0]);
   const chips = ranges.map(([st, en]) => text.slice(st, en).trim()).filter(Boolean);
   let rest = "", pos = 0;
   for (const [st, en] of ranges) { rest += text.slice(pos, st) + " "; pos = en; }
@@ -7567,7 +7593,17 @@ function tokenizeSearch(q) {
       continue;
     }
     if (q[i] === "(") {
-      const close = q.indexOf(")", i + 1);
+      // Schliessende Klammer nur ausserhalb von Anfuehrungszeichen: ein Pfad
+      // wie "…/Ease My Mind (Odd Mob Remix).mp3" in einer ODER-Gruppe
+      // (revealDupMatches()) beendete die Gruppe sonst mitten im Wert.
+      let close = -1;
+      for (let k = i + 1, inQ = false; k < q.length; k++) {
+        if (isQuote(q[k])) inQ = !inQ;
+        else if (q[k] === ")" && !inQ) { close = k; break; }
+      }
+      // Offenes Anfuehrungszeichen in der Gruppe (waehrend des Tippens): nicht
+      // den ganzen Rest schlucken, sondern wie frueher an der ersten ")" enden.
+      if (close === -1) close = q.indexOf(")", i + 1);
       const inner = q.slice(i + 1, close === -1 ? q.length : close);
       i = close === -1 ? q.length : close + 1;
       const pt = toks[toks.length - 1];
@@ -7606,7 +7642,9 @@ function tokenizeSearch(q) {
       }
     }
     if (word[0] === "/") {
-      const name = word.slice(1).replace(/ü/g, "ue");
+      // Kleinschreibung hier selbst: chipLabel() zerlegt auch den Originaltext
+      // ("/Pfad"), der sonst als Wert statt als Parameter gelesen wuerde.
+      const name = word.slice(1).toLowerCase().replace(/ü/g, "ue");
       if (ALIAS_LOOKUP.has(name)) { toks.push({type: "param", word: name, start, end: j}); continue; }
     }
     toks.push({type: "value", start, end: j, values: [{text: word, phrase: false}]});
@@ -8033,7 +8071,17 @@ function matchesParsedQuery(r, parsed) {
 }
 
 const FLAG_CHIP_KEYS = {ig: "views.ignored", cv: "col.cover", im: "col.in_music", rb: "col.rekordbox", hc: "col.hot_cues", tw: "flag.tempo_change"};
-function chipLabel(f) {
+// Pfad-Werte im Chip nur als Dateiname mit ".../" davor -- der volle Pfad
+// steht im Tooltip (title = Suchtext). Endet der Wert auf "/" (Ordner),
+// bleibt dessen letzter Name stehen.
+function pathChipRaw(values) {
+  const short = text => {
+    const parts = String(text || "").split("/").filter(Boolean);
+    return parts.length > 1 ? `…/${parts[parts.length - 1]}` : text;
+  };
+  return valuesLabel(values.map(v => ({...v, text: short(v.text)})));
+}
+function chipLabel(f, orig) {
   const name = f.kind === "exclude" ? t("search.chip.exclude")
     : f.kind === "ext" ? t("field.file")
     : f.kind === "contains" ? t("search.chip.contains")
@@ -8041,7 +8089,18 @@ function chipLabel(f) {
     : FIELD_LABELS[f.field];
   // "/Ausgeblendet" ist ein Schalter ohne Wert -- ein ": " mit nichts
   // dahinter waere nur Rauschen im Chip.
-  const label = f.kind === "flag" ? name : `${name}: ${f.raw}`;
+  // Pfad: Werte aus dem Originaltext (Schreibweise der Datei), nicht aus dem
+  // kleingeschriebenen Suchtext. Das Wert-Element, das im kleingeschriebenen
+  // Text am Ende des Filters steht, hat im Original dieselbe Nummer
+  // (Kleinschreibung aendert keine Trenn-/Klammerzeichen).
+  let origVals = null;
+  if (f.kind === "field" && f.field === "p" && orig) {
+    const idx = tokenizeSearch(lowerWithMap(orig).lower).findIndex(tk => tk.type === "value" && tk.end === f.end);
+    const tok = idx >= 0 ? tokenizeSearch(orig)[idx] : null;
+    if (tok && tok.type === "value") origVals = tok.values;
+  }
+  const raw = f.kind === "field" && f.field === "p" ? pathChipRaw(origVals || f.values) : f.raw;
+  const label = f.kind === "flag" ? name : `${name}: ${raw}`;
   return f.negate ? `${t("search.chip.negate_prefix")} ${label}` : label;
 }
 // Zeigt erkannte Suchparameter als entfernbare Chips unter der Suchleiste --
@@ -8061,8 +8120,8 @@ function renderSearchChips() {
   const defaultChips = ACTIVE_DEFAULT_FILTERS.map(f =>
     `<span class="chip searchchip defaultchip${sel("d:" + f.defaultId)}" data-defaultchip="${f.defaultId}" title="${esc(t("search.chip.default_title"))}">${esc(chipLabel(f))}<span class="rm">×</span></span>`).join("");
   const queryChips = SEARCH_CHIP_TEXTS.map((text, i) => {
-    const f = parseSearchQuery(text.toLowerCase()).filters[0];
-    return `<span class="chip searchchip${sel("q:" + i)}" data-qchip="${i}" title="${esc(text)}">${esc(f ? chipLabel(f) : text)}<span class="rm">×</span></span>`;
+    const f = parseSearchQuery(lowerWithMap(text).lower).filters[0];
+    return `<span class="chip searchchip${sel("q:" + i)}" data-qchip="${i}" title="${esc(text)}">${esc(f ? chipLabel(f, text) : text)}<span class="rm">×</span></span>`;
   }).join("");
   box.innerHTML = defaultChips + queryChips;
   syncAdvSearch();
@@ -8357,7 +8416,7 @@ function albumGroupKeyExact(r) {
 //
 // Zwei Signale, ueber Union-Find zu Gruppen verschmolzen:
 //  - exakter Datei-Hash (hs): sichere Kopie, auch bei anderem Pfad/Tag.
-//  - lockerer Schluessel aus Interpret+Titel (dupArtistKey()/dupTitleKey(),
+//  - lockerer Abgleich aus Interpret+Titel (dupArtistSet()/dupTitleKey(),
 //    Regeln dort), innerhalb dessen Dauer +-DUP_DURATION_TOLERANCE_S:
 //    erkennt Qualitaets-Varianten (z.B. MP3 128 + FLAC) und dasselbe Lied auf
 //    Single und Sampler, die nie denselben Hash haben. 3 s wie bei openDJ.
@@ -8374,6 +8433,79 @@ function albumGroupKeyExact(r) {
 // die ganze Bibliothek, quadratisch nur innerhalb eines Interpret+Titel-
 // Buckets (typischerweise 2-4 Zeilen).
 let dupGroupsDirty = false;
+
+// ── Zeilen-Hinweise ─────────────────────────────────────────────────────
+// Allgemeiner Hinweis an einer ganzen Tabellenzeile (Haupttabelle und
+// Einzelpruefungen): Rahmen + leichte Toenung in einer Palettenfarbe und ein
+// Etikett auf dem oberen Rand links. Ein neuer Hinweis = ein Anbieter in
+// ROW_FLAG_PROVIDERS, sonst nichts:
+//   r -> null | {id, tone, label, title?, hint?, icon?, action?}
+// tone = Name aus der --dc-*-Palette (purple, red, orange, blue, ...), damit
+// hell/dunkel ohne eigene Farben stimmen. action = Schluessel in
+// ROW_FLAG_ACTIONS (Klick aufs Etikett, bekommt die Zeile). Mehrere Hinweise
+// stehen nebeneinander, Rahmen und Toenung nimmt der erste. Anbieter laufen
+// bei jedem Zeichnen je Zeile -- teure Pruefungen selbst merken (siehe
+// dupLibraryMatches()).
+const ROW_FLAG_PROVIDERS = [];
+const ROW_FLAG_ACTIONS = {};
+function rowFlags(r) {
+  const out = [];
+  for (const p of ROW_FLAG_PROVIDERS) { const f = p(r); if (f) out.push(f); }
+  return out;
+}
+// Klasse + Stil fuer das <tr>; --rf traegt die Farbe auch in die Detailzeile
+// (rowFlagCarry()).
+function rowFlagTrAttrs(flags) {
+  if (!flags.length) return {cls: "", style: ""};
+  const tone = flags[0].tone || "purple";
+  return {cls: " rowflag", style: ` style="--rf:var(--dc-${tone});"`};
+}
+// Etiketten, gehoeren in die erste Zelle (td.sel, klebt links). key = Kennung
+// der Zeile fuer rowFlagRow() (Index in DATA bzw. _id der Einzelpruefung).
+function rowFlagTagsHtml(flags, key) {
+  if (!flags.length) return "";
+  return `<span class="rowflag-tags">${flags.map(f => `<button type="button" class="rowflag-tag"${
+    f.tone ? ` style="--rf:var(--dc-${f.tone});"` : ""}${
+    f.action ? ` data-rowflag="${esc(f.action)}" data-rowflag-key="${esc(String(key))}"` : ""}${
+    f.title ? ` title="${esc(f.title)}"` : ""}${f.hint ? ` data-tip-hint="${esc(f.hint)}"` : ""}>${
+    f.icon || ""}<span>${esc(f.label)}</span></button>`).join("")}</span>`;
+}
+function rowFlagRow(el) {
+  const key = el.dataset.rowflagKey;
+  if (el.closest("#dropList")) return drops.find(d => String(d._id) === key) || null;
+  return DATA[+key] || null;
+}
+function runRowFlag(el) {
+  const run = ROW_FLAG_ACTIONS[el.dataset.rowflag];
+  const r = rowFlagRow(el);
+  if (run && r) run(r, el);
+}
+// Aufgeklappt: Detailzeile setzt Rahmen und Farbe der Zeile fort.
+function rowFlagCarry(tr, det) {
+  if (!tr.classList.contains("rowflag")) return;
+  det.classList.add("rowflag-cont");
+  det.style.setProperty("--rf", tr.style.getPropertyValue("--rf"));
+}
+// Index der letzten Berechnung (Hash/Audio/Titel -> Zeilen), fuer
+// dupLibraryMatches() -- die Einzelpruefungen pruefen dagegen, ohne neu zu clustern.
+let DUP_INDEX = null;
+// Vorgemerktes Neuclustern nachholen. Laeuft in render() UND updateCards():
+// die Zaehler im Baum/Kopf werden oft vor render() gerechnet und saehen sonst
+// noch die alten Gruppen.
+function syncDupGroups() {
+  if (!dupGroupsDirty) return;
+  computeDuplicateGroups();
+  dupGroupsDirty = false;
+  // Die Hinweise "Bereits in Bibliothek" haengen am Index -- nach jeder
+  // Neuberechnung neu zeichnen (gebuendelt, nicht mitten in einem laufenden
+  // renderDrops(), das selbst hierher kommt). drops ist erst weiter unten
+  // deklariert; dupGroupsDirty wird aber nur nach dem Laden gesetzt.
+  if (drops.length && !dropsRedrawQueued) {
+    dropsRedrawQueued = true;
+    setTimeout(() => { dropsRedrawQueued = false; renderDrops(); }, 0);
+  }
+}
+let dropsRedrawQueued = false;
 
 // Beste Kopie einer Duplikat-Gruppe zuerst (Muster aus openDJ dupes::rank):
 // vorhandene Datei vor fehlender, hoehere tatsaechliche Qualitaet (dupQuality()), vollstaendigere Tags, bereits in
@@ -8431,7 +8563,8 @@ function buildDupGroupInfo() {
     for (const [k, sig] of Object.entries(DUP_DIFF_SIG))
       if (new Set(members.map(sig)).size > 1) diff.add(k);
     const sameFile = members.every(r => r.hs && r.hs === members[0].hs);
-    DUP_GROUPS.set(gid, {members, best: members[0], diff, sameFile});
+    const sameAudio = !sameFile && members.every(r => r.ah && r.ah === members[0].ah);
+    DUP_GROUPS.set(gid, {members, best: members[0], diff, sameFile, sameAudio});
   }
 }
 // Duplikate sind unabhaengig von Merklisten/Playlisten: jede erkannte Kopie zaehlt.
@@ -8573,6 +8706,8 @@ function dupGroupHeaderHtml(gid, span) {
   const open = !collapsible || DUP_OPEN_GROUPS.has(gid);
   const diffCols = [...g.diff].filter(k => k !== "a" && k !== "t").map(dupColLabel);
   const sub = g.sameFile ? `<span class="dupsame">${esc(t("dup.same_file"))}</span>`
+    : g.sameAudio ? `<span class="dupsame">${esc(t("dup.same_audio"))}</span>${
+      diffCols.length ? " · " + esc(t("dup.differs_in", {fields: diffCols.join(", ")})) : ""}`
     : diffCols.length ? esc(t("dup.differs_in", {fields: diffCols.join(", ")}))
     : esc(t("dup.differs_path"));
   const restCount = live.filter(r => !r.gone && !dupIsKept(r)).length;
@@ -8620,6 +8755,9 @@ const DUP_OPEN_GROUPS = new Set();
 // "feat."-Teil im Titel: bis zur naechsten Klammer, " - " oder zum Ende.
 const DUP_FEAT_RE = /\s*[(\[]?\s*\b(?:feat\.?|ft\.?|featuring)\s+[^()\[\]]*?(?=[()\[\]]|\s-\s|$)[)\]]?/g;
 const DUP_ORIGINAL_RE = /\s*(?:[(\[]|\s-)\s*original(?:\s+(?:mix|version))?\s*(?:[)\]]|$)/g;
+// Dauer-Spielraum fuer den Abgleich ueber Interpret+Titel (3 s wie openDJ),
+// gilt fuer computeDuplicateGroups() und dupLibraryMatches().
+const DUP_DURATION_TOLERANCE_S = 3.0;
 // Trenner mehrerer Interpreten; die Teile werden sortiert ("A & B" = "B & A").
 const DUP_ARTIST_SPLIT_RE = /\s+(?:&|and|x|vs\.?|\+)\s+|\s*[&,;\/+]\s*/;
 function dupFold(s) {
@@ -8635,12 +8773,40 @@ function dupTitleKey(title) {
   // Titel, der nur aus einem feat.-Teil besteht: dann der ganze Titel.
   return key || folded.replace(/\s+/g, " ").trim();
 }
-function dupArtistKey(artist) {
+// Alle beteiligten Interpreten als Menge: Interpret-Feld (inkl. "ft. X")
+// UND feat.-Angaben aus dem Titel. Dieselbe Aufnahme steht je nach Quelle als
+// "Disclosure" / "Latch [feat. Sam Smith]", "Disclosure ft. Sam Smith" /
+// "Latch" oder "Disclosure & Sam Smith" / "Latch" -- alle drei ergeben
+// {disclosure, sam smith}. Verglichen wird ueber dupArtistsMatch().
+function dupArtistParts(s) {
+  return s.replace(/\b(?:feat|ft|featuring)\b\.?/g, "&").replace(/[()\[\]{}]/g, " ")
+    .split(DUP_ARTIST_SPLIT_RE)
+    .map(p => p.replace(/^\s*the\s+/, "").replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+function dupArtistSet(artist, title) {
+  const parts = dupArtistParts(dupFold(artist));
+  for (const m of dupFold(title).match(DUP_FEAT_RE) || []) parts.push(...dupArtistParts(m));
+  return [...new Set(parts)].sort();
+}
+// Hauptinterpreten: Interpret-Feld OHNE feat.-Teil (die fruehere Regel).
+// Bleibt als zweiter Weg, weil Gastnamen oft verschieden geschrieben sind
+// ("Ke$ha"/"Kesha", abgeschnittenes "Amanda W") -- an der Bibliothek gemessen
+// fielen sonst 5 Gruppen weg.
+function dupMainArtistKey(artist) {
   const folded = dupFold(artist);
-  const parts = folded.replace(/\s*[(\[]?\s*\b(?:feat|ft|featuring)\s.*$/, "")
+  const parts = folded.replace(/\s*[(\[]?\s*\b(?:feat|ft|featuring)\b.*$/, "")
     .replace(/[()\[\]{}]/g, " ").split(DUP_ARTIST_SPLIT_RE)
     .map(p => p.replace(/^\s*the\s+/, "").replace(/\s+/g, " ").trim()).filter(Boolean);
   return parts.length ? parts.sort().join("&") : folded.replace(/\s+/g, " ").trim();
+}
+// Gleich, wenn die Hauptinterpreten gleich sind ODER eine Gesamtmenge in der
+// anderen steckt: "Disclosure" / "Latch" passt damit zu "Disclosure ft. Sam
+// Smith" / "Latch" und zu "Disclosure & Sam Smith" / "Latch".
+function dupArtistsMatch(a, b) {
+  if (a.main && a.main === b.main) return true;
+  if (!a.all.length || !b.all.length) return false;
+  const [small, big] = a.all.length <= b.all.length ? [a.all, b.all] : [b.all, a.all];
+  return small.every(x => big.includes(x));
 }
 
 function computeDuplicateGroups() {
@@ -8655,27 +8821,46 @@ function computeDuplicateGroups() {
 
   const byHash = new Map();
   DATA.forEach((r, i) => {
-    if (r.removed || !r.hs) return;
+    if (r.removed || r.ext || !r.hs) return;
     if (!byHash.has(r.hs)) byHash.set(r.hs, []);
     byHash.get(r.hs).push(i);
   });
   for (const idxs of byHash.values())
     for (let k = 1; k < idxs.length; k++) union(idxs[0], idxs[k]);
 
-  const byTag = new Map();
+  // Gleiches Audio ohne Tags (ah = gekuerzter files.audio_hash): findet
+  // Kopien, deren Tags sich unterscheiden -- dann weicht hs ab, und die
+  // Tag-Regel greift bei Tippfehlern/vertauschten Interpreten nicht.
+  const byAudio = new Map();
   DATA.forEach((r, i) => {
-    if (r.removed) return;
-    const artist = dupArtistKey(r.a), title = dupTitleKey(r.t);
-    if (!artist || !title) return;
-    const key = artist + "\u0000" + title;
-    if (!byTag.has(key)) byTag.set(key, []);
-    byTag.get(key).push(i);
+    if (r.removed || r.ext || !r.ah) return;
+    if (!byAudio.has(r.ah)) byAudio.set(r.ah, []);
+    byAudio.get(r.ah).push(i);
   });
-  const DUP_DURATION_TOLERANCE_S = 3.0;
+  for (const idxs of byAudio.values())
+    for (let k = 1; k < idxs.length; k++) union(idxs[0], idxs[k]);
+
+  // Buckets nur nach Titel, Interpreten paarweise ueber dupArtistsMatch()
+  // (Teilmenge -- als Hash-Schluessel nicht abbildbar). Quadratisch nur
+  // innerhalb eines Titels; auch "Intro" mit ein paar Dutzend Zeilen ist billig.
+  const byTag = new Map();
+  const artists = [];
+  DATA.forEach((r, i) => {
+    // Ohne bekannte Dauer (reine Rekordbox-/Music-Zeilen r.ext: du = 0)
+    // waere die Dauergrenze wirkungslos -- zwei gleichnamige Eintraege
+    // laegen sonst ungeprueft in einer Gruppe.
+    if (r.removed || r.ext || !(r.du > 0)) return;
+    const title = dupTitleKey(r.t);
+    artists[i] = {all: dupArtistSet(r.a, r.t), main: dupMainArtistKey(r.a)};
+    if (!artists[i].all.length || !title) return;
+    if (!byTag.has(title)) byTag.set(title, []);
+    byTag.get(title).push(i);
+  });
   for (const idxs of byTag.values())
     for (let a = 0; a < idxs.length; a++)
       for (let b = a + 1; b < idxs.length; b++)
-        if (Math.abs(DATA[idxs[a]].du - DATA[idxs[b]].du) <= DUP_DURATION_TOLERANCE_S)
+        if (Math.abs(DATA[idxs[a]].du - DATA[idxs[b]].du) <= DUP_DURATION_TOLERANCE_S
+            && dupArtistsMatch(artists[idxs[a]], artists[idxs[b]]))
           union(idxs[a], idxs[b]);
 
   const rootMembers = new Map();
@@ -8691,8 +8876,97 @@ function computeDuplicateGroups() {
     const gid = nextId++;
     for (const i of members) DATA[i].dg = gid;
   }
+  DUP_INDEX = {byHash, byAudio, byTitle: byTag, artists, rev: (DUP_INDEX ? DUP_INDEX.rev : 0) + 1};
   buildDupGroupInfo();
   resetPartiallyDismissedGroups();
+}
+
+// Bibliothekszeilen, von denen row (eine Einzelpruefung, nicht in DATA) eine
+// Kopie waere -- dieselben drei Signale und Regeln wie computeDuplicateGroups(),
+// nur gegen dessen Index (DUP_INDEX) statt ueber Union-Find. Ausgelassen:
+// fehlende Dateien, Ersatzzeilen fremder Listen und die Zeile am selben Pfad
+// (eine Datei aus der Bibliothek ist keine Kopie ihrer selbst).
+// Ergebnis je Zeile gemerkt (r._dupHits), Schluessel = Index-Stand + die
+// Werte, die in den Vergleich eingehen -- nach Tag-Speichern/Neu messen
+// rechnet es von selbst neu.
+function dupLibraryMatches(row) {
+  syncDupGroups();
+  if (!DUP_INDEX || !row) return [];
+  const key = [DUP_INDEX.rev, row.p, row.a, row.t, row.du, row.hs, row.ah].join("\u0000");
+  if (row._dupHits && row._dupHits.key === key) return row._dupHits.list;
+  const hits = new Map();
+  const add = (idxs, why) => {
+    for (const i of idxs || []) {
+      const r = DATA[i];
+      if (!r || r.removed || r.gone || r.ext || r.p === row.p || hits.has(i)) continue;
+      hits.set(i, why);
+    }
+  };
+  if (row.hs) add(DUP_INDEX.byHash.get(row.hs), "file");
+  if (row.ah) add(DUP_INDEX.byAudio.get(row.ah), "audio");
+  const title = row.du > 0 ? dupTitleKey(row.t) : "";
+  if (title) {
+    const mine = {all: dupArtistSet(row.a, row.t), main: dupMainArtistKey(row.a)};
+    if (mine.all.length)
+      add((DUP_INDEX.byTitle.get(title) || []).filter(i =>
+        Math.abs(DATA[i].du - row.du) <= DUP_DURATION_TOLERANCE_S && dupArtistsMatch(mine, DUP_INDEX.artists[i])), "tags");
+  }
+  const list = [...hits].map(([i, why]) => ({r: DATA[i], why}));
+  row._dupHits = {key, list};
+  return list;
+}
+
+// Zeilen-Hinweis "Bereits in Bibliothek" fuer Einzelpruefungen (rowFlags()):
+// sicher bei gleichem Datei-/Audio-Hash, mit "?" bei Interpret+Titel+Dauer.
+// Tooltip listet die Treffer, Klick zeigt sie in der Bibliothek.
+ROW_FLAG_PROVIDERS.push(r => {
+  if (!isDropRow(r) || r.libAdded) return null;
+  const hits = dupLibraryMatches(r);
+  if (!hits.length) return null;
+  const exact = hits.some(h => h.why !== "tags");
+  const lines = hits.slice(0, 6).map(h =>
+    `${h.r.a || ""} – ${h.r.t || baseName(h.r.p)} (${formatLabel(h.r)}${
+      h.r.fam !== "lossless" && h.r.kb ? " " + h.r.kb + " kbps" : ""})`);
+  if (hits.length > 6) lines.push(t("drop.dup_more", {count: hits.length - 6}));
+  lines.push(t("drop.dup_click"));
+  return {id: "dup", tone: "purple", icon: TREE_ICONS.duplicates,
+    label: t(exact ? "drop.dup_flag_exact" : "drop.dup_flag"),
+    title: t(exact ? "drop.dup_badge_exact" : "drop.dup_badge"),
+    hint: lines.join(" · "), action: "dupReveal"};
+});
+ROW_FLAG_ACTIONS.dupReveal = r => revealDupMatches(r);
+
+// Pfad als /pfad-Phrase. Anfuehrungszeichen (auch typografische, siehe
+// QUOTE_CHARS) lassen sich in der Suchsyntax nicht schreiben -- dann das
+// trennschaerfste Stueck ohne sie nehmen (/pfad vergleicht als Teilstring):
+// das mit den wenigsten Treffern in DATA, bei Gleichstand das laengere. Das
+// laengste allein war oft der Ordner ("/Music/Artist/") und traf jede Datei
+// darin.
+function pathSearchPhrase(p) {
+  const path = String(p || "");
+  const pieces = path.split(new RegExp(`[${QUOTE_CHARS}]`)).filter(x => x.trim());
+  if (pieces.length <= 1) return `"${pieces[0] || path}"`;
+  let best = "", bestHits = Infinity;
+  for (const piece of pieces) {
+    const low = piece.toLowerCase();
+    let hits = 0;
+    for (const r of DATA) if (r.p && r.p.toLowerCase().includes(low) && ++hits >= bestHits) break;
+    if (hits < bestHits || (hits === bestHits && piece.length > best.length)) { best = piece; bestHits = hits; }
+  }
+  return `"${best}"`;
+}
+function revealDupMatches(row) {
+  const hits = dupLibraryMatches(row);
+  if (!hits.length) return;
+  const paths = hits.map(h => pathSearchPhrase(h.r.p));
+  state.view = "all";
+  setSearchText(`/pfad (${paths.join(" OR ")})`);
+  state.shown = Math.max(PAGE, hits.length);
+  syncControls();
+  renderHead();
+  render();
+  document.getElementById("tb").closest(".tablewrap")
+    .scrollIntoView({behavior: "smooth", block: "start"});
 }
 
 // Eine Gruppe, in der mindestens ein, aber nicht alle Mitglieder als "kein
@@ -8703,6 +8977,21 @@ function computeDuplicateGroups() {
 // sobald die neue Kopie erneut verschwindet, ohne je bewusst neu geprueft
 // worden zu sein. Deshalb wird die Bestaetigung der GANZEN Gruppe aktiv
 // zurueckgenommen, lokal sofort und serverseitig per Sammel-Aufruf.
+//
+// Ausnahme: Kopien, die nur durch neue Erkennungsregeln dazugekommen sind
+// (DUP_RULES_VERSION). Die waren schon vorher in der Bibliothek, sind also
+// keine neue Kopie -- die Gruppe erscheint dann nur wieder unter "Offen"
+// (dupGroupDismissed() verlangt alle Mitglieder), die gespeicherten
+// Bestaetigungen der uebrigen bleiben. Welche Zeilen so dazukamen, haelt
+// localStorage (DUP_RULE_JOINED_KEY) fest: beim ersten Lauf nach einer
+// Regel-Aenderung alle unbestaetigten Mitglieder teilbestaetigter Gruppen.
+const DUP_RULES_VERSION = 2;   // 2 = Audio-Hash + feat./Teilmengen-Abgleich (2.3.1)
+const DUP_RULES_KEY = "tracktab.dupRulesVersion";
+const DUP_RULE_JOINED_KEY = "tracktab.dupRuleJoined";
+function readDupRuleJoined() {
+  try { return new Set(JSON.parse(localStorage.getItem(DUP_RULE_JOINED_KEY) || "[]")); }
+  catch (_) { return new Set(); }
+}
 async function resetPartiallyDismissedGroups() {
   const byGroup = new Map();
   for (const r of DATA) {
@@ -8710,15 +8999,27 @@ async function resetPartiallyDismissedGroups() {
     if (!byGroup.has(r.dg)) byGroup.set(r.dg, []);
     byGroup.get(r.dg).push(r);
   }
+  let seenVersion = 0;
+  try { seenVersion = +localStorage.getItem(DUP_RULES_KEY) || 0; } catch (_) {}
+  const rulesChanged = seenVersion < DUP_RULES_VERSION;
+  const joined = readDupRuleJoined();
   const pathsToReset = [];
   for (const members of byGroup.values()) {
     const anyDismissed = members.some(r => r.dd);
     const allDismissed = members.every(r => r.dd);
-    if (anyDismissed && !allDismissed) {
-      members.forEach(r => { r.dd = 0; });
-      pathsToReset.push(...members.map(r => r.p));
-    }
+    if (!anyDismissed || allDismissed) continue;
+    const open = members.filter(r => !r.dd);
+    if (rulesChanged) { open.forEach(r => joined.add(r.p)); continue; }
+    if (open.every(r => joined.has(r.p))) continue;
+    members.forEach(r => { r.dd = 0; });
+    pathsToReset.push(...members.map(r => r.p));
   }
+  // Merker schlank halten: nur Zeilen, die es noch gibt und die weiter offen sind.
+  const alive = new Set(DATA.filter(r => !r.removed && !r.dd).map(r => r.p));
+  try {
+    localStorage.setItem(DUP_RULE_JOINED_KEY, JSON.stringify([...joined].filter(p => alive.has(p))));
+    if (rulesChanged) localStorage.setItem(DUP_RULES_KEY, String(DUP_RULES_VERSION));
+  } catch (_) {}
   if (!pathsToReset.length) return;
   try {
     await fetch("/api/dup-dismiss-bulk", {
@@ -10045,6 +10346,7 @@ async function issueIgnoreRun(items, flag, toastKey) {
   } catch (err) { note(t("error.failed", {error: err.message}), true); }
 }
 const ROW_CLICK_ACTIONS = {
+  rowflag: b => runRowFlag(b),
   relink: b => relinkMissing([DATA[+b.dataset.relink].p], b),
   play: b => rowPlayToggle(DATA[+b.dataset.play], b.closest("tr")),
   playNext: b => playNext(DATA[+b.dataset.playNext], b),
@@ -10164,18 +10466,15 @@ const ROW_CLICK_ACTIONS = {
 function onRowClick(tr) {
   const tb = tr.parentElement;
   const r = DATA[+tr.dataset.i];
-  // Gleiche visuelle Markierung wie bei Pfeiltasten-Navigation/Klick in der
-  // Player-Ansicht (siehe setCursorRow()) -- hier zusaetzlich zu dem
-  // startQueueFrom()-Aufruf unten (der sie fuer die Player-Ansicht ohnehin
-  // setzt), weil die Bearbeiten-Ansicht bei einem Zeilen-Klick nur die
-  // Wellenform aufklappt statt sofort abzuspielen (siehe naechster
-  // Kommentar) und den Aufruf dort sonst nie erreichen wuerde.
-  setCursorRow(r.i);
   // Player-Ansicht: kein Aufklappen mit Wellenform mehr -- der Klick laedt
   // den Track stattdessen in den fixen Mediaplayer-Balken (queueState
   // weiter unten), inkl. neuer, an dieser Position eingefrorener
   // Warteschlange. Siehe Architekturentscheidung im Plan zu Issue #13.
-  if (state.layout === "player") { if (!r.gone) startQueueFrom(r); return; }
+  // Rahmen (.kbcursor) fuer den abgespielten Track setzt startQueueFrom().
+  if (state.layout === "player") { if (!r.gone) startQueueFrom(r); else setCursorRow(null); return; }
+  // Bearbeiten/DJ: der Klick oeffnet die Zeile -- dann bekommt sie den
+  // Rahmen wie bei Pfeiltasten-Navigation (siehe setCursorRow()).
+  setCursorRow(r.i);
   // Ersatzzeile einer fremden Playlist: keine Datei, keine Messwerte --
   // eine Detailzeile mit Wellenform waere leer und der Player liefe ins
   // Nichts.
@@ -10195,6 +10494,7 @@ function onRowClick(tr) {
   }
   const det = document.createElement("tr");
   det.className = "detail expanded";
+  rowFlagCarry(tr, det);
   // 3 feste Spalten (Checkbox, Fuellzelle, Öffnen) + aktuell sichtbare
   // optionale Spalten (inkl. Status, seit der auch ausblendbar ist) --
   // dynamisch statt fest verdrahtet, sonst faellt die Detailzeile (inkl.
@@ -10364,7 +10664,7 @@ function render() {
   renderPlaylistHeaderValueBox();
   renderIssueBubbles();
   renderTagBubbles();
-  if (dupGroupsDirty) { computeDuplicateGroups(); dupGroupsDirty = false; }
+  syncDupGroups();
   renderDupTabs();
   const rows = filtered();
   POS_MAP = listPositionMap(currentView());
@@ -10572,10 +10872,12 @@ function tableRowsHtml(b, from, to) {
     const nowPlaying = queueState.current && queueState.current.i === r.i;
     // Fremdzeilen (r.ext) nur aus Music-/Rekordbox-Listen; in Bearbeiten auch
     // fehlende Dateien, damit sich ein toter Eintrag aus der Liste nehmen laesst.
+    const fl = ROW_FLAG_PROVIDERS.length ? rowFlags(r) : [], fa = rowFlagTrAttrs(fl);
     html += groupHeader + `
-    <tr class="row${dupCls}${r.ig ? " ign" : ""}${r.mc ? " corr" : ""}${r.ext ? " extrow" : r.gone ? " gone" : ""}${state.selected.has(r.i) ? " picked" : ""}${r.i === cursorRowI ? " kbcursor" : ""}${freshFrom >= 0 && i >= freshFrom ? " fresh" : ""}" data-i="${r.i}" draggable="${r.ext && !b.rbReorderable ? "false" : "true"}">
+    <tr class="row${fa.cls}${dupCls}${r.ig ? " ign" : ""}${r.mc ? " corr" : ""}${r.ext ? " extrow" : r.gone ? " gone" : ""}${state.selected.has(r.i) ? " picked" : ""}${nowPlaying ? " nowplaying" : ""}${r.i === cursorRowI ? " kbcursor" : ""}${freshFrom >= 0 && i >= freshFrom ? " fresh" : ""}"${fa.style} data-i="${r.i}" draggable="${r.ext && !b.rbReorderable ? "false" : "true"}">
       <td class="sel"><input type="checkbox" class="selchk" data-sel="${r.i}" ${state.selected.has(r.i) ? "checked" : ""}>${
-        nowPlaying ? `<span class="nowplayingicon" title="${esc(t("player.now_playing_title"))}">${ICONS.audioLines}</span>` : ""}</td>
+        nowPlaying ? `<span class="nowplayingicon" title="${esc(t("player.now_playing_title"))}">${ICONS.audioLines}</span>` : ""}${
+        rowFlagTagsHtml(fl, r.i)}</td>
       ${groupMode === "dup" ? `<td class="dupcol">${dupKeepBtnHtml(r)}</td>` : ""}
       ${cols.map(k => dupCls
         ? dupMarkCell(CELL_RENDERERS[k](r, true), k, r.dg) : CELL_RENDERERS[k](r, true)).join("")}
@@ -11772,6 +12074,11 @@ function stopPlayerFor(path) {
 
 function applyRowUpdate(i, row) {
   const oldPath = DATA[i].p;
+  const prev = DATA[i];
+  // Interpret/Titel/Dauer/Datei-Hash sind die Signale der Duplikatpruefung
+  // (computeDuplicateGroups()) -- aendert sich eines, gehoert die Zeile evtl.
+  // in eine andere Gruppe. Nur dann neu clustern, nicht bei jedem Speichern.
+  if (["a", "t", "du", "hs", "ah", "removed"].some(k => k in row && row[k] !== prev[k])) dupGroupsDirty = true;
   Object.assign(DATA[i], row, {i});
   if (oldPath && DATA[i].p && DATA[i].p !== oldPath) moveClientPath(oldPath, DATA[i].p);
   invalidateFieldValueCache();
@@ -14794,7 +15101,9 @@ function adoptLibraryRows(compactRows) {
       idx.push(at);
     }
   }
-  if (idx.length) invalidateFieldValueCache();
+  // Neue Zeilen koennen mit vorhandenen eine Duplikat-Gruppe bilden -- ohne
+  // das erschien eine importierte Kopie erst nach dem Neuladen der Seite.
+  if (idx.length) { invalidateFieldValueCache(); dupGroupsDirty = true; }
   return idx;
 }
 
@@ -14842,7 +15151,7 @@ function revealImported(indices) {
 function revealCurrentQueueTrack() {
   const r = currentQueueTrack();
   if (!r) return;
-  const query = `/pfad "${r.p}"`.toLowerCase();
+  const query = `/pfad ${pathSearchPhrase(r.p)}`;
   state.view = "all";
   setSearchText(query);
   state.shown = PAGE;
@@ -14851,7 +15160,9 @@ function revealCurrentQueueTrack() {
   render();
   document.getElementById("tb").closest(".tablewrap")
     .scrollIntoView({behavior: "smooth", block: "start"});
-  setCursorRow(r.i);
+  // Laufender Track: kein Rahmen (siehe startQueueFrom()), ausser er ist
+  // die geoeffnete Zeile.
+  if (cursorRowI !== r.i) setCursorRow(null);
 }
 
 // Cutoff-Schwelle fuer den Rekordbox-Import -- verwendet den beim Scan
@@ -17766,6 +18077,8 @@ async function postSettings(url, body) {
       reloadPage(); return;
     }
     schema.values = data.values;
+    // Ordner/Endungen geaendert: der Server gleicht im Hintergrund ab.
+    setTimeout(pollNewFiles, 800);
     BPMKEY_AUTO = !!data.values.bpmkey_auto_drops;
     GENREMOOD_AUTO = !!data.values.genremood_auto_drops;
     GENREMOOD_MIN_PERCENT = Number(data.values.genremood_min_percent) || 5;
@@ -17862,13 +18175,15 @@ function sourceStep(n, total, text) {
 }
 function sourceDone() {
   SOURCE_STEP = null;
-  if (!scanRunning) scanLine("");
+  if (!scanRunning) { scanLine(""); renderNewFilesHint(); }
 }
 
 function scanLine(html, warn) {
   const el = document.getElementById("scanLine");
   el.innerHTML = html;
   el.className = warn ? "warn" : "";
+  delete el.dataset.owner;                 // Hinweis "neue Dateien" setzt es danach selbst
+  delete el.dataset.nfkey;
 }
 
 async function pollScan() {
@@ -17912,10 +18227,14 @@ async function pollScan() {
       (f.tag_issues_rechecked ? esc(t("scan.tag_issues_rechecked_suffix", {count: f.tag_issues_rechecked})) : "") +
       (f.genremood_done ? esc(t("scan.genremood_suffix", {count: f.genremood_done})) : "") +
       (f.bpmkey_done ? esc(t("scan.bpmkey_suffix", {count: f.bpmkey_done})) : "") +
+      (f.relinked && f.relinked.length ? esc(t("scan.relinked_suffix", {count: f.relinked.length})) : "") +
+      (f.deferred_new && f.deferred_new.length ? esc(t("scan.deferred_suffix", {count: f.deferred_new.length})) : "") +
       ` — <a href="#" id="reloadScan">${esc(t("scan.reload_page"))}</a>`);
     const rl = document.getElementById("reloadScan");
     if (rl) rl.onclick = e => { e.preventDefault(); reloadPage(); };
     clearUndoStacks();
+    // Vorgemerkte neue Dateien (jobs.run_scan(defer_new)) sofort am Quellen-Punkt.
+    if (f.deferred_new && f.deferred_new.length) setTimeout(pollNewFiles, 600);
   }
 }
 
@@ -19069,15 +19388,18 @@ function startQueueFrom(r) {
   queueState.tracks = pickDistinct(rows.slice(idx + 1), QUEUE_AUTO_LIMIT - 1, [r, ...recentQueueTracks()]);
   queueState.manual = false;
   loadQueueTrack(r);
-  // Gleiche visuelle Markierung wie bei Pfeiltasten-Navigation (Klasse
-  // .kbcursor, siehe setCursorRow() weiter unten) -- ein angeklickter/
-  // abgespielter Track soll genauso hervorgehoben bleiben wie einer, zu dem
-  // man sich mit den Pfeiltasten bewegt hat. Bewusst nur hier (direkter
-  // Klick/Play auf eine bestimmte Zeile), nicht in loadQueueTrack() selbst --
-  // sonst wuerde auch ein automatisches Vorruecken (Naechster-Knopf, Ende
-  // eines Titels) die Tabelle stumm verschieben, obwohl niemand eine Zeile
-  // angeklickt hat.
-  setCursorRow(r.i);
+  // Rahmen (.kbcursor, Nutzervorgabe):
+  // - Player-Ansicht: ein Klick oeffnet nichts, er spielt ab -- der
+  //   angeklickte/abgespielte Track bekommt den Rahmen. Automatisches
+  //   Vorruecken laeuft nicht hierueber, der Rahmen bleibt also auf der
+  //   zuletzt angeklickten Zeile.
+  // - Bearbeiten/DJ: Rahmen nur fuer geoeffnete Zeilen. Wird die geoeffnete
+  //   Zeile selbst abgespielt, bleibt er stehen, bis eine andere Zeile
+  //   angeklickt wird; sonst wird ein alter Cursor geloescht, damit Eingabe/
+  //   Ziffern-Tasten nicht auf eine fruehere Zeile zielen (ohne Cursor fallen
+  //   sie auf den laufenden Track zurueck).
+  if (state.layout === "player") setCursorRow(r.i);
+  else if (cursorRowI !== r.i) setCursorRow(null);
 }
 
 // "Zur Warteschlange hinzufuegen"-Knopf je Zeile -- haengt hinten an, ohne
@@ -19753,14 +20075,23 @@ let nowPlayingRowI = null;
 function updateNowPlayingIndicator() {
   const cur = queueState.current;
   if (nowPlayingRowI === (cur ? cur.i : null)) return;
-  if (nowPlayingRowI !== null) {
-    const prevTd = document.querySelector(`tr.row[data-i="${nowPlayingRowI}"] td.sel`);
-    if (prevTd) { const ic = prevTd.querySelector(".nowplayingicon"); if (ic) ic.remove(); }
-  }
+  // Alle alten Markierungen abraeumen, nicht nur die von nowPlayingRowI: ein
+  // render() zwischendurch setzt Klasse und Icon selbst, ohne den Merker.
+  document.querySelectorAll("#tb tr.row.nowplaying").forEach(tr => {
+    if (!cur || +tr.dataset.i !== cur.i) tr.classList.remove("nowplaying");
+  });
+  document.querySelectorAll("#tb td.sel .nowplayingicon").forEach(ic => {
+    const tr = ic.closest("tr.row");
+    if (!cur || !tr || +tr.dataset.i !== cur.i) ic.remove();
+  });
   nowPlayingRowI = cur ? cur.i : null;
   if (!cur) return;
-  const td = document.querySelector(`tr.row[data-i="${cur.i}"] td.sel`);
-  if (!td) return;
+  // .nowplaying traegt nur das Symbol, keinen Rahmen (den haben nur
+  // ausgewaehlte/angeklickte Zeilen, .picked/.kbcursor in app.css).
+  const tr = document.querySelector(`tr.row[data-i="${cur.i}"]`);
+  if (tr) tr.classList.add("nowplaying");
+  const td = tr && tr.querySelector("td.sel");
+  if (!td || td.querySelector(".nowplayingicon")) return;
   const icon = document.createElement("span");
   icon.className = "nowplayingicon";
   icon.title = t("player.now_playing_title");
@@ -20091,7 +20422,10 @@ function fromServerRow(row, file) {
     co: Math.round((row.cutoff_hz || 0) / 10) / 100,
     st: Math.round((row.steepness_db || 0) * 10) / 10,
     bw: row.is_brickwall ? 1 : 0, cf: row.confidence || 0,
-    du: Math.round(row.duration_s || 0), sr: row.sample_rate || 44100,
+    // Abschneiden wie report.py (int(duration_s)) -- die Duplikatpruefung
+    // vergleicht Einzelpruefungen mit Bibliothekszeilen ueber du (+-3 s).
+    du: Math.trunc(row.duration_s || 0), sr: row.sample_rate || 44100,
+    hs: row.file_hash || "", ah: (row.audio_hash || "").slice(0, 16),
     mo: row.bitrate_mode || "", en: row.encoder || "", ti: row.tag_issues || [],
     lp: row.lame_lowpass_hz ? Math.round(row.lame_lowpass_hz / 100) / 10 : 0,
     lu: row.integrated_lufs || 0, tp: row.true_peak_dbtp || 0, lra: row.lra_lu || 0,
@@ -20220,11 +20554,11 @@ function renderDrops() {
       <th class="filler"></th>
       <th class="links" style="width:220px">${esc(t("col.open"))}</th>
     </tr></thead>
-    <tbody>${drops.map((r, i) => `
-      <tr class="row${dropSelected.has(r._id) ? " picked" : ""}" data-drop="${i}">
+    <tbody>${drops.map((r, i) => { const fl = rowFlags(r), fa = rowFlagTrAttrs(fl); return `
+      <tr class="row${dropSelected.has(r._id) ? " picked" : ""}${fa.cls}"${fa.style} data-drop="${i}">
         <td class="sel">${r.nativePath ? `<input type="checkbox" class="dropchk" data-dropsel="${r._id}"
               ${dropSelected.has(r._id) ? "checked" : ""}
-              title="${esc(t("drop.select_row_title"))}">` : ""}</td>
+              title="${esc(t("drop.select_row_title"))}">` : ""}${rowFlagTagsHtml(fl, r._id)}</td>
         ${cols.map(k => dropCellHtml(k, r)).join("")}
         <td class="filler"></td>
         <td class="links"><div class="actions">
@@ -20257,13 +20591,14 @@ function renderDrops() {
             <div class="groupicons">${shopLinks(r)}</div>
           </div>`}
         </div></td>
-      </tr>`).join("")}</tbody>
+      </tr>`; }).join("")}</tbody>
   </table></div>`;
   syncTableWidths();
   syncToTopButton();
 
   const tb = host.querySelector("tbody");
 
+  tb.querySelectorAll("[data-rowflag]").forEach(el => el.onclick = () => runRowFlag(el));
   tb.querySelectorAll("tr.row").forEach(tr => tr.onclick = ev => {
     if (ev.target.closest("a") || ev.target.closest("button") || ev.target.closest("input")) return;
     const next = tr.nextElementSibling;
@@ -20273,6 +20608,7 @@ function renderDrops() {
     const r = drops[+tr.dataset.drop];
     const det = document.createElement("tr");
     det.className = "detail expanded";
+    rowFlagCarry(tr, det);
     // Minus 1 wie in der Haupttabelle: "Öffnen" reicht per rowspan hinein.
     det.innerHTML = `<td colspan="${2 + cols.length}">${detailHTML(r)}</td>`;
     spanLinksIntoDetail(tr, true);
@@ -21087,11 +21423,222 @@ function renderSourcesDot() {
   const dot = document.getElementById("sourcesDot");
   if (!dot) return;
   const mt = MYTAG_GROUPS.length > 0 && !!REKORDBOX_NAME;
-  const attn = (RB_PENDING > 0 && !!REKORDBOX_NAME) || mt;
+  const nf = NEW_FILES.count > 0;
+  const attn = (RB_PENDING > 0 && !!REKORDBOX_NAME) || mt || nf;
   dot.hidden = !attn;
-  document.getElementById("btnSources").title = RB_PENDING > 0 && REKORDBOX_NAME
+  document.getElementById("btnSources").title = nf
+    ? t(NEW_FILES.count === 1 ? "sources.newfiles_attention_one" : "sources.newfiles_attention", {count: NEW_FILES.count})
+    : RB_PENDING > 0 && REKORDBOX_NAME
     ? t("sources.attention", {count: RB_PENDING})
     : mt ? t("sources.mytag_attention", {count: MYTAG_GROUPS.length}) : t("header.sources");
+}
+
+// ── Neue Dateien (Datei-Beobachter, server: app/newfiles.py) ─────────────
+// Der Server meldet Audiodateien in den Bibliotheksordnern, die die Datenbank
+// nicht kennt (/api/new-files). Angezeigt als Punkt am Quellen-Icon, Eintrag im
+// Quellen-Menue und Hinweis unter dem Titel (#scanLine, nur wenn dort nichts
+// anderes steht). Aufnehmen misst nur diese Dateien (/api/new-files/ingest),
+// ohne die Ansichten zu sperren und ohne Neuladen (adoptLibraryRows()).
+// Globale Zustaende als var (TDZ, siehe generator.js-Regel): renderSourcesDot()
+// laeuft schon vor dieser Stelle.
+var NEW_FILES = {count: 0, paths: [], waiting: 0, reconciling: false};
+var NEW_FILES_TIMER = null;
+var NEW_FILES_BUSY = false;
+var NEW_FILES_HIDDEN = "";              // Hinweis weggeklickt fuer diesen Stand
+const NEW_FILES_POLL_MS = 15000;        // nichts in Arbeit
+const NEW_FILES_POLL_FAST_MS = 3000;    // Datei wird noch geschrieben / Abgleich laeuft
+const NEW_FILES_BATCH = 4;              // Dateien je Anfrage (Fortschritt "x von y")
+
+async function pollNewFiles() {
+  clearTimeout(NEW_FILES_TIMER);
+  NEW_FILES_TIMER = null;
+  if (!apiMode) return;
+  try {
+    const d = await fetch("/api/new-files", {cache: "no-store"}).then(r => r.json());
+    // Auch bei abgeschaltetem Beobachter: der Scan merkt neue Dateien vor.
+    if (d.ok) NEW_FILES = d;
+  } catch { /* Stand bleibt */ }
+  renderNewFiles();
+  // Im Hintergrund-Tab nicht weiter fragen, visibilitychange holt es nach.
+  if (document.hidden) return;
+  const fast = NEW_FILES.waiting > 0 || NEW_FILES.reconciling;
+  NEW_FILES_TIMER = setTimeout(pollNewFiles, fast ? NEW_FILES_POLL_FAST_MS : NEW_FILES_POLL_MS);
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && apiMode && !NEW_FILES_TIMER) pollNewFiles();
+});
+
+function newFilesKey() { return `${NEW_FILES.count}|${NEW_FILES.paths[0] || ""}`; }
+
+function newFilesListTip() {
+  const names = NEW_FILES.paths.slice(0, 10).map(baseName);
+  if (NEW_FILES.count > names.length) names.push(t("newfiles.more", {count: NEW_FILES.count - names.length}));
+  return names.join("\n");
+}
+
+function renderNewFiles() {
+  const btn = document.getElementById("btnNewFiles");
+  if (btn) {
+    const n = NEW_FILES.count;
+    btn.hidden = !n;
+    btn.disabled = NEW_FILES_BUSY;
+    btn.classList.toggle("attn", n > 0);
+    btn.innerHTML = `<span class="btnicon">${ICONS.newFiles}</span> ${esc(t("newfiles.menu"))}`
+      + (n ? ` <span class="countbadge">${n}</span>` : "");
+    btn.title = n ? newFilesListTip() : "";
+    btn.dataset.tipPlain = "1";
+  }
+  renderSourcesDot();
+  renderNewFilesHint();
+}
+
+// Hinweis unter dem Titel. Ueberschreibt nie etwas anderes (Scan, Abgleich,
+// Scan-Ergebnis): steht dort Fremdes, bleibt es beim Punkt und Menueeintrag.
+function renderNewFilesHint() {
+  const el = document.getElementById("scanLine");
+  if (!el || scanRunning || SOURCE_STEP || NEW_FILES_BUSY) return;
+  const own = el.dataset.owner === "newfiles";
+  if (!own && el.innerHTML !== "" && el.dataset.owner !== "newfiles-done") return;
+  const n = NEW_FILES.count;
+  if (!n || NEW_FILES_HIDDEN === newFilesKey()) {
+    if (own) scanLine("");
+    return;
+  }
+  // Unveraendert: nicht neu aufbauen (Knoepfe behalten Fokus/Hover).
+  const key = `${newFilesKey()}|${LANG}`;
+  if (own && el.dataset.nfkey === key) return;
+  scanLine(`<span class="nfhint" title="${esc(newFilesListTip())}" data-tip-plain="1">`
+    + `<span class="btnicon">${ICONS.newFiles}</span> `
+    + `${esc(t(n === 1 ? "newfiles.hint_one" : "newfiles.hint_many", {count: n}))}</span>`
+    + `<button class="act small" id="nfIngest">${esc(t("newfiles.ingest"))}</button>`
+    + `<button class="act small" id="nfLater" title="${esc(t("newfiles.later_hint"))}">${esc(t("newfiles.later"))}</button>`);
+  el.dataset.owner = "newfiles";
+  el.dataset.nfkey = key;
+  document.getElementById("nfIngest").onclick = () => openScanDialog("new");
+  document.getElementById("nfLater").onclick = () => {
+    NEW_FILES_HIDDEN = newFilesKey();
+    scanLine("");
+  };
+}
+
+// Schritte des Aufnehmens in fester Reihenfolge (server._ingest_steps()).
+// Der Dialog zeigt nur, was der Server anbietet -- was in den Einstellungen
+// aus ist, erscheint gar nicht (Nutzervorgabe). sec = grobe Sekunden je Datei
+// fuer die Schaetzung, par = laeuft parallel ueber die Worker (Scan-Messung).
+const INGEST_STEPS = [
+  {key: "measure", sec: 2.5, par: true},
+  {key: "loudness", sec: 1.2, par: true},
+  {key: "bpmkey", sec: 3.0},
+  {key: "genremood", sec: 1.5},
+  {key: "music", sec: 0.4, once: 8},
+  {key: "rekordbox", sec: 0.3},
+];
+
+var NEW_FILES_CANCEL = false;
+
+// Aufnehmen der neuen Dateien (Tab "Neue Dateien" in openScanDialog()): alle
+// gelisteten Pfade, Schritte wie im Dialog gewaehlt (Music/Rekordbox fest).
+async function ingestNewFiles(paths, steps) {
+  if (!paths || !paths.length) return;
+  if (NEW_FILES_BUSY) { note(t("ingest.busy"), "soft"); return; }
+  if (scanRunning) { note(t("newfiles.scan_running"), "soft"); return; }
+  NEW_FILES_BUSY = true;
+  NEW_FILES_CANCEL = false;
+  renderNewFiles();
+  const total = paths.length;
+  const idx = [];
+  let done = 0, inMusic = 0, musicAdded = 0, inRb = 0, rbRunning = false, stopped = null, musicError = "";
+  let relinked = 0, trashed = 0, covers = 0;
+  const progress = () => {
+    // Vor dem ersten Ergebnis ein laufender Balken statt 0 %.
+    sourceBusy(t("newfiles.progress", {done, total}), done ? 100 * done / total : null);
+    const line = document.getElementById("scanLine");
+    if (line && !scanRunning) {
+      line.insertAdjacentHTML("beforeend",
+        `<button class="act small nfcancel" id="nfCancel">${esc(NEW_FILES_CANCEL ? t("ingest.cancelling") : t("action.cancel"))}</button>`);
+      const btn = document.getElementById("nfCancel");
+      btn.disabled = NEW_FILES_CANCEL;
+      btn.onclick = () => { NEW_FILES_CANCEL = true; progress(); };
+    }
+  };
+  try {
+    // Verschoben statt neu: EINMAL ueber alle gelisteten Dateien (Eindeutigkeit
+    // gilt nur ueber den ganzen Pool, server._ingest_relink()).
+    progress();
+    const rl = await fetch("/api/new-files/ingest", {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({relink_only: true})})
+      .then(r => r.json());
+    if (rl.ok && rl.relinked && rl.relinked.length) {
+      applyMovedPaths(rl.relinked);
+      clearUndoStacks();
+      relinked += rl.relinked.length;
+      const moved = new Set(rl.relinked.map(m => m.new));
+      paths = paths.filter(p => !moved.has(p));
+      done += rl.relinked.length;
+      updateCards(); render();
+    }
+    for (let i = 0; i < paths.length; i += NEW_FILES_BATCH) {
+      if (NEW_FILES_CANCEL) { stopped = "cancel"; break; }
+      progress();
+      const chunk = paths.slice(i, i + NEW_FILES_BATCH);
+      const res = await fetch("/api/new-files/ingest", {method: "POST",
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify({paths: chunk, steps})});
+      const data = await res.json();
+      if (!data.ok) {
+        if (data.error === "scan_running") { stopped = t("newfiles.scan_running"); break; }
+        throw new Error(data.error || t("error.unknown"));
+      }
+      const got = adoptLibraryRows(data.rows);
+      idx.push(...got);
+      trashed += data.trashed || 0;
+      covers += data.covers_filled || 0;
+      inMusic += data.in_music || 0;
+      musicAdded += data.music_added || 0;
+      inRb += data.in_rekordbox || 0;
+      if (data.music_error) musicError = data.music_error;
+      rbRunning = rbRunning || !!(data.rekordbox && data.rekordbox.running);
+      done += chunk.length;
+      // Zeilen sofort sichtbar machen, nicht erst am Ende.
+      if (got.length) { recomputeAllSmart(); updateCards(); render(); }
+    }
+  } catch (err) {
+    stopped = t("newfiles.failed", {error: err.message});
+  } finally {
+    // BUSY erst nach dem Nachfragen zuruecksetzen: sonst zeichnet sourceDone()
+    // kurz den alten Hinweis.
+    sourceDone();
+    await pollNewFiles().catch(() => {});
+    NEW_FILES_BUSY = false;
+    // Was im Dialog abgewaehlt oder nach einem Abbruch uebrig ist, gilt als
+    // "Spaeter": kein Hinweis, der die Zusammenfassung verdraengt; Punkt und
+    // Menueeintrag bleiben, neue Dateien zeigen ihn wieder.
+    NEW_FILES_HIDDEN = newFilesKey();
+    renderNewFiles();
+  }
+  if (stopped && stopped !== "cancel") note(stopped, stopped === t("newfiles.scan_running") ? "soft" : true);
+  if (musicError) note(t("ingest.music_failed", {error: musicError}), "soft");
+  if (idx.length || relinked) {
+    renderTree();
+    const parts = [];
+    if (idx.length) parts.push(t(idx.length === 1 ? "newfiles.done_one" : "newfiles.done", {count: idx.length}));
+    if (relinked) parts.push(t(relinked === 1 ? "ingest.relinked_one" : "ingest.relinked", {count: relinked}));
+    if (stopped === "cancel") parts.push(t("ingest.cancelled_rest", {count: total - done}));
+    if (steps.music) {
+      parts.push(t("newfiles.done_music", {count: inMusic}));
+      if (musicAdded) parts.push(t("ingest.done_music_added", {count: musicAdded}));
+      if (trashed) parts.push(t("ingest.trashed", {count: trashed}));
+      if (covers) parts.push(t("ingest.covers", {count: covers}));
+    }
+    if (steps.rekordbox) parts.push(rbRunning ? t("newfiles.rb_running") : t("newfiles.done_rekordbox", {count: inRb}));
+    scanLine(esc(parts.join(" · ")) + (idx.length ? ` — <a href="#" id="nfShow">${esc(t("newfiles.show"))}</a>` : ""));
+    document.getElementById("scanLine").dataset.owner = "newfiles-done";
+    const shown = idx.slice();
+    const showLink = document.getElementById("nfShow");
+    if (showLink) showLink.onclick = e => { e.preventDefault(); revealImported(shown); };
+    // Grid/Phrasen der Tracks, die Rekordbox schon kennt, uebernehmen (wie nach
+    // dem Rekordbox-Abgleich, gridstore.SeedJob). Liest nur.
+    if (inRb > 0) runGridSeed();
+  }
 }
 
 // Offene Aenderungen in Rekordbox' TrackTab-Spalte (/api/mytag-changes, je Tag
@@ -22912,96 +23459,212 @@ function renderMergeSuggestions(field, host, tab) {
   });
 }
 
-// Zaehler hinter den Scan-Schaltern (server._get_scan_counts()): wie viele Tracks
-// der Messung noch fehlen -- bei "Vollstaendig" alle bekannten, weil der Scan dann
-// jede Datei neu misst. Genre & Co. zaehlt dann genremood_all (alle Tracks bis zum
-// Laengenlimit, jobs._analyse_genremood() mit force). Ohne Server oder bei einem
-// Fehler: keine Zaehler.
-let SCAN_COUNTS = null, SCAN_COUNT_SEQ = 0;
-function renderScanCounts(full) {
-  const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
-  const ids = ["scanModeFullCount", "scanOptCutoffCount", "scanOptLoudnessCount", "scanOptGenreMoodCount"];
-  if (SCAN_COUNTS === "loading") { ids.forEach(id => set(id, t("rbsync.count_loading"))); return; }
-  const c = SCAN_COUNTS;
-  if (!c) { ids.forEach(id => set(id, "")); return; }
-  const num = n => n.toLocaleString("de-DE");
-  const missing = n => typeof n === "number" ? t("scanopts.count_missing", {count: num(n)}) : "";
-  const all = t("scanopts.count_all", {count: num(c.total)});
-  set("scanModeFullCount", t("rbsync.count", {count: num(c.total)}));
-  set("scanOptCutoffCount", full ? all : missing(c.cutoff));
-  set("scanOptLoudnessCount", full ? all : missing(c.loudness));
-  set("scanOptGenreMoodCount", full
-    ? (typeof c.genremood_all === "number" ? t("scanopts.count_all", {count: num(c.genremood_all)}) : "")
-    : missing(c.genremood));
-}
-async function loadScanCounts(isFull) {
+// ── Bibliothek scannen: drei Tabs ─────────────────────────────────────────
+// "Neue Dateien" = einziger Weg neuer Dateien in die Bibliothek (ingestNewFiles(),
+// /api/new-files/ingest), "Update" und "Vollstaendig" = /api/scan, die neue
+// Dateien nur vormerken (jobs.run_scan(defer_new)). Angeboten wird nur, was die
+// Einstellungen vorsehen (Nutzervorgabe): Analysen nach SCAN_COUNTS.parts bzw.
+// SCAN_PLAN.steps, Music.app/Rekordbox im Tab "Neue Dateien" fest (gesperrt).
+// Zaehler: /api/scan-counts (fehlende Messungen, Gesamtzahl) und
+// /api/new-files/plan (neue Dateien, Schritte, Medienordner).
+var SCAN_COUNTS = null, SCAN_PLAN = null, SCAN_COUNT_SEQ = 0;
+var SCAN_DLG = null;                  // {tab, on: {tab: {key: bool}}} solange offen
+const SCAN_MEASURES = ["cutoff", "loudness", "bpmkey", "genremood"];
+
+async function loadScanDialogData() {
   const seq = ++SCAN_COUNT_SEQ;
-  SCAN_COUNTS = "loading";
-  renderScanCounts(isFull());
-  let d = null;
-  if (apiMode) {
-    try {
-      d = await fetch("/api/scan-counts", {cache: "no-store"}).then(r => r.json());
-    } catch { /* ohne Zaehler weiter */ }
-  }
+  SCAN_COUNTS = SCAN_PLAN = "loading";
+  renderScanDialog();
+  const get = url => fetch(url, {cache: "no-store"}).then(r => r.json()).catch(() => null);
+  const [c, p] = apiMode ? await Promise.all([get("/api/scan-counts"), get("/api/new-files/plan")]) : [null, null];
   if (seq !== SCAN_COUNT_SEQ) return;
-  SCAN_COUNTS = d && d.ok && typeof d.total === "number" ? d : null;
-  renderScanCounts(isFull());
+  SCAN_COUNTS = c && c.ok && typeof c.total === "number" ? c : null;
+  SCAN_PLAN = p && p.ok ? p : {paths: [], steps: {}, workers: 1, outside_media: []};
+  renderScanDialog();
 }
 
-function askScanOptions() {
+// Was ein Tab anbietet: [{key, count, def, locked}] in fester Reihenfolge.
+function scanTabRows(tab) {
+  const c = SCAN_COUNTS && SCAN_COUNTS !== "loading" ? SCAN_COUNTS : null;
+  const p = SCAN_PLAN && SCAN_PLAN !== "loading" ? SCAN_PLAN : null;
+  const parts = (c && c.parts) || (p && p.steps) || {};
+  const num = n => typeof n === "number" ? n.toLocaleString(LANG) : "";
+  if (tab === "new") {
+    const n = p ? p.paths.length : 0, st = (p && p.steps) || {};
+    const cnt = n ? t("scanopts.count_all", {count: num(n)}) : "";
+    const rows = [];
+    if (st.measure) rows.push({key: "cutoff", count: cnt, def: true});
+    if (st.loudness) rows.push({key: "loudness", count: cnt, def: true});
+    if (st.bpmkey) rows.push({key: "bpmkey", count: cnt, def: true});
+    if (st.genremood) rows.push({key: "genremood", count: cnt, def: true});
+    return rows;
+  }
+  const full = tab === "full";
+  const miss = v => typeof v === "number" ? t("scanopts.count_missing", {count: num(v)}) : "";
+  const all = v => typeof v === "number" ? t("scanopts.count_all", {count: num(v)}) : "";
+  const rows = [
+    {key: "cutoff", count: c ? (full ? all(c.total) : miss(c.cutoff)) : "", def: true},
+    {key: "loudness", count: c ? (full ? all(c.total) : miss(c.loudness)) : "", def: !full},
+  ];
+  // Analysen nie vorausgewaehlt: koennen ueber die ganze Bibliothek Stunden
+  // dauern und in Dateien schreiben (frueher waren alle Scan-Optionen aus).
+  if (parts.bpmkey) rows.push({key: "bpmkey", count: c ? (full ? all(c.bpmkey_all) : miss(c.bpmkey)) : "", def: false});
+  if (parts.genremood) rows.push({key: "genremood", count: c ? (full ? all(c.genre_all) : miss(c.genre)) : "", def: false});
+  return rows;
+}
+
+function scanOptRowHtml(id, label, help, count, on, locked) {
+  return `<div class="optrow${locked ? " locked" : ""}">
+    <div class="opttext">
+      <label for="${id}" class="optlabel">${esc(label)}${count ? ` <span class="optcount">${esc(count)}</span>` : ""}</label>
+      <div class="opthelp">${esc(help)}</div>
+    </div>
+    ${locked ? `<span class="optlock" title="${esc(t("scanopts.locked"))}">${ICONS.lock || ""}</span>` : ""}
+    <label class="toggle"><input id="${id}" type="checkbox"${on ? " checked" : ""}${locked ? " disabled" : ""} data-scanopt="${id.replace(/^scanOpt_/, "")}">
+      <span class="toggle-track"><span class="toggle-thumb"></span></span></label>
+  </div>`;
+}
+
+// Grobe Dauer: Sekunden je Datei (INGEST_STEPS), Messen parallel ueber die Worker.
+function scanEstimateText(tab, on) {
+  const loading = SCAN_COUNTS === "loading" || SCAN_PLAN === "loading";
+  if (loading) return "";
+  const p = SCAN_PLAN || {}, c = SCAN_COUNTS || {};
+  const sec = {}; INGEST_STEPS.forEach(s => { sec[s.key] = s; });
+  const workers = Math.max(1, p.workers || 1);
+  let total = 0;
+  const add = (key, n, par) => {
+    const st = sec[key === "cutoff" ? "measure" : key];
+    if (!st || !n) return;
+    total += n * st.sec / (par ? workers : 1) + (st.once || 0);
+  };
+  if (tab === "new") {
+    const n = (p.paths || []).length;
+    if (!n) return "";
+    const par = Math.min(workers, NEW_FILES_BATCH);
+    for (const k of SCAN_MEASURES) if (on[k]) total += n * sec[k === "cutoff" ? "measure" : k].sec / (k === "cutoff" || k === "loudness" ? par : 1);
+    if ((p.steps || {}).music) total += n * sec.music.sec + sec.music.once;
+    if ((p.steps || {}).rekordbox) total += n * sec.rekordbox.sec;
+  } else {
+    const full = tab === "full";
+    if (on.cutoff) add("cutoff", full ? c.total : c.cutoff, true);
+    if (on.loudness) add("loudness", full ? c.total : c.loudness, true);
+    if (on.bpmkey) add("bpmkey", full ? c.bpmkey_all : c.bpmkey, false);
+    if (on.genremood) add("genremood", full ? c.genre_all : c.genre, false);
+  }
+  if (!total) return "";
+  const min = Math.round(total / 60);
+  if (total < 60) return t("ingest.estimate_short");
+  if (min < 60) return t("ingest.estimate_min", {min});
+  return t("ingest.estimate_hours", {h: Math.floor(min / 60), min: min % 60});
+}
+
+function renderScanDialog() {
+  if (!SCAN_DLG) return;
+  const tab = SCAN_DLG.tab;
+  const loading = SCAN_COUNTS === "loading" || SCAN_PLAN === "loading";
+  const plan = SCAN_PLAN && SCAN_PLAN !== "loading" ? SCAN_PLAN : null;
+  const nNew = plan ? plan.paths.length : NEW_FILES.count;
+  document.querySelectorAll("#scanTabs [data-scantab]").forEach(b => b.classList.toggle("on", b.dataset.scantab === tab));
+  document.querySelector('#scanTabs [data-scantab="new"]').textContent =
+    nNew ? t("scanopts.tab_new_count", {count: nNew.toLocaleString(LANG)}) : t("scanopts.tab_new");
+  const rows = scanTabRows(tab);
+  const on = SCAN_DLG.on[tab] || (SCAN_DLG.on[tab] = {});
+  rows.forEach(r => { if (!(r.key in on)) on[r.key] = r.def; });
+  let html = "";
+  if (tab === "new" && !loading && !nNew) {
+    html = `<p class="scanintro">${esc(t("scanopts.new_none"))}</p>`;
+  } else {
+    if (tab !== "new") html += `<p class="scanintro">${esc(t("scanopts.intro_" + tab))}</p>`;
+    html += `<div class="scansec">${esc(t("scanopts.sec_measure"))}</div><div class="optlist">` +
+      rows.map(r => scanOptRowHtml("scanOpt_" + r.key, t("scanopts.m_" + r.key),
+        t("scanopts.m_" + r.key + "_help_" + (tab === "update" ? "update" : tab)), loading ? t("rbsync.count_loading") : r.count, on[r.key])).join("") +
+      `</div>`;
+    if (tab === "new" && plan && (plan.steps.music || plan.steps.rekordbox)) {
+      html += `<div class="scansec">${esc(t("scanopts.sec_external"))}</div><div class="optlist">`;
+      if (plan.steps.music) html += scanOptRowHtml("scanOpt_music", t("ingest.step_music"), t("ingest.step_music_help"), "", true, true);
+      if (plan.steps.rekordbox) html += scanOptRowHtml("scanOpt_rekordbox", t("ingest.step_rekordbox"), t("ingest.step_rekordbox_help"), "", true, true);
+      html += `</div>`;
+      const out = plan.steps.music ? (plan.outside_media || []).length : 0;
+      if (out) html += `<p class="confirmnote confirmnote-music">${esc(t(out === 1 ? "ingest.media_note_one" : "ingest.media_note",
+        {count: out, folder: shortPath(plan.media_root || "")}))}</p>`;
+    }
+    // Erste Einrichtung: viele Dateien auf einmal -> Messungen abwaehlen spart Zeit.
+    if (tab === "new" && nNew >= 500) html += `<p class="scanintro">${esc(t("scanopts.new_many"))}</p>`;
+    if (tab === "full") html += `<p class="confirmnote confirmnote-music">${esc(t("scanopts.full_warn"))}</p>`;
+  }
+  const body = document.getElementById("scanBody");
+  body.innerHTML = html;
+  if (tab === "new" && plan && nNew) {
+    const lbl = body.querySelector(".scansec");
+    if (lbl) { lbl.title = plan.paths.slice(0, 15).map(p => p.split("/").pop()).join("\n")
+      + (nNew > 15 ? "\n" + t("newfiles.more", {count: nNew - 15}) : ""); lbl.dataset.tipPlain = "1"; }
+  }
+  document.getElementById("scanEstimate").textContent = scanEstimateText(tab, on);
+  const start = document.getElementById("scanOptionsStart");
+  start.textContent = t("scanopts.start_" + tab);
+  start.disabled = loading || (tab === "new" && !nNew) || (scanRunning && tab !== "new");
+}
+
+function askScanOptions(tab) {
   return new Promise(resolve => {
     const ov = document.getElementById("scanOptionsOverlay");
-    const dbEl = document.getElementById("scanModeDb");
-    const fullEl = document.getElementById("scanModeFull");
-    const cutoffEl = document.getElementById("scanOptCutoff");
-    const loudnessEl = document.getElementById("scanOptLoudness");
-    const tagIssuesEl = document.getElementById("scanOptTagIssues");
-    const genreMoodEl = document.getElementById("scanOptGenreMood");
-    const startBtn = document.getElementById("scanOptionsStart");
-
-    // Ohne onnxruntime/Modelle gibt es nichts zu analysieren (siehe
-    // genremood.available()) -- Schalter dann gar nicht erst anbieten.
-    const gmAny = GENREMOOD_AVAILABLE || BPMKEY_AVAILABLE;
-    document.getElementById("scanOptGenreMoodRow").style.display = gmAny ? "" : "none";
-    if (!gmAny) genreMoodEl.checked = false;
-
-    const syncState = () => {
-      const active = dbEl.checked || fullEl.checked;
-      [cutoffEl, loudnessEl, tagIssuesEl, genreMoodEl].forEach(el => { el.disabled = !active; });
-      startBtn.disabled = !active;
+    SCAN_DLG = {tab: tab || "update", on: {}};
+    document.getElementById("scanTabs").onclick = ev => {
+      const b = ev.target.closest("[data-scantab]");
+      if (!b) return;
+      SCAN_DLG.tab = b.dataset.scantab;
+      renderScanDialog();
     };
-    dbEl.onchange = () => { if (dbEl.checked) fullEl.checked = false; syncState(); renderScanCounts(fullEl.checked); };
-    fullEl.onchange = () => { if (fullEl.checked) dbEl.checked = false; syncState(); renderScanCounts(fullEl.checked); };
-    syncState();
-    loadScanCounts(() => fullEl.checked);
-
+    document.getElementById("scanBody").onchange = ev => {
+      const el = ev.target.closest("[data-scanopt]");
+      if (!el || !SCAN_DLG) return;
+      SCAN_DLG.on[SCAN_DLG.tab][el.dataset.scanopt] = el.checked;
+      document.getElementById("scanEstimate").textContent = scanEstimateText(SCAN_DLG.tab, SCAN_DLG.on[SCAN_DLG.tab]);
+    };
+    renderScanDialog();
+    loadScanDialogData();
     ov.style.display = "flex";
-    const done = answer => { ov.style.display = "none"; resolve(answer); };
+    const done = answer => {
+      ov.style.display = "none";
+      document.onkeydown = null;
+      SCAN_DLG = null;
+      resolve(answer);
+    };
     document.getElementById("scanOptionsCancel").onclick = () => done(null);
-    startBtn.onclick = () => {
-      if (startBtn.disabled) return;
-      done({
-        fullMode: fullEl.checked,
-        cutoff: cutoffEl.checked,
-        loudness: loudnessEl.checked,
-        tagIssues: tagIssuesEl.checked,
-        genreMood: genreMoodEl.checked,
-      });
+    document.onkeydown = ev => { if (ev.key === "Escape") done(null); };
+    document.getElementById("scanOptionsStart").onclick = () => {
+      if (document.getElementById("scanOptionsStart").disabled) return;
+      const tabNow = SCAN_DLG.tab, on = {...SCAN_DLG.on[tabNow]};
+      const offered = new Set(scanTabRows(tabNow).map(r => r.key));
+      SCAN_MEASURES.forEach(k => { if (!offered.has(k)) on[k] = false; });
+      done({tab: tabNow, on, plan: SCAN_PLAN});
     };
   });
 }
 
-document.getElementById("btnScan").onclick = async () => {
-  const choice = await askScanOptions();
+async function openScanDialog(tab) {
+  const choice = await askScanOptions(tab);
   if (!choice) return;
-  startScan(choice.fullMode, {
-    skip_spectral: !choice.cutoff,
-    skip_loudness: !choice.loudness,
-    recheck_tags: choice.tagIssues,
-    genremood: choice.genreMood,
+  const on = choice.on;
+  if (choice.tab === "new") {
+    const plan = choice.plan || {};
+    const st = plan.steps || {};
+    ingestNewFiles(plan.paths || [], {
+      measure: !!on.cutoff, loudness: !!on.loudness, bpmkey: !!on.bpmkey,
+      genremood: !!on.genremood, music: !!st.music, rekordbox: !!st.rekordbox,
+    });
+    return;
+  }
+  startScan(choice.tab === "full", {
+    skip_spectral: !on.cutoff,
+    skip_loudness: !on.loudness,
+    genremood: !!(on.bpmkey || on.genremood),
+    parts: {bpmkey: !!on.bpmkey, genremood: !!on.genremood},
   });
-};
+}
+
+document.getElementById("btnScan").onclick = () => openScanDialog("update");
 // Zaehler hinter "Metadaten nach Rekordbox" und "Beatgrid, Phrasen und Cues laden"
 // (server._get_rekordbox_sync_counts()). Beim ersten Mal liest der Server Rekordbox,
 // das dauert einen Moment -- bis dahin "(…)". Unlesbar = kein Zaehler, nichts gesperrt.
@@ -23746,6 +24409,7 @@ async function openRekordboxSyncFlow() {
 }
 
 document.getElementById("btnRekordboxSync").onclick = () => { toggleSourcesMenu(false); openRekordboxSyncFlow(); };
+document.getElementById("btnNewFiles").onclick = () => { toggleSourcesMenu(false); openScanDialog("new"); };
 document.getElementById("btnMytagChanges").onclick = async () => {
   toggleSourcesMenu(false);
   await refreshMytagChanges();
