@@ -31,7 +31,7 @@
     <div class="combobar" id="comboBar">
       <button class="cbseg" id="btnOpenFile" data-seg="openfile" data-i18n-title="header.open_file" title="Datei öffnen"></button>
       <button class="cbseg" id="btnStats" data-seg="stats" data-i18n-title="header.stats" title="Statistik"></button>
-      <button class="cbseg" id="btnSources" data-seg="sources" aria-haspopup="true" aria-expanded="false" data-i18n-title="header.sources" title="Quellen"></button>
+      <button class="cbseg" id="btnSources" data-seg="sources" data-i18n-title="header.sources" title="Bibliothek scannen"></button>
       <button class="cbseg" id="btnSettings" data-seg="settings" data-i18n-title="header.settings" title="Einstellungen"><svg viewBox="0 0 24 24"  fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 10.27 7 3.34"/><path d="m11 13.73-4 6.93"/><path d="M12 22v-2"/><path d="M12 2v2"/><path d="M14 12h8"/><path d="m17 20.66-1-1.73"/><path d="m17 3.34-1 1.73"/><path d="M2 12h2"/><path d="m20.66 17-1.73-1"/><path d="m20.66 7-1.73 1"/><path d="m3.34 17 1.73-1"/><path d="m3.34 7 1.73 1"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="12" r="8"/></svg></button>
     </div>
     <button class="act" id="btnQuit" style="display:none">Beenden</button>
@@ -40,13 +40,6 @@
 
 <div class="toolbar">
   <span id="toolbarGoneActions" style="display:none"></span>
-</div>
-<div id="sourcesMenu" class="sourcesmenu" role="menu">
-  <button class="act" id="btnScan">Bibliothek scannen</button>
-  <button class="act" id="btnNewFiles" hidden></button>
-  <button class="act" id="btnRekordboxSync">Rekordbox abgleichen</button>
-  <button class="act" id="btnMytagChanges" hidden></button>
-  <button class="act" id="btnMusicAddedSync">Music.app abgleichen</button>
 </div>
 
 <div id="settingsOverlay" class="overlay">
@@ -548,16 +541,18 @@
   </div>
 </div>
 
-<!-- Bibliothek scannen: drei Tabs (askScanOptions()). "Neue Dateien" ist der
-     einzige Weg neuer Dateien in die Bibliothek (ingestNewFiles()), Update und
-     Vollstaendig merken neue Dateien nur vor. Inhalt baut renderScanDialog(). -->
+<!-- Bibliothek scannen: drei Tabs (askScanOptions()), geoeffnet ueber das
+     Datenbank-Icon (#btnSources). Es laeuft immer nur der aktive Tab. "Neue Dateien"
+     ist der einzige Weg neuer Dateien in die Bibliothek (ingestNewFiles()), Update
+     und Vollstaendig merken neue Dateien nur vor. Music.app/Rekordbox gleichen ueber
+     das "..."-Menue ihres Asts im Seitenbaum ab. Inhalt baut renderScanDialog(). -->
 <div id="scanOptionsOverlay" class="overlay">
   <div class="confirmbox scanbox">
     <h3 data-i18n="scanopts.title">Bibliothek scannen</h3>
     <div class="layoutswitch scantabs" id="scanTabs">
       <button type="button" class="lsbtn" data-scantab="new"></button>
-      <button type="button" class="lsbtn" data-scantab="update" data-i18n="scanopts.tab_update">Update der Bibliothek</button>
-      <button type="button" class="lsbtn" data-scantab="full" data-i18n="scanopts.tab_full">Vollständiger Scan</button>
+      <button type="button" class="lsbtn" data-scantab="update"></button>
+      <button type="button" class="lsbtn" data-scantab="full"></button>
     </div>
     <div id="scanBody"></div>
     <div class="scanfoot">
@@ -565,6 +560,23 @@
       <div class="confirmbtns">
         <button class="act" id="scanOptionsCancel" data-i18n="action.cancel">Abbrechen</button>
         <button class="act" id="scanOptionsStart"></button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Nach Rekordbox schreiben (openRekordboxWriteDialog()), aus dem "..."-Menue des
+     Rekordbox-Asts. Nur die Schritte, die in Rekordbox' Datenbank schreiben;
+     Schalter beginnen aus. Inhalt baut renderRekordboxWrite(). -->
+<div id="rbWriteOverlay" class="overlay">
+  <div class="confirmbox scanbox rbwritebox">
+    <h3 data-i18n="rbwrite.title">Nach Rekordbox schreiben</h3>
+    <div id="rbWriteBody"></div>
+    <div class="scanfoot">
+      <span></span>
+      <div class="confirmbtns">
+        <button class="act" id="rbWriteCancel" data-i18n="action.cancel">Abbrechen</button>
+        <button class="act" id="rbWriteStart" data-i18n="rbwrite.start">Schreiben</button>
       </div>
     </div>
   </div>
@@ -605,64 +617,6 @@
   </div>
 </div>
 
-<div id="rbSyncOverlay" class="overlay">
-  <div class="confirmbox">
-    <h3 data-i18n="rbsync.title">Rekordbox abgleichen</h3>
-    <div class="optlist">
-      <div class="optrow">
-        <div class="opttext">
-          <label for="rbSyncPending" class="optlabel" id="rbSyncPendingLabel" data-i18n="rbsync.pending_label">Vorgemerkte Tags übertragen</label>
-          <div class="opthelp" data-i18n="rbsync.pending_help">Schreibt Genre-, Interpret- und Album-Änderungen aus dem Zusammenführen gesammelt nach Rekordbox — mit nur einem Backup. Rekordbox muss geschlossen sein.</div>
-        </div>
-        <label class="toggle"><input id="rbSyncPending" type="checkbox">
-          <span class="toggle-track"><span class="toggle-thumb"></span></span></label>
-      </div>
-      <div class="optrow">
-        <div class="opttext">
-          <label for="rbSyncPresence" class="optlabel" data-i18n="rbsync.presence_label">In Rekordbox</label>
-          <div class="opthelp" data-i18n="rbsync.presence_help">Gleicht ab, welche Tracks bereits in Rekordbox'
-            Sammlung liegen, und aktualisiert das entsprechende Zeichen in der Prüfliste.</div>
-        </div>
-        <label class="toggle"><input id="rbSyncPresence" type="checkbox">
-          <span class="toggle-track"><span class="toggle-thumb"></span></span></label>
-      </div>
-      <div class="optrow">
-        <div class="opttext">
-          <label for="rbSyncTags" class="optlabel"><span data-i18n="rbsync.tags_label">Metadaten nach Rekordbox übertragen</span> <span class="optcount" id="rbSyncTagsCount"></span></label>
-          <div class="opthelp" data-i18n="rbsync.tags_help"></div>
-        </div>
-        <label class="toggle"><input id="rbSyncTags" type="checkbox">
-          <span class="toggle-track"><span class="toggle-thumb"></span></span></label>
-      </div>
-      <div class="optrow">
-        <div class="opttext">
-          <label for="rbSyncLoad" class="optlabel"><span id="rbSyncLoadLabel" data-i18n="rbsync.load_label">Beatgrid, Phrasen und Cues laden</span> <span class="optcount" id="rbSyncLoadCount"></span></label>
-          <div class="opthelp" id="rbSyncLoadHelp" data-i18n="rbsync.load_help">Übernimmt die Werte aus Rekordbox für alles, was in TrackTab noch fehlt. Vorhandenes wird nie überschrieben. Die Zahl nennt die Tracks, die seit dem letzten Laden neu sind oder sich in Rekordbox geändert haben.</div>
-        </div>
-        <label class="toggle"><input id="rbSyncLoad" type="checkbox">
-          <span class="toggle-track"><span class="toggle-thumb"></span></span></label>
-      </div>
-      <div class="optrow">
-        <div class="opttext">
-          <label for="rbSyncFixPaths" class="optlabel" data-i18n="rbsync.fixpaths_label">Gelöschte/verschobene Dateien korrigieren</label>
-          <div class="opthelp" data-i18n="rbsync.fixpaths_help">Sucht Rekordbox-Einträge, deren Datei fehlt, unter
-            den eigenen Bibliothekspfaden wieder — vor dem Schreiben wird eine Vorschau angezeigt.</div>
-        </div>
-        <label class="toggle"><input id="rbSyncFixPaths" type="checkbox">
-          <span class="toggle-track"><span class="toggle-thumb"></span></span></label>
-      </div>
-    </div>
-    <div class="confirmbtns">
-      <button class="act" id="rbSyncCancel"><span class="btnicon"><svg viewBox="0 0 24 24" width="15" height="15"
-              fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-              aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg></span> <span data-i18n="action.cancel">Abbrechen</span></button>
-      <button class="act" id="rbSyncStart"><span class="btnicon"><svg viewBox="0 0 24 24" width="15" height="15"
-              fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-              aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></span> <span data-i18n="rbsync.start_button">Abgleichen</span></button>
-    </div>
-  </div>
-</div>
-
 <div id="rbFixOverlay" class="overlay">
   <div class="confirmbox rbfixbox">
     <h3 data-i18n="rbfix.title">Rekordbox-Abgleich</h3>
@@ -683,39 +637,6 @@
       <button class="act" id="rbFixApply"><span class="btnicon"><svg viewBox="0 0 24 24" width="15" height="15"
               fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
               aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg></span> <span data-i18n="rbfix.apply_button">Übernehmen</span></button>
-    </div>
-  </div>
-</div>
-
-<div id="musicSyncOverlay" class="overlay">
-  <div class="confirmbox">
-    <h3 data-i18n="musicsync.title">Music.app abgleichen</h3>
-    <p class="confirmnote" data-i18n="musicsync.note">Gleicht immer ab, welche Tracks in der Music.app-Bibliothek liegen. Zusätzlich lässt sich die Bibliothek aufräumen — vor dem Entfernen wird eine Vorschau angezeigt.</p>
-    <div class="optlist">
-      <div class="optrow">
-        <div class="opttext">
-          <label for="musicSyncDead" class="optlabel" data-i18n="musicsync.dead_label">Einträge ohne Datei entfernen</label>
-          <div class="opthelp" data-i18n="musicsync.dead_help">Einträge, deren Datei es nicht mehr gibt (in Music.app mit Ausrufezeichen). Entfernt nur den Eintrag.</div>
-        </div>
-        <label class="toggle"><input id="musicSyncDead" type="checkbox">
-          <span class="toggle-track"><span class="toggle-thumb"></span></span></label>
-      </div>
-      <div class="optrow">
-        <div class="opttext">
-          <label for="musicSyncDups" class="optlabel" data-i18n="musicsync.dups_label">Doppelte Einträge entfernen</label>
-          <div class="opthelp" data-i18n="musicsync.dups_help">Mehrere Einträge, die auf dieselbe Datei zeigen. Einer bleibt, die Datei bleibt erhalten.</div>
-        </div>
-        <label class="toggle"><input id="musicSyncDups" type="checkbox">
-          <span class="toggle-track"><span class="toggle-thumb"></span></span></label>
-      </div>
-    </div>
-    <div class="confirmbtns">
-      <button class="act" id="musicSyncCancel"><span class="btnicon"><svg viewBox="0 0 24 24" width="15" height="15"
-              fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-              aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg></span> <span data-i18n="action.cancel">Abbrechen</span></button>
-      <button class="act" id="musicSyncStart"><span class="btnicon"><svg viewBox="0 0 24 24" width="15" height="15"
-              fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-              aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></span> <span data-i18n="rbsync.start_button">Abgleichen</span></button>
     </div>
   </div>
 </div>

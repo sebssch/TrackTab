@@ -600,7 +600,7 @@ GROUPS = [
              "reload": True,
              "help": "Schaltet die Music.app-Integration frei: Playlisten-Baum, "
                      "„In Music öffnen“, Bibliothek-Import aus der Einzelprüfung, "
-                     "„Music.app abgleichen“ und Cover-Autofill. Anders als bei "
+                     "„Mit Music.app abgleichen“ und Cover-Autofill. Anders als bei "
                      "Editor/Mixed In Key kein automatisches Suchen — Music.app "
                      "ist auf jedem Mac vorhanden, die Auswahl hier ist deshalb "
                      "ein bewusstes Ein-/Ausschalten. Leer = nichts davon wird "

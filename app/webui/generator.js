@@ -1166,7 +1166,7 @@ function genOnClick(ev) {
     case "clear":
       cfg.slots.forEach((s, j) => { if (!s.lock) GEN.tracks[j] = null; });
       genScheduleSave(); genRender(); return;
-    case "scan": document.getElementById("btnScan").click(); return;
+    case "scan": openScanDialog("update"); return;
     case "m3u": {
       const node = PLAYLISTS.find(n => n.id === GEN.id);
       downloadM3u(GEN.tracks.filter(Boolean), node ? playlistLabel(node) : "generator");

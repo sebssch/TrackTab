@@ -201,7 +201,7 @@ Zeigt pro Track an, ob er bereits in der Music.app-Bibliothek geführt wird.
 <details>
 <summary><b>Rekordbox</b> — zeigt, was schon in Rekordbox liegt</summary>
 
-Zeigt pro Track an, ob er bereits in der [Rekordbox](https://rekordbox.com/de/)-Bibliothek vorhanden ist. Ein eigener Abgleich („Rekordbox abgleichen") aktualisiert dieses Zeichen und findet verschobene Dateien wieder.
+Zeigt pro Track an, ob er bereits in der [Rekordbox](https://rekordbox.com/de/)-Bibliothek vorhanden ist. Ein eigener Abgleich („Mit Rekordbox abgleichen“ im Menü des Rekordbox-Asts) aktualisiert dieses Zeichen und findet verschobene Dateien wieder.
 
 → [Details im Handbuch](manual.de.md#bibliothek-scannen) · [Screenshot](docs/010-rekordbox-scan.png)
 

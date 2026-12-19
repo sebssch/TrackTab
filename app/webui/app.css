@@ -1119,24 +1119,10 @@ button.act.warn-orange:hover { background:var(--dc-orange-bg); }
 .cbseg:hover:not(:disabled), .cbseg.open { background:rgba(127,127,127,.14); }
 .cbseg:disabled { opacity:.4; cursor:not-allowed; }
 .cbseg svg { width:18px; height:18px; }
-/* Benachrichtigungspunkt am Quellen-Icon (Abgleich erforderlich) */
+/* Benachrichtigungspunkt am Datenbank-Icon (Abgleich erforderlich), gleiche Farbe wie .tdot am Rekordbox-Ast */
 .cbdot { position:absolute; top:6px; right:8px; width:8px; height:8px; border-radius:50%;
          background:var(--fake); box-shadow:0 0 0 2px var(--bg); }
 .cbdot[hidden] { display:none; }
-
-/* Quellen-Menue: Popover unter dem Quellen-Segment */
-.sourcesmenu { position:fixed; z-index:60; display:none; flex-direction:column; gap:2px;
-               min-width:230px; padding:6px; background:var(--card); border:1px solid var(--line);
-               border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.25); }
-.sourcesmenu.show { display:flex; }
-.sourcesmenu button.act { display:flex; align-items:center; gap:9px; width:100%;
-                          justify-content:flex-start; border:none; background:none;
-                          padding:9px 12px; font-size:14px; border-radius:7px; }
-.sourcesmenu button.act:hover:not(:disabled) { background:rgba(127,127,127,.14); }
-.sourcesmenu button.act .countbadge { margin-left:auto; }
-.sourcesmenu button.act.attn::after { content:""; margin-left:auto; width:8px; height:8px;
-                                      border-radius:50%; background:var(--fake); }
-.sourcesmenu button.act.attn:has(.countbadge)::after { display:none; }
 
 /* Einzelpruefung nur auf Bedarf (Datei oeffnen / Drag&Drop) */
 #dropsPanel { display:none; }
@@ -1153,6 +1139,8 @@ body[data-drops="on"] #dropsPanel { display:block; }
 #scanLine .nums { font-variant-numeric:tabular-nums; }
 #scanLine .nfhint { color:var(--fg); display:inline-flex; align-items:center; gap:6px; }
 #scanLine .nfhint .btnicon { color:var(--accent); }
+/* Aufnehmen/Spaeter: normale Knopfgroesse mit Icon statt .small */
+#scanLine .nfbtn { display:inline-flex; align-items:center; gap:6px; padding:6px 12px; font-size:13px; }
 .bar { display:inline-block; width:220px; height:6px; border-radius:3px;
        background:var(--line); overflow:hidden; flex:none; }
 .bar i { display:block; height:100%; background:var(--accent); border-radius:3px; transition:width .3s; }
@@ -1763,9 +1751,22 @@ body.overlay-open { overflow:hidden; }
 .rbpushlist .rbpushname { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .rbpushlist small { flex:0 0 auto; color:var(--fake); }
 .rbpushlist small.same { color:var(--dim); }
-.scanbox { max-width:600px; width:100%; }
+/* Feste Hoehe: der Dialog springt beim Tab-Wechsel nicht (Music.app hat nur einen Text,
+   Rekordbox die meisten Zeilen). Nie hoeher als das Fenster; was nicht passt, scrollt
+   in #scanBody, Tabs und Fuss bleiben stehen. */
+.scanbox { max-width:600px; width:100%; height:min(680px, calc(100vh - 64px));
+           display:flex; flex-direction:column; }
+.scanbox #scanBody { flex:1 1 auto; min-height:0; overflow-y:auto; margin-right:-8px; padding-right:8px; }
+/* "Nach Rekordbox schreiben": gleiche Optik, aber Hoehe nach Inhalt (nur drei Zeilen). */
+.scanbox.rbwritebox { height:auto; max-height:calc(100vh - 64px); }
+.rbwritebox #rbWriteBody { flex:1 1 auto; min-height:0; overflow-y:auto; margin-bottom:14px; }
+/* Punkt am Rekordbox-Ast: offene Arbeit (vorgemerkte Aenderungen, geaenderte My Tags). */
+#tree .treenode.root .tdot { width:7px; height:7px; border-radius:50%; background:var(--fake);
+  margin:0 6px; flex:none; }
 .scantabs { display:flex; width:100%; margin:4px 0 6px; }
-.scantabs .lsbtn { flex:1 1 0; justify-content:center; }
+.scantabs .lsbtn { flex:1 1 0; justify-content:center; white-space:nowrap; }
+.scantabs .scantabicon { display:inline-flex; margin-right:6px; }
+.scantabs .scantabicon svg { width:15px; height:15px; }
 .scansec { color:var(--dim); font-size:12px; margin:16px 0 2px; }
 .scanintro { color:var(--dim); font-size:12px; line-height:1.45; margin:10px 0 0; }
 .optrow.locked .toggle { opacity:.55; pointer-events:none; }

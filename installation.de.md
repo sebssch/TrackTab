@@ -134,7 +134,7 @@ Darin stehen der Datenordner der TrackTab-Instanz, deren Tracks und Hand-Cues ge
 ./run.command autocue-train
 ```
 
-Gelernt wird aus den von Hand gesetzten Hot Cues (nach der Slot-Belegung) und den Memory Cues (aus der DJ-Ansicht bzw. aus Rekordbox nach „Rekordbox abgleichen“ → Laden), auf TrackTabs Beatgrid und Phrasen. Fehlt ein eigenes Beatgrid, übernimmt der Lauf das aus Rekordbox in die Datenbank der Instanz. Cues im Ausklang am Trackende zählen nicht.
+Gelernt wird aus den von Hand gesetzten Hot Cues (nach der Slot-Belegung) und den Memory Cues (aus der DJ-Ansicht bzw. aus Rekordbox nach „Mit Rekordbox abgleichen“), auf TrackTabs Beatgrid und Phrasen. Fehlt ein eigenes Beatgrid, übernimmt der Lauf das aus Rekordbox in die Datenbank der Instanz. Cues im Ausklang am Trackende zählen nicht.
 
 Der erste Lauf über rund 4.000 Tracks dauert etwa eine Stunde; Protokoll, Modell und ZIP jedes Laufs liegen im Entwicklungsordner unter `autocue-training/runs/<zeit>/`, Datensatz und Zwischenstände in `autocue-training/` im Datenordner der Instanz; beides ist von git ausgeschlossen. Danach rechnet der Export nur Geändertes neu. Am Ende stehen neues und aktives Modell auf der Prüfliste nebeneinander (beim ersten Modell der Instanz nur das neue); zusätzlich entsteht `autocue-modell-<zeit>.zip`, die sich in jeder TrackTab-App unter Einstellungen → Auto Cue → **Modell importieren …** einspielen lässt. Übernommen wird nach Rückfrage. `./run.command autocue-train --probe` prüft schon mit wenigen Tracks (ab 3), ob alles durchläuft, und installiert nie. `./run.command autocue-eval` bewertet nur, ohne zu trainieren. Weitere Schalter zeigt `./run.command autocue-train --help`.
 

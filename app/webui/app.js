@@ -1645,7 +1645,7 @@ const ICONS = {
   relink: SVG('<path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7"/>' +
               '<path d="M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7L12.2 19"/>'),
   update: SVG(LUCIDE_ICONS["rotate-cw"]),
-  mytagCheck: SVG(LUCIDE_ICONS["tags"]),   // "Rekordbox-Tags pruefen" (Quellen-Menue)
+  mytagCheck: SVG(LUCIDE_ICONS["tags"]),   // "Geaenderte My Tags pruefen" (Menue des Rekordbox-Asts)
   folder: SVG(LUCIDE_ICONS["folder-open"]),
   rename: SVG(LUCIDE_ICONS["file-type"]),
   libraryBig: SVG(LUCIDE_ICONS["library-big"]),
@@ -1671,6 +1671,11 @@ const ICONS = {
   // Neue Dateien aufnehmen (Datei-Beobachter) -- Vorschlag, Tausch nur hier.
   newFiles: SVG(LUCIDE_ICONS["file-plus"]),
   databaseBackup: SVG(LUCIDE_ICONS["database-backup"]),
+  // Tabs von "Bibliothek scannen" (renderScanTabs(), Nutzervorgabe)
+  scanTabNew: SVG(LUCIDE_ICONS["file-plus-corner"]),
+  scanTabUpdate: SVG(LUCIDE_ICONS["file-database"]),   // aus @lucide/svelte 1.79.0 nachgetragen
+  // "Spaeter" im Hinweis auf neue Dateien (renderNewFilesHint()) -- Vorschlag, Tausch nur hier.
+  later: SVG(LUCIDE_ICONS["clock"]),
   bookDown: SVG(LUCIDE_ICONS["book-down"]),
   // Einstellungen: "Zuruecksetzen" (Vorschlag, Tausch nur hier) und das ?
   // hinter einem Feld-Label (kurzer Hinweis im Tooltip, siehe settingHelpBtn()).
@@ -2664,6 +2669,8 @@ function renderTree() {
       (n.locked ? `<span class="tlock" title="${esc(t("tree.readonly"))}">${ICONS.lock}</span>` : "") +
       (n.count == null ? "" : `<span class="tcount">${n.count.toLocaleString("de-DE")}</span>`) +
       chev +
+      // Punkt rechts aussen vor dem "..." (Nutzervorgabe): sitzt bei jeder Breite gleich.
+      (depth === 0 && n.lazy === "rekordbox" ? rekordboxDotHtml() : "") +
       (n.node && apiMode && nodeMenuItems(n.node).length
         ? `<span class="tmenu" data-nodemenu="${esc(n.node.id)}">&#8943;</span>`
         // Musik.app/Rekordbox-Wurzelknoten tragen .lazy (siehe extRootNode())
@@ -4928,17 +4935,37 @@ function openViewMenu(view, el) {
 }
 
 // Musik.app/Rekordbox-Wurzelknoten: laden nach dem ersten Aufklappen nie
-// von selbst neu (st.loaded bleibt stehen, siehe loadExtTree()) -- einziger
-// Menuepunkt stoesst das gezielt wieder an.
+// von selbst neu (st.loaded bleibt stehen, siehe loadExtTree()). Gruppe "Quelle"
+// = einziger Einstieg in die Abgleiche mit dem Programm (Nutzervorgabe, nicht mehr
+// im Dialog "Bibliothek scannen"): "Playlisten neu laden" liest nur den Baum,
+// "Mit ... abgleichen" liest ohne Auswahl die Sammlung (und danach den Baum),
+// Schreiben nach Rekordbox ist ein eigenes Fenster (openRekordboxWriteDialog()).
 function extMenuItems(source) {
+  const num = n => n.toLocaleString(LANG);
+  const sourceItems = [
+    {icon: ICONS.reanalyse, label: t("tree.reload_playlists"), title: t("tree.reload_playlists_hint"),
+     action: () => reloadExtTree(source)},
+  ];
+  if (source === "music") {
+    sourceItems.push({icon: ICONS.database, label: t("tree.sync_music"), title: t("tree.sync_music_hint"),
+      action: () => runMusicSync()});
+  } else {
+    sourceItems.push(
+      {icon: ICONS.database, label: t("tree.sync_rekordbox"), title: t("tree.sync_rekordbox_hint"),
+       action: () => runRekordboxSync({presence: true, load: true})},
+      {icon: ICONS.fileUp, label: RB_PENDING > 0
+        ? t("tree.write_rekordbox_count", {count: num(RB_PENDING)}) : t("tree.write_rekordbox"),
+       title: t("tree.write_rekordbox_hint"), action: () => openRekordboxWriteDialog()});
+    if (MYTAG_GROUPS.length) sourceItems.push({icon: ICONS.mytagCheck,
+      label: t("tree.mytag_changes", {count: num(MYTAG_GROUPS.length)}), title: t("scanopts.rb_mytags_help"),
+      action: async () => { await refreshMytagChanges(); if (MYTAG_GROUPS.length) openMytagDialog(); }});
+  }
   return menuGroups([
     {head: t("tree.group_new"), items: [
       {icon: ICONS.listPlus, label: t("tree.dialog_new_playlist"), action: () => createExtNode(source, null, false)},
       {icon: ICONS.folder, label: t("tree.dialog_new_folder"), action: () => createExtNode(source, null, true)},
     ]},
-    {head: t("tree.group_source"), items: [
-      {icon: ICONS.reanalyse, label: t("tree.reload"), action: () => reloadExtTree(source)},
-    ]},
+    {head: t("tree.group_source"), items: sourceItems},
     {head: t("cols.group_view"), items: [
       columnViewMenuItem(EXT_SOURCES[source].root, t(source === "music" ? "tree.root_music" : "tree.root_rekordbox")),
     ]},
@@ -6120,11 +6147,10 @@ async function initStorage() {
         // trotzdem an.
         REKORDBOX_NAME = (s.values.external_rekordbox || "").split("/").pop().replace(/\.app$/, "");
         // Ohne ausgewaehltes Rekordbox bzw. ohne ausgewaehlte Music App
-        // machen die Abgleich-Knoepfe nichts -- sie bleiben komplett
+        // machen die Abgleich-Tabs nichts -- sie bleiben komplett
         // ausgeblendet statt nur ausgegraut, gleiches Prinzip wie beim
         // DAW-Knopf (siehe DAW_NAME).
-        document.getElementById("btnRekordboxSync").style.display = REKORDBOX_NAME ? "" : "none";
-        document.getElementById("btnMusicAddedSync").style.display = MUSIC_NAME ? "" : "none";
+        // Ohne Programm kein Ast im Seitenbaum und damit kein Abgleich (extMenuItems()).
         renderSourcesDot();
         RENAME_PATTERN = s.values.rename_pattern || "";
         REKORDBOX_QUALITY_CHECK = s.values.rekordbox_quality_check !== undefined
@@ -8633,7 +8659,7 @@ function noteTrashRekordbox(rb) {
   if (!rb) return;
   if (rb.queued) {
     RB_PENDING = rb.pending || RB_PENDING + rb.queued;
-    renderRekordboxSyncButton();
+    renderSourcesDot();
     trashRbTally.queued += rb.queued;
   }
   if (rb.error) trashRbTally.errors++;
@@ -11260,7 +11286,7 @@ async function renameLibraryRows(rows, {keepSelection = false} = {}) {
   const rbq = data.rekordbox && data.rekordbox.queued;
   if (rbq) {
     RB_PENDING = data.rekordbox.pending || RB_PENDING + rbq;
-    renderRekordboxSyncButton();
+    renderSourcesDot();
     parts.push(t("toast.rename_lib_rb_pending", {count: rbq}));
   }
   if (failed) parts.push(t("toast.rename_lib_item_failed", {count: failed, error: lastError}));
@@ -11711,7 +11737,7 @@ async function stemsApprove(kind) {
     if (rb.status === "added") parts.push(t(rb.grid ? "stems.rb_added_grid" : "stems.rb_added"));
     else if (rb.status === "pending") {
       RB_PENDING = rb.pending || RB_PENDING + 1;
-      renderRekordboxSyncButton();
+      renderSourcesDot();
       parts.push(t("stems.rb_pending"));
     } else if (rb.status === "format") parts.push(t("stems.rb_format"));
     else if (rb.status === "error") parts.push(t("stems.rb_failed", {error: rb.error || ""}));
@@ -14881,7 +14907,7 @@ function noteRekordboxQueued(rb, quiet) {
   if (rb && !rb.running && !quiet) noteRekordboxLost(rb);
   if (!rb || !rb.running) return false;
   RB_PENDING = rb.pending || RB_PENDING + (rb.queued || 0);
-  renderRekordboxSyncButton();
+  renderSourcesDot();
   if (!quiet) note(t("toast.rename_lib_rb_pending", {count: rb.queued || 0}), "soft");
   return true;
 }
@@ -15621,7 +15647,7 @@ async function relinkMissing(paths, btn) {
     if (data.ambiguous.length) teile.push(t("toast.relink_ambiguous", {count: data.ambiguous.length}));
     if (data.unmatched.length) teile.push(t("toast.relink_unmatched", {count: data.unmatched.length}));
     // Rekordbox-Korrektur (siehe server._rekordbox_relocate()): laeuft Rekordbox
-    // gerade, merkt der Server sie vor und "Rekordbox abgleichen" schreibt sie.
+    // gerade, merkt der Server sie vor und "Nach Rekordbox schreiben" schreibt sie.
     if (data.rekordbox) {
       if (!noteRekordboxQueued(data.rekordbox)) {
         if (data.rekordbox.updated.length) {
@@ -20990,7 +21016,7 @@ function updateDropHeadButtons() {
   const lib = document.getElementById("dropAddLib");
   if (lib) {
     // Ohne ausgewaehlte Music App bleibt der Import-Knopf ganz weg, gleiches
-    // Prinzip wie bei btnMusicAddedSync (siehe MUSIC_NAME) -- der Import
+    // Prinzip wie beim Music.app-Tab des Abgleich-Dialogs (siehe MUSIC_NAME) -- der Import
     // schreibt sonst trotzdem still in Music.app hinein.
     lib.style.display = MUSIC_NAME ? "" : "none";
     lib.disabled = n === 0;
@@ -21408,29 +21434,44 @@ document.addEventListener("keydown", ev => {
 // Anzahl der fuer Rekordbox vorgemerkten Tag-Aenderungen (Zusammenfuehren
 // schreibt nicht mehr sofort nach master.db, siehe server._rename_tag_value()).
 let RB_PENDING = 0;
-function renderRekordboxSyncButton() {
-  const badge = RB_PENDING > 0 ? ` <span class="countbadge">${RB_PENDING}</span>` : "";
-  const rb = document.getElementById("btnRekordboxSync");
-  rb.innerHTML = `<span class="btnicon">${ICONS.update}</span> ${esc(t("toolbar.rekordbox_sync"))}${badge}`;
-  rb.classList.toggle("attn", RB_PENDING > 0);
-  renderSourcesDot();
-}
 
-// Punkt am Quellen-Icon: nur wenn eine Quelle Handlungsbedarf hat (aktuell
-// Rekordbox mit vorgemerkten Aenderungen). Im geoeffneten Menue zeigt der
-// Eintrag selbst, welche Quelle gemeint ist (Badge bzw. .attn).
+// Punkt am Datenbank-Icon: nur neue Dateien (Dialog oeffnet dann auf "Neue Dateien",
+// scanDefaultTab()). Offene Rekordbox-Arbeit (vorgemerkte Aenderungen, geaenderte My
+// Tags) traegt der Rekordbox-Ast im Seitenbaum (rekordboxAttention(), Nutzervorgabe).
 function renderSourcesDot() {
   const dot = document.getElementById("sourcesDot");
   if (!dot) return;
-  const mt = MYTAG_GROUPS.length > 0 && !!REKORDBOX_NAME;
+  if (SCAN_DLG) { renderScanTabs(); renderScanFoot(); }
+  if (typeof RB_WRITE_DLG !== "undefined" && RB_WRITE_DLG) renderRekordboxWrite();
+  syncRekordboxTreeDot();
   const nf = NEW_FILES.count > 0;
-  const attn = (RB_PENDING > 0 && !!REKORDBOX_NAME) || mt || nf;
-  dot.hidden = !attn;
+  dot.hidden = !nf;
   document.getElementById("btnSources").title = nf
     ? t(NEW_FILES.count === 1 ? "sources.newfiles_attention_one" : "sources.newfiles_attention", {count: NEW_FILES.count})
-    : RB_PENDING > 0 && REKORDBOX_NAME
-    ? t("sources.attention", {count: RB_PENDING})
-    : mt ? t("sources.mytag_attention", {count: MYTAG_GROUPS.length}) : t("header.sources");
+    : t("header.sources");
+}
+
+// Offene Rekordbox-Arbeit: Punkt am Rekordbox-Ast und Zahlen im "..."-Menue.
+function rekordboxAttention() {
+  return !!REKORDBOX_NAME && (RB_PENDING > 0 || MYTAG_GROUPS.length > 0);
+}
+function rekordboxAttentionTitle() {
+  return RB_PENDING > 0 ? t("tree.rb_attention_pending", {count: RB_PENDING.toLocaleString(LANG)})
+    : t("tree.rb_attention_mytags", {count: MYTAG_GROUPS.length.toLocaleString(LANG)});
+}
+function rekordboxDotHtml() {
+  return rekordboxAttention()
+    ? `<span class="tdot" title="${esc(rekordboxAttentionTitle())}" aria-hidden="true"></span>` : "";
+}
+// Ohne den ganzen Baum neu zu zeichnen: nur den Punkt im Kopf des Asts tauschen.
+function syncRekordboxTreeDot() {
+  const node = document.querySelector('#tree .treenode.root[data-lazy="rekordbox"]');
+  if (!node) return;
+  const old = node.querySelector(".tdot");
+  if (old) old.remove();
+  const html = rekordboxDotHtml();
+  const menu = node.querySelector(".tmenu");
+  if (html) menu ? menu.insertAdjacentHTML("beforebegin", html) : node.insertAdjacentHTML("beforeend", html);
 }
 
 // ── Neue Dateien (Datei-Beobachter, server: app/newfiles.py) ─────────────
@@ -21477,17 +21518,6 @@ function newFilesListTip() {
 }
 
 function renderNewFiles() {
-  const btn = document.getElementById("btnNewFiles");
-  if (btn) {
-    const n = NEW_FILES.count;
-    btn.hidden = !n;
-    btn.disabled = NEW_FILES_BUSY;
-    btn.classList.toggle("attn", n > 0);
-    btn.innerHTML = `<span class="btnicon">${ICONS.newFiles}</span> ${esc(t("newfiles.menu"))}`
-      + (n ? ` <span class="countbadge">${n}</span>` : "");
-    btn.title = n ? newFilesListTip() : "";
-    btn.dataset.tipPlain = "1";
-  }
   renderSourcesDot();
   renderNewFilesHint();
 }
@@ -21498,7 +21528,7 @@ function renderNewFilesHint() {
   const el = document.getElementById("scanLine");
   if (!el || scanRunning || SOURCE_STEP || NEW_FILES_BUSY) return;
   const own = el.dataset.owner === "newfiles";
-  if (!own && el.innerHTML !== "" && el.dataset.owner !== "newfiles-done") return;
+  if (!own && el.innerHTML !== "") return;
   const n = NEW_FILES.count;
   if (!n || NEW_FILES_HIDDEN === newFilesKey()) {
     if (own) scanLine("");
@@ -21510,8 +21540,8 @@ function renderNewFilesHint() {
   scanLine(`<span class="nfhint" title="${esc(newFilesListTip())}" data-tip-plain="1">`
     + `<span class="btnicon">${ICONS.newFiles}</span> `
     + `${esc(t(n === 1 ? "newfiles.hint_one" : "newfiles.hint_many", {count: n}))}</span>`
-    + `<button class="act small" id="nfIngest">${esc(t("newfiles.ingest"))}</button>`
-    + `<button class="act small" id="nfLater" title="${esc(t("newfiles.later_hint"))}">${esc(t("newfiles.later"))}</button>`);
+    + `<button class="act nfbtn" id="nfIngest"><span class="btnicon">${ICONS.scanTabNew}</span> ${esc(t("newfiles.ingest"))}</button>`
+    + `<button class="act nfbtn" id="nfLater" title="${esc(t("newfiles.later_hint"))}"><span class="btnicon">${ICONS.later}</span> ${esc(t("newfiles.later"))}</button>`);
   el.dataset.owner = "newfiles";
   el.dataset.nfkey = key;
   document.getElementById("nfIngest").onclick = () => openScanDialog("new");
@@ -21547,8 +21577,8 @@ async function ingestNewFiles(paths, steps) {
   renderNewFiles();
   const total = paths.length;
   const idx = [];
-  let done = 0, inMusic = 0, musicAdded = 0, inRb = 0, rbRunning = false, stopped = null, musicError = "";
-  let relinked = 0, trashed = 0, covers = 0;
+  let done = 0, inRb = 0, rbRunning = false, stopped = null, musicError = "";
+  let relinked = 0;
   const progress = () => {
     // Vor dem ersten Ergebnis ein laufender Balken statt 0 %.
     sourceBusy(t("newfiles.progress", {done, total}), done ? 100 * done / total : null);
@@ -21590,13 +21620,9 @@ async function ingestNewFiles(paths, steps) {
       }
       const got = adoptLibraryRows(data.rows);
       idx.push(...got);
-      trashed += data.trashed || 0;
-      covers += data.covers_filled || 0;
-      inMusic += data.in_music || 0;
-      musicAdded += data.music_added || 0;
       inRb += data.in_rekordbox || 0;
-      if (data.music_error) musicError = data.music_error;
       rbRunning = rbRunning || !!(data.rekordbox && data.rekordbox.running);
+      if (data.music_error) musicError = data.music_error;
       done += chunk.length;
       // Zeilen sofort sichtbar machen, nicht erst am Ende.
       if (got.length) { recomputeAllSmart(); updateCards(); render(); }
@@ -21617,24 +21643,16 @@ async function ingestNewFiles(paths, steps) {
   }
   if (stopped && stopped !== "cancel") note(stopped, stopped === t("newfiles.scan_running") ? "soft" : true);
   if (musicError) note(t("ingest.music_failed", {error: musicError}), "soft");
+  // Rekordbox lief: nicht nachgesehen (Grid/Phrasen fehlen) -- eigener gelber Hinweis neben dem gruenen Toast.
+  if (steps.rekordbox && rbRunning && (idx.length || relinked)) note(t("ingest.rb_running"), "soft");
+  // Abschluss nur als gruener Toast (Nutzervorgabe), keine Zusammenfassung unter dem Titel.
   if (idx.length || relinked) {
     renderTree();
-    const parts = [];
-    if (idx.length) parts.push(t(idx.length === 1 ? "newfiles.done_one" : "newfiles.done", {count: idx.length}));
-    if (relinked) parts.push(t(relinked === 1 ? "ingest.relinked_one" : "ingest.relinked", {count: relinked}));
-    if (stopped === "cancel") parts.push(t("ingest.cancelled_rest", {count: total - done}));
-    if (steps.music) {
-      parts.push(t("newfiles.done_music", {count: inMusic}));
-      if (musicAdded) parts.push(t("ingest.done_music_added", {count: musicAdded}));
-      if (trashed) parts.push(t("ingest.trashed", {count: trashed}));
-      if (covers) parts.push(t("ingest.covers", {count: covers}));
-    }
-    if (steps.rekordbox) parts.push(rbRunning ? t("newfiles.rb_running") : t("newfiles.done_rekordbox", {count: inRb}));
-    scanLine(esc(parts.join(" · ")) + (idx.length ? ` — <a href="#" id="nfShow">${esc(t("newfiles.show"))}</a>` : ""));
-    document.getElementById("scanLine").dataset.owner = "newfiles-done";
-    const shown = idx.slice();
-    const showLink = document.getElementById("nfShow");
-    if (showLink) showLink.onclick = e => { e.preventDefault(); revealImported(shown); };
+    const n = idx.length + relinked;
+    // Vorzeitig beendet (Abbruch, Fehler, Scan gestartet): nie "fertig" melden.
+    if (stopped === "cancel") note(t("ingest.done_cancelled", {count: n, rest: total - done}), "soft");
+    else if (stopped) note(t("ingest.done_partial", {count: n, rest: total - done}), "soft");
+    else note(t(n === 1 ? "ingest.done_toast_one" : "ingest.done_toast", {count: n}));
     // Grid/Phrasen der Tracks, die Rekordbox schon kennt, uebernehmen (wie nach
     // dem Rekordbox-Abgleich, gridstore.SeedJob). Liest nur.
     if (inRb > 0) runGridSeed();
@@ -21651,18 +21669,8 @@ async function refreshMytagChanges() {
     const d = await fetch("/api/mytag-changes", {cache: "no-store"}).then(r => r.json());
     MYTAG_GROUPS = d.ok && d.available ? (d.groups || []) : [];
   } catch { /* bleibt auf dem letzten Stand */ }
-  renderMytagButton();
-  return MYTAG_GROUPS;
-}
-function renderMytagButton() {
-  const btn = document.getElementById("btnMytagChanges");
-  if (!btn) return;
-  const n = MYTAG_GROUPS.length;
-  btn.hidden = !n || !REKORDBOX_NAME;
-  btn.classList.toggle("attn", n > 0);
-  btn.innerHTML = `<span class="btnicon">${ICONS.mytagCheck}</span> ${esc(t("mytag.menu"))}`
-    + (n ? ` <span class="countbadge">${n}</span>` : "");
   renderSourcesDot();
+  return MYTAG_GROUPS;
 }
 
 function mytagGroupText(g) {
@@ -21730,7 +21738,7 @@ function openMytagDialog() {
       adoptUserTags(data.user_tags);
       adoptMoodEdits(data.mood_edits);
       MYTAG_GROUPS = data.groups || [];
-      renderMytagButton();
+      renderSourcesDot();
       refreshRbDiffSoon();
       invalidateFieldValueCache();
       recomputeAllSmart(); renderTree(); render();
@@ -21747,24 +21755,12 @@ function openMytagDialog() {
   ov.style.display = "flex";
 }
 
-function toggleSourcesMenu(force) {
-  const menu = document.getElementById("sourcesMenu");
-  const btn = document.getElementById("btnSources");
-  const open = force === undefined ? !menu.classList.contains("show") : force;
-  menu.classList.toggle("show", open);
-  btn.classList.toggle("open", open);
-  btn.setAttribute("aria-expanded", open ? "true" : "false");
-  if (!open) return;
-  const b = btn.getBoundingClientRect();
-  menu.style.top = (b.bottom + 6) + "px";
-  menu.style.left = Math.max(8, Math.min(b.left, window.innerWidth - menu.offsetWidth - 8)) + "px";
-}
 async function refreshRekordboxPending() {
   try {
     const d = await fetch("/api/rekordbox-pending", {cache: "no-store"}).then(r => r.json());
     RB_PENDING = d.count || 0;
   } catch { /* Zaehler bleibt auf dem letzten Stand */ }
-  renderRekordboxSyncButton();
+  renderSourcesDot();
   refreshMytagChanges();
 }
 
@@ -21773,14 +21769,10 @@ function applyToolbarLabels() {
     `<span class="btnicon-lg">${ICONS.squareX}</span> ${esc(t("action.cancel"))}`;
   document.getElementById("btnSave").innerHTML =
     `<span class="btnicon-lg">${ICONS.save}</span> ${esc(t("action.save"))}`;
-  document.getElementById("btnScan").innerHTML =
-    `<span class="btnicon">${ICONS.listRestart}</span> ${esc(t("toolbar.scan"))}`;
   document.getElementById("btnStats").innerHTML = ICONS.chartColumn;
   document.getElementById("btnSources").innerHTML = `${ICONS.database}<span class="cbdot" id="sourcesDot" hidden></span>`;
   document.getElementById("btnOpenFile").innerHTML = ICONS.folder;
-  renderRekordboxSyncButton();
-  document.getElementById("btnMusicAddedSync").innerHTML =
-    `<span class="btnicon">${ICONS.update}</span> ${esc(t("toolbar.music_sync"))}`;
+  renderSourcesDot();
   document.getElementById("btnQuit").innerHTML =
     `<span class="btnicon-lg">${ICONS.power}</span> ${esc(t("quit.button"))}`;
   document.querySelector('#layoutSwitch [data-layout="edit"]').innerHTML =
@@ -22648,7 +22640,7 @@ function renameResultToast(data) {
   }
   if (data.rekordbox) {
     RB_PENDING = data.rekordbox.pending || 0;
-    renderRekordboxSyncButton();
+    renderSourcesDot();
   }
   let soft = false;
   const failedCount = Object.keys(data.failed || {}).length;
@@ -23460,16 +23452,27 @@ function renderMergeSuggestions(field, host, tab) {
 }
 
 // ── Bibliothek scannen: drei Tabs ─────────────────────────────────────────
+// Geoeffnet ueber das Datenbank-Icon (#btnSources, kein Menue). Es laeuft immer nur
+// der aktive Tab (Nutzervorgabe).
 // "Neue Dateien" = einziger Weg neuer Dateien in die Bibliothek (ingestNewFiles(),
 // /api/new-files/ingest), "Update" und "Vollstaendig" = /api/scan, die neue
 // Dateien nur vormerken (jobs.run_scan(defer_new)). Angeboten wird nur, was die
 // Einstellungen vorsehen (Nutzervorgabe): Analysen nach SCAN_COUNTS.parts bzw.
 // SCAN_PLAN.steps, Music.app/Rekordbox im Tab "Neue Dateien" fest (gesperrt).
+// Music.app/Rekordbox abgleichen gehoert NICHT hierher, sondern ins "..."-Menue des
+// jeweiligen Asts im Seitenbaum (extMenuItems(), Nutzervorgabe).
 // Zaehler: /api/scan-counts (fehlende Messungen, Gesamtzahl) und
 // /api/new-files/plan (neue Dateien, Schritte, Medienordner).
 var SCAN_COUNTS = null, SCAN_PLAN = null, SCAN_COUNT_SEQ = 0;
 var SCAN_DLG = null;                  // {tab, on: {tab: {key: bool}}} solange offen
+var SCAN_LAST_TAB = "update";
 const SCAN_MEASURES = ["cutoff", "loudness", "bpmkey", "genremood"];
+
+// Ohne ausdruecklichen Tab: neue Dateien zuerst (dafuer steht der Punkt am Icon),
+// sonst der zuletzt gestartete.
+function scanDefaultTab() {
+  return NEW_FILES.count > 0 ? "new" : SCAN_LAST_TAB;
+}
 
 async function loadScanDialogData() {
   const seq = ++SCAN_COUNT_SEQ;
@@ -23483,7 +23486,7 @@ async function loadScanDialogData() {
   renderScanDialog();
 }
 
-// Was ein Tab anbietet: [{key, count, def, locked}] in fester Reihenfolge.
+// Was ein Tab anbietet: [{key, count, def}] in fester Reihenfolge.
 function scanTabRows(tab) {
   const c = SCAN_COUNTS && SCAN_COUNTS !== "loading" ? SCAN_COUNTS : null;
   const p = SCAN_PLAN && SCAN_PLAN !== "loading" ? SCAN_PLAN : null;
@@ -23513,14 +23516,16 @@ function scanTabRows(tab) {
   return rows;
 }
 
-function scanOptRowHtml(id, label, help, count, on, locked) {
+// Eine Schalterzeile -- auch fuer "Nach Rekordbox schreiben" (renderRekordboxWrite()).
+// data-attr: Attribut, ueber das der jeweilige onchange-Handler den Schluessel liest.
+function scanOptRowHtml(id, label, help, count, on, locked, disabled, attr = "scanopt") {
   return `<div class="optrow${locked ? " locked" : ""}">
     <div class="opttext">
       <label for="${id}" class="optlabel">${esc(label)}${count ? ` <span class="optcount">${esc(count)}</span>` : ""}</label>
       <div class="opthelp">${esc(help)}</div>
     </div>
     ${locked ? `<span class="optlock" title="${esc(t("scanopts.locked"))}">${ICONS.lock || ""}</span>` : ""}
-    <label class="toggle"><input id="${id}" type="checkbox"${on ? " checked" : ""}${locked ? " disabled" : ""} data-scanopt="${id.replace(/^scanOpt_/, "")}">
+    <label class="toggle"><input id="${id}" type="checkbox"${on ? " checked" : ""}${locked || disabled ? " disabled" : ""} data-${attr}="${id.replace(/^[a-zA-Z]+Opt_/, "")}">
       <span class="toggle-track"><span class="toggle-thumb"></span></span></label>
   </div>`;
 }
@@ -23559,15 +23564,44 @@ function scanEstimateText(tab, on) {
   return t("ingest.estimate_hours", {h: Math.floor(min / 60), min: min % 60});
 }
 
+// Tabs mit Icon und Beschriftung; "Neue Dateien" traegt die Zahl der neuen Dateien.
+function renderScanTabs() {
+  if (!SCAN_DLG) return;
+  const plan = SCAN_PLAN && SCAN_PLAN !== "loading" ? SCAN_PLAN : null;
+  const nNew = plan ? plan.paths.length : NEW_FILES.count;
+  document.querySelectorAll("#scanTabs [data-scantab]").forEach(b => b.classList.toggle("on", b.dataset.scantab === SCAN_DLG.tab));
+  const label = {
+    new: nNew ? t("scanopts.tab_new_count", {count: nNew.toLocaleString(LANG)}) : t("scanopts.tab_new"),
+    update: t("scanopts.tab_update"), full: t("scanopts.tab_full"),
+  };
+  const icon = {new: ICONS.scanTabNew, update: ICONS.scanTabUpdate, full: ICONS.databaseBackup};
+  document.querySelectorAll("#scanTabs [data-scantab]").forEach(b => {
+    const k = b.dataset.scantab;
+    b.innerHTML = `<span class="scantabicon">${icon[k]}</span>${esc(label[k])}`;
+  });
+}
+
+// Startknopf: gesperrt, solange geladen wird oder nichts zu tun ist.
+function renderScanFoot() {
+  const tab = SCAN_DLG.tab, on = SCAN_DLG.on[tab] || {};
+  const loading = SCAN_COUNTS === "loading" || SCAN_PLAN === "loading";
+  const plan = SCAN_PLAN && SCAN_PLAN !== "loading" ? SCAN_PLAN : null;
+  const nNew = plan ? plan.paths.length : NEW_FILES.count;
+  document.getElementById("scanEstimate").textContent = scanEstimateText(tab, on);
+  const warn = document.getElementById("scanFullWarn");
+  if (warn) warn.hidden = !on.bpmkey;
+  const start = document.getElementById("scanOptionsStart");
+  start.textContent = t("scanopts.start_" + tab);
+  start.disabled = loading || (tab === "new" && (!nNew || NEW_FILES_BUSY)) || (scanRunning && tab !== "new");
+}
+
 function renderScanDialog() {
   if (!SCAN_DLG) return;
+  renderScanTabs();
   const tab = SCAN_DLG.tab;
   const loading = SCAN_COUNTS === "loading" || SCAN_PLAN === "loading";
   const plan = SCAN_PLAN && SCAN_PLAN !== "loading" ? SCAN_PLAN : null;
   const nNew = plan ? plan.paths.length : NEW_FILES.count;
-  document.querySelectorAll("#scanTabs [data-scantab]").forEach(b => b.classList.toggle("on", b.dataset.scantab === tab));
-  document.querySelector('#scanTabs [data-scantab="new"]').textContent =
-    nNew ? t("scanopts.tab_new_count", {count: nNew.toLocaleString(LANG)}) : t("scanopts.tab_new");
   const rows = scanTabRows(tab);
   const on = SCAN_DLG.on[tab] || (SCAN_DLG.on[tab] = {});
   rows.forEach(r => { if (!(r.key in on)) on[r.key] = r.def; });
@@ -23591,7 +23625,9 @@ function renderScanDialog() {
     }
     // Erste Einrichtung: viele Dateien auf einmal -> Messungen abwaehlen spart Zeit.
     if (tab === "new" && nNew >= 500) html += `<p class="scanintro">${esc(t("scanopts.new_many"))}</p>`;
-    if (tab === "full") html += `<p class="confirmnote confirmnote-music">${esc(t("scanopts.full_warn"))}</p>`;
+    // Nur, wenn BPM & Tonart angeboten wird UND eingeschaltet ist (renderScanFoot()).
+    if (tab === "full" && rows.some(r => r.key === "bpmkey"))
+      html += `<p class="confirmnote confirmnote-music" id="scanFullWarn" hidden>${esc(t("scanopts.full_warn"))}</p>`;
   }
   const body = document.getElementById("scanBody");
   body.innerHTML = html;
@@ -23600,16 +23636,13 @@ function renderScanDialog() {
     if (lbl) { lbl.title = plan.paths.slice(0, 15).map(p => p.split("/").pop()).join("\n")
       + (nNew > 15 ? "\n" + t("newfiles.more", {count: nNew - 15}) : ""); lbl.dataset.tipPlain = "1"; }
   }
-  document.getElementById("scanEstimate").textContent = scanEstimateText(tab, on);
-  const start = document.getElementById("scanOptionsStart");
-  start.textContent = t("scanopts.start_" + tab);
-  start.disabled = loading || (tab === "new" && !nNew) || (scanRunning && tab !== "new");
+  renderScanFoot();
 }
 
 function askScanOptions(tab) {
   return new Promise(resolve => {
     const ov = document.getElementById("scanOptionsOverlay");
-    SCAN_DLG = {tab: tab || "update", on: {}};
+    SCAN_DLG = {tab: tab || scanDefaultTab(), on: {}};
     document.getElementById("scanTabs").onclick = ev => {
       const b = ev.target.closest("[data-scantab]");
       if (!b) return;
@@ -23620,7 +23653,7 @@ function askScanOptions(tab) {
       const el = ev.target.closest("[data-scanopt]");
       if (!el || !SCAN_DLG) return;
       SCAN_DLG.on[SCAN_DLG.tab][el.dataset.scanopt] = el.checked;
-      document.getElementById("scanEstimate").textContent = scanEstimateText(SCAN_DLG.tab, SCAN_DLG.on[SCAN_DLG.tab]);
+      renderScanFoot();
     };
     renderScanDialog();
     loadScanDialogData();
@@ -23638,6 +23671,7 @@ function askScanOptions(tab) {
       const tabNow = SCAN_DLG.tab, on = {...SCAN_DLG.on[tabNow]};
       const offered = new Set(scanTabRows(tabNow).map(r => r.key));
       SCAN_MEASURES.forEach(k => { if (!offered.has(k)) on[k] = false; });
+      SCAN_LAST_TAB = tabNow;
       done({tab: tabNow, on, plan: SCAN_PLAN});
     };
   });
@@ -23664,62 +23698,88 @@ async function openScanDialog(tab) {
   });
 }
 
-document.getElementById("btnScan").onclick = () => openScanDialog("update");
-// Zaehler hinter "Metadaten nach Rekordbox" und "Beatgrid, Phrasen und Cues laden"
-// (server._get_rekordbox_sync_counts()). Beim ersten Mal liest der Server Rekordbox,
-// das dauert einen Moment -- bis dahin "(…)". Unlesbar = kein Zaehler, nichts gesperrt.
-let RB_SYNC_COUNT_SEQ = 0;
-async function loadRekordboxSyncCounts(tagsEl) {
+document.getElementById("btnSources").onclick = () => openScanDialog();
+
+// ── Nach Rekordbox schreiben (Overlay) ─────────────────────────────────────
+// Einstieg: "..."-Menue des Rekordbox-Asts (extMenuItems()). Lesen/Abgleichen laeuft
+// ohne Auswahl ueber "Mit Rekordbox abgleichen" (runRekordboxSync({presence, load})),
+// hier stehen nur die Schritte, die in Rekordbox' Datenbank schreiben (Nutzervorgabe).
+// Schalter beginnen bei jedem Oeffnen aus, Zaehler werden je Oeffnen neu gelesen.
+var RB_SYNC_COUNTS = null;            // null | "loading" | {tags, load, vocals, running, agent}
+var RB_SYNC_COUNT_SEQ = 0;
+var RB_WRITE_DLG = null;              // {on: {key: bool}} solange offen
+var SOURCE_SYNC_BUSY = {music: false, rekordbox: false};
+
+// Zaehler (server._get_rekordbox_sync_counts()) und ob Rekordbox laeuft. Beim ersten
+// Mal liest der Server Rekordbox, das dauert einen Moment -- bis dahin "(…)".
+// Unlesbar = kein Zaehler, nichts gesperrt.
+async function loadRekordboxSyncCounts() {
   const seq = ++RB_SYNC_COUNT_SEQ;
-  const els = {tags: document.getElementById("rbSyncTagsCount"),
-               load: document.getElementById("rbSyncLoadCount")};
-  for (const el of Object.values(els)) el.textContent = t("rbsync.count_loading");
-  tagsEl.disabled = false;
-  let d = {};
-  try {
-    d = await fetch("/api/rekordbox-sync-counts", {cache: "no-store"}).then(r => r.json());
-  } catch { /* ohne Zaehler weiter */ }
+  RB_SYNC_COUNTS = "loading";
+  renderRekordboxWrite();
+  const get = url => fetch(url, {cache: "no-store"}).then(r => r.json()).catch(() => null);
+  const [d, st] = await Promise.all([get("/api/rekordbox-sync-counts"), get("/api/rekordbox-status")]);
   if (seq !== RB_SYNC_COUNT_SEQ) return;
-  for (const [key, el] of Object.entries(els)) {
-    el.textContent = typeof d[key] === "number" ? t("rbsync.count", {count: d[key].toLocaleString("de-DE")}) : "";
-  }
-  // Vocal-Leiste: liest derselbe Schritt mit (nur bei Quelle Rekordbox, sonst null).
-  if (typeof d.vocals === "number") {
-    const vocals = d.vocals.toLocaleString("de-DE");
-    els.load.textContent = typeof d.load === "number"
-      ? t("rbsync.count_load_vocals", {count: d.load.toLocaleString("de-DE"), vocals})
-      : t("rbsync.count_vocals", {vocals});
-  }
-  // Nichts abweichend: der Schritt haette nichts zu tun (wie "Vorgemerkte Tags").
-  // "Laden" bleibt frei, danach laeuft noch die Grid-Uebernahme (runGridSeed()).
-  if (d.tags === 0) { tagsEl.checked = false; tagsEl.disabled = true; }
+  RB_SYNC_COUNTS = {...(d && d.ok ? d : {}),
+                    running: !!(st && st.ok && st.running), agent: !!(st && st.ok && st.agent)};
+  renderRekordboxWrite();
 }
 
-function askRekordboxSyncOptions() {
-  return new Promise(resolve => {
-    const ov = document.getElementById("rbSyncOverlay");
-    const presenceEl = document.getElementById("rbSyncPresence");
-    const fixEl = document.getElementById("rbSyncFixPaths");
-    const pendEl = document.getElementById("rbSyncPending");
-    const tagsEl = document.getElementById("rbSyncTags"), loadEl = document.getElementById("rbSyncLoad");
-    document.getElementById("rbSyncPendingLabel").textContent =
-      t("rbsync.pending_label", {count: RB_PENDING});
-    // Nutzervorgabe: jeder Abgleich beginnt mit allen Schaltern aus, auch beim
-    // zweiten Oeffnen in derselben Sitzung (das DOM behaelt sonst den letzten Stand).
-    for (const el of [pendEl, presenceEl, tagsEl, loadEl, fixEl]) el.checked = false;
-    // Mit Vocal-Quelle Rekordbox laedt "Laden" auch die Vocal-Daten (gridstore.SeedJob).
-    const withVocals = typeof djVocalsSource === "function" && djVocalsSource() === "rekordbox";
-    document.getElementById("rbSyncLoadLabel").textContent = t(withVocals ? "rbsync.load_label_vocals" : "rbsync.load_label");
-    document.getElementById("rbSyncLoadHelp").textContent = t(withVocals ? "rbsync.load_help_vocals" : "rbsync.load_help");
-    pendEl.disabled = RB_PENDING === 0;
-    loadRekordboxSyncCounts(tagsEl);
-    ov.style.display = "flex";
-    const done = answer => { ov.style.display = "none"; resolve(answer); };
-    document.getElementById("rbSyncCancel").onclick = () => done(null);
-    document.getElementById("rbSyncStart").onclick = () =>
-      done({presence: presenceEl.checked, fixPaths: fixEl.checked, load: loadEl.checked,
-            tags: tagsEl.checked, pending: pendEl.checked});
-  });
+function rekordboxWriteRows() {
+  const num = n => typeof n === "number" ? n.toLocaleString(LANG) : "";
+  const loading = RB_SYNC_COUNTS === "loading";
+  const c = RB_SYNC_COUNTS && !loading ? RB_SYNC_COUNTS : {};
+  const cnt = v => loading ? t("rbsync.count_loading") : typeof v === "number" ? t("rbsync.count", {count: num(v)}) : "";
+  return [
+    {key: "pending", disabled: RB_PENDING === 0,
+     label: t("rbsync.pending_label", {count: num(RB_PENDING)}), help: t("rbsync.pending_help")},
+    // Nichts abweichend: der Schritt haette nichts zu tun (wie "Vorgemerkte Tags").
+    {key: "tags", count: cnt(c.tags), disabled: c.tags === 0, label: t("rbsync.tags_label"), help: t("rbsync.tags_help")},
+    {key: "fixPaths", label: t("rbsync.fixpaths_label"), help: t("rbsync.fixpaths_help")},
+  ];
+}
+
+function renderRekordboxWrite() {
+  if (!RB_WRITE_DLG) return;
+  const on = RB_WRITE_DLG.on, rows = rekordboxWriteRows();
+  rows.forEach(r => { if (!(r.key in on) || r.disabled) on[r.key] = false; });
+  const rb = RB_SYNC_COUNTS && RB_SYNC_COUNTS !== "loading" ? RB_SYNC_COUNTS : null;
+  let html = `<p class="scanintro">${esc(t("rbwrite.intro"))}</p>`;
+  if (rb && rb.running) html += `<p class="confirmnote confirmnote-music">${esc(t(rb.agent ? "rbwrite.agent" : "rbwrite.running"))}</p>`;
+  html += `<div class="optlist">` + rows.map(r =>
+    scanOptRowHtml("rbwOpt_" + r.key, r.label, r.help, r.count, on[r.key], false, r.disabled, "rbwopt")).join("") + `</div>`;
+  document.getElementById("rbWriteBody").innerHTML = html;
+  // Alle Schritte hier schreiben -- solange Rekordbox (oder sein Agent) laeuft, schluege jeder fehl.
+  // Gesperrt auch, solange der Status noch geladen wird (sonst Start mit laufendem Rekordbox moeglich).
+  document.getElementById("rbWriteStart").disabled = SOURCE_SYNC_BUSY.rekordbox
+    || RB_SYNC_COUNTS === "loading" || RB_SYNC_COUNTS === null || !!(rb && rb.running)
+    || !Object.values(on).some(Boolean);
+}
+
+function openRekordboxWriteDialog() {
+  const ov = document.getElementById("rbWriteOverlay");
+  RB_WRITE_DLG = {on: {}};
+  RB_SYNC_COUNTS = null;
+  renderRekordboxWrite();
+  loadRekordboxSyncCounts();
+  refreshRekordboxPending();
+  ov.style.display = "flex";
+  const done = () => { ov.style.display = "none"; document.onkeydown = null; RB_WRITE_DLG = null; };
+  document.getElementById("rbWriteBody").onchange = ev => {
+    const el = ev.target.closest("[data-rbwopt]");
+    if (!el || !RB_WRITE_DLG) return;
+    RB_WRITE_DLG.on[el.dataset.rbwopt] = el.checked;
+    renderRekordboxWrite();
+  };
+  document.getElementById("rbWriteCancel").onclick = done;
+  document.onkeydown = ev => { if (ev.key === "Escape") done(); };
+  document.getElementById("rbWriteStart").onclick = () => {
+    if (document.getElementById("rbWriteStart").disabled) return;
+    const on = {...RB_WRITE_DLG.on};
+    rekordboxWriteRows().forEach(r => { if (r.disabled) on[r.key] = false; });
+    done();
+    runRekordboxSync(on);
+  };
 }
 
 // Ergebnis von server._music_refresh_paths() (umbenannte Dateien, schon in der DB
@@ -23804,7 +23864,7 @@ async function runRekordboxPendingApply() {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || t("error.unknown"));
     RB_PENDING = data.pending || 0;
-    renderRekordboxSyncButton();
+    renderSourcesDot();
     pt.done(t("sync.rekordbox_pending.done",
       {count: (data.updated || []).length + (data.stems_added || []).length
         + (data.removed || []).length
@@ -24378,13 +24438,15 @@ async function runGridSeed() {
   if (DJ && !DJ.closed) djLoad(DJ);
 }
 
-async function openRekordboxSyncFlow() {
-  const choice = await askRekordboxSyncOptions();
-  if (!choice || (!choice.presence && !choice.fixPaths && !choice.pending && !choice.load && !choice.tags)) return;
-  const btn = document.getElementById("btnRekordboxSync");
-  btn.disabled = true;
-  // Reihenfolge wie bisher; jeder Schritt meldet sich unter dem Titel als
-  // "Schritt n von m", die Toasts zeigen den Fortschritt im Schritt.
+// Rekordbox-Abgleich aus dem "..."-Menue des Rekordbox-Asts (extMenuItems()):
+// "Mit Rekordbox abgleichen" = {presence, load} (nur lesen, ohne Auswahl),
+// "Nach Rekordbox schreiben …" = Auswahl aus openRekordboxWriteDialog().
+// Reihenfolge der Schritte fest; jeder Schritt meldet sich unter dem Titel als
+// "Schritt n von m", die Toasts zeigen den Fortschritt im Schritt.
+async function runRekordboxSync(choice) {
+  if (SOURCE_SYNC_BUSY.rekordbox) { note(t("sync.already_running"), "soft"); return; }
+  if (!choice.presence && !choice.fixPaths && !choice.pending && !choice.load && !choice.tags) return;
+  SOURCE_SYNC_BUSY.rekordbox = true;
   // Zuerst die Music.app-Pfade auffrischen: Music.app benennt geaenderte Dateien
   // erst beim naechsten Aufruf um. Das Lesen der Bibliothek loest das gezielt aus,
   // TrackTab zieht die Pfade nach, und die folgenden Schritte sehen sie richtig.
@@ -24401,44 +24463,13 @@ async function openRekordboxSyncFlow() {
       sourceStep(i + 1, steps.length, t(key));
       await run();
     }
+    // Playlisten-Baum gleich mit: ein Klick bringt den ganzen Ast auf den Stand.
+    if (choice.presence && EXT_TREES.rekordbox.loaded) await rbRefreshAfterWrite(null, "rekordbox");
   } finally {
-    btn.disabled = false;
+    SOURCE_SYNC_BUSY.rekordbox = false;
     sourceDone();
-    renderRekordboxSyncButton();
+    renderSourcesDot();
   }
-}
-
-document.getElementById("btnRekordboxSync").onclick = () => { toggleSourcesMenu(false); openRekordboxSyncFlow(); };
-document.getElementById("btnNewFiles").onclick = () => { toggleSourcesMenu(false); openScanDialog("new"); };
-document.getElementById("btnMytagChanges").onclick = async () => {
-  toggleSourcesMenu(false);
-  await refreshMytagChanges();
-  openMytagDialog();
-};
-document.getElementById("btnSources").onclick = e => { e.stopPropagation(); toggleSourcesMenu(); };
-document.getElementById("sourcesMenu").addEventListener("click", e => {
-  if (e.target.closest("button")) toggleSourcesMenu(false);
-});
-document.addEventListener("click", e => {
-  if (!e.target.closest("#sourcesMenu")) toggleSourcesMenu(false);
-});
-document.addEventListener("keydown", e => { if (e.key === "Escape") toggleSourcesMenu(false); });
-window.addEventListener("resize", () => toggleSourcesMenu(false));
-// "Music.app abgleichen": der Abgleich (welche Tracks liegen in Music.app) laeuft
-// immer, dazu zwei Schalter zum Aufraeumen (Eintraege ohne Datei, doppelte
-// Eintraege derselben Datei). Schalter beginnen aus wie bei Rekordbox.
-function askMusicSyncOptions() {
-  return new Promise(resolve => {
-    const ov = document.getElementById("musicSyncOverlay");
-    const deadEl = document.getElementById("musicSyncDead");
-    const dupsEl = document.getElementById("musicSyncDups");
-    deadEl.checked = dupsEl.checked = false;
-    ov.style.display = "flex";
-    const done = answer => { ov.style.display = "none"; resolve(answer); };
-    document.getElementById("musicSyncCancel").onclick = () => done(null);
-    document.getElementById("musicSyncStart").onclick = () =>
-      done({dead: deadEl.checked, dups: dupsEl.checked});
-  });
 }
 
 function musicEntryLabel(e) {
@@ -24522,26 +24553,25 @@ async function runMusicCleanupFlow(choice) {
   }
 }
 
-document.getElementById("btnMusicAddedSync").onclick = async () => {
-  toggleSourcesMenu(false);
-  const choice = await askMusicSyncOptions();
-  if (!choice) return;
-  const btn = document.getElementById("btnMusicAddedSync");
-  btn.disabled = true;
-  const cleanup = choice.dead || choice.dups;
-  const total = cleanup ? 2 : 1;
+// "Mit Music.app abgleichen" im "..."-Menue des Music-Asts (extMenuItems()): ohne
+// Auswahl (Nutzervorgabe). Erst die Aufraeum-Pruefung (Eintraege ohne Datei, doppelte
+// Eintraege derselben Datei; entfernt wird nur, was in der Vorschau angehakt
+// bleibt), dann der Abgleich, welche Tracks in Music.app liegen -- der nutzt
+// den eben gelesenen Index (reuse_index, server: hoechstens 120 s alt).
+async function runMusicSync() {
+  if (SOURCE_SYNC_BUSY.music) { note(t("sync.already_running"), "soft"); return; }
+  SOURCE_SYNC_BUSY.music = true;
+  const total = 2;
   try {
-    if (cleanup) {
-      sourceStep(1, total, t("sync.step_name.music_cleanup"));
-      await runMusicCleanupFlow(choice);
-    }
+    sourceStep(1, total, t("sync.step_name.music_cleanup"));
+    await runMusicCleanupFlow({dead: true, dups: true});
     sourceStep(total, total, t("sync.music.running"));
     // Ein einziges Lesen der Music-Bibliothek (~20 s), kein Zwischenstand moeglich.
     const pt = progressToast(t("sync.music.running"), {indeterminate: true});
     try {
       // Nach dem Aufraeumen ist der Index frisch -- nicht ein zweites Mal lesen.
       const res = await fetch("/api/music-added-sync", {method: "POST",
-        body: JSON.stringify({reuse_index: cleanup})});
+        body: JSON.stringify({reuse_index: true})});
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || t("error.unknown"));
       const refreshMsg = applyMusicRefresh(data.refresh);
@@ -24552,11 +24582,13 @@ document.getElementById("btnMusicAddedSync").onclick = async () => {
     } catch (err) {
       pt.fail(t("sync.music.failed", {error: err.message}));
     }
+    // Zuletzt der Playlisten-Baum (wie "Playlisten neu laden").
+    if (EXT_TREES.music.loaded) await rbRefreshAfterWrite(null, "music");
   } finally {
-    btn.disabled = false;
+    SOURCE_SYNC_BUSY.music = false;
     sourceDone();
   }
-};
+}
 
 // ── Beenden ─────────────────────────────────────────────────────────────
 // Startet die App per Doppelklick statt aus dem Terminal, gibt es kein

@@ -134,7 +134,7 @@ It contains the data folder of the TrackTab instance whose tracks and hand-set c
 ./run.command autocue-train
 ```
 
-Learning is from the hand-set hot cues (according to the slot assignment) and the memory cues (from the DJ view or from Rekordbox after “Sync Rekordbox” → Load), on TrackTab’s beat grid and phrases. If an own beat grid is missing, the run takes it over from Rekordbox into the instance’s database. Cues in the fade-out at the end of the track do not count.
+Learning is from the hand-set hot cues (according to the slot assignment) and the memory cues (from the DJ view or from Rekordbox after “Sync with Rekordbox”), on TrackTab’s beat grid and phrases. If an own beat grid is missing, the run takes it over from Rekordbox into the instance’s database. Cues in the fade-out at the end of the track do not count.
 
 The first run over about 4,000 tracks takes about an hour; log, model and ZIP of each run are in the development folder under `autocue-training/runs/<time>/`, dataset and intermediate states in `autocue-training/` in the instance’s data folder; both are excluded from git. After that the export only recalculates what changed. At the end, the new and the active model are shown side by side on the review list (for the instance’s first model only the new one); in addition `autocue-modell-<time>.zip` is created, which can be imported in any TrackTab app under Settings → Auto Cue → **Import model …**. It is adopted after a confirmation. `./run.command autocue-train --probe` checks with just a few tracks (from 3) whether everything runs through, and never installs. `./run.command autocue-eval` only evaluates, without training. More switches are shown by `./run.command autocue-train --help`.
 

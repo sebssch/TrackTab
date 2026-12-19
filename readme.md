@@ -201,7 +201,7 @@ Shows per track whether it is already listed in the Music.app library.
 <details>
 <summary><b>Rekordbox</b> — shows what is already in Rekordbox</summary>
 
-Shows per track whether it already exists in the [Rekordbox](https://rekordbox.com/) library. A sync of its own (“Sync Rekordbox”) updates this mark and finds moved files again.
+Shows per track whether it already exists in the [Rekordbox](https://rekordbox.com/) library. A sync of its own (“Sync with Rekordbox” in the Rekordbox branch menu) updates this mark and finds moved files again.
 
 → [Details in the manual](manual.md#scanning-the-library) · [Screenshot](docs/010-rekordbox-scan.png)
 

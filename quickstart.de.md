@@ -33,7 +33,7 @@ Die Analyse-Schwellwerte (Cutoff-/Klassengrenzen, LUFS-Referenzbereich) sind ab 
 
 ## 4. Bibliothek scannen
 
-Der Button „Bibliothek scannen" analysiert alle noch nicht bekannten oder seither geänderten Dateien in den konfigurierten Musikordnern. Details zu den Scan-Optionen: [Bibliothek scannen](manual.de.md#bibliothek-scannen).
+Das Datenbank-Symbol oben rechts öffnet „Bibliothek scannen“; der Tab „Update“ analysiert alle noch nicht bekannten oder seither geänderten Dateien in den konfigurierten Musikordnern. Details zu den Scan-Optionen: [Bibliothek scannen](manual.de.md#bibliothek-scannen).
 
 ![Statistik-Dashboard](docs/quickstart/04-quick-start-scan.png)
 

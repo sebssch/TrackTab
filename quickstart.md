@@ -33,7 +33,7 @@ The analysis thresholds (cutoff/class limits, LUFS reference range) are sensibly
 
 ## 4. Scan the library
 
-The “Scan library” button analyses all files in the configured music folders that are not yet known or have changed since. Details on the scan options: [Scanning the library](manual.md#scanning-the-library).
+The database icon at the top right opens “Scan library”; its “Update” tab analyses all files in the configured music folders that are not yet known or have changed since. Details on the scan options: [Scanning the library](manual.md#scanning-the-library).
 
 ![Scan](docs/quickstart/04-quick-start-scan.png)
 
