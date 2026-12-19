@@ -77,6 +77,7 @@ from . import rekordbox as rekordbox_mod
 from . import report as report_mod
 from . import rewrite as rewrite_mod
 from . import scanner
+from . import spectral as spectral_mod
 from . import stemjob as stemjob_mod
 from . import stems as stems_mod
 from . import settings as settings_mod
@@ -4836,6 +4837,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._post_rekordbox_add_playlist()
         elif route == "/api/rekordbox-remove-entries":
             self._post_rekordbox_remove_entries()
+        elif route == "/api/rekordbox-restore-entries":
+            self._post_rekordbox_restore_entries()
         elif route == "/api/playlist-links":
             self._post_playlist_links()
         elif route == "/api/playlist-link-sync":
@@ -6329,6 +6332,25 @@ class _Handler(BaseHTTPRequestHandler):
         if result is None:
             return
         audit_log.log("rekordbox", "", f"{len(result['removed'])} aus „{result['playlist']}\" entfernt")
+        self._json({"ok": True, **result})
+
+    def _post_rekordbox_restore_entries(self) -> None:
+        """Rueckgaengig nach "Aus Playlist entfernen" (Toast): content_ids = Folge der
+        Playlist vor dem Entfernen, fehlende Eintraege werden neu angelegt, die
+        Reihenfolge wiederhergestellt (rekordbox.restore_playlist_entries())."""
+        payload = self._json_payload()
+        if payload is None:
+            return
+        pid = str(payload.get("playlist_id") or "")
+        ids = [str(c) for c in (payload.get("content_ids") or []) if c]
+        if not pid or not ids:
+            self._fail("Keine Playlist oder keine Einträge angegeben")
+            return
+        result = self._rekordbox_write(
+            lambda: rekordbox_mod.restore_playlist_entries(pid, ids))
+        if result is None:
+            return
+        audit_log.log("rekordbox", "", f"{len(result['restored'])} in „{result['playlist']}\" wiederhergestellt")
         self._json({"ok": True, **result})
 
     def _post_rekordbox_playlist_edit(self) -> None:
@@ -8232,6 +8254,7 @@ class _Handler(BaseHTTPRequestHandler):
                         "minutes": minutes, "row": None})
             return
         except Exception as exc:                       # noqa: BLE001
+            errlog.log(f"BPM/Tonart {path}", exc)
             self._fail(f"Analyse fehlgeschlagen: {exc}", 500)
             return
         # Energie der Genre-/Stimmungs-Analyse fuer den gemeinsamen Kommentar-
@@ -9186,6 +9209,7 @@ class _Handler(BaseHTTPRequestHandler):
             result = self._measure_phrases(path, cfgmod.load(), str(payload.get("what") or "both"),
                                            bool(payload.get("apply")), payload.get("mode"))
         except Exception as exc:                       # noqa: BLE001
+            errlog.log(f"Beatgrid/Phrasen {path}", exc)
             self._fail(f"Analyse fehlgeschlagen: {exc}", 500)
             return
         self._json(result)
@@ -9341,6 +9365,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "status": "skipped", "reason": "too_long", "minutes": minutes, "path": path})
             return
         except Exception as exc:                       # noqa: BLE001
+            errlog.log(f"Auto Cue {path}", exc)
             self._fail(f"Auto Cue fehlgeschlagen: {exc}", 500)
             return
         out = {"ok": True, "path": path, "measured": measured, "loaded": inputs["loaded"], **result}
@@ -9406,6 +9431,7 @@ class _Handler(BaseHTTPRequestHandler):
                         "minutes": minutes, "row": None})
             return
         except Exception as exc:                       # noqa: BLE001
+            errlog.log(f"Genre/Stimmung {path}", exc)
             self._fail(f"Analyse fehlgeschlagen: {exc}", 500)
             return
 
@@ -10176,6 +10202,7 @@ class _Handler(BaseHTTPRequestHandler):
             jobs.run_scan(cfg, paths=paths, skip_spectral=not steps["measure"],
                           skip_loudness=not steps["loudness"])
         except Exception as exc:                     # noqa: BLE001
+            errlog.log("Neue Dateien aufnehmen", exc)
             self._fail(f"Analyse fehlgeschlagen: {exc}", 500)
             return
         run_cfg = dict(cfg)
@@ -10263,25 +10290,34 @@ class _Handler(BaseHTTPRequestHandler):
         # Music.app hat kopiert (Medienordner): das Original bliebe als
         # ungefuehrte Doppelung liegen. Nutzervorgabe: ohne Rueckfrage in den
         # Papierkorb -- aber nur, wenn die Kopie existiert und nachweislich
-        # derselbe Ton ist (Audio-Kennung).
+        # derselbe Ton ist (Audio-Kennung). Sonst (oder wenn der Papierkorb
+        # scheitert) bleiben Zeile UND Original: eine auf die Kopie umgezogene
+        # Zeile liesse das Original ohne Zeile zurueck, es stuende wieder unter
+        # "Neue Dateien" und ein zweites Aufnehmen legte es in Music.app doppelt an.
         trashed = 0
-        for old, new in final.items():
-            if new == old or not os.path.isfile(new):
+        copy_kept: set[str] = set()
+        for old, new in list(final.items()):
+            if new == old:
                 continue
-            try:
-                # Leere Kennung = nicht lesbar: zwei Fehlschlaege waeren sonst "gleich".
-                fp_old = media.audio_fingerprint(old)
-                same = bool(fp_old) and fp_old == media.audio_fingerprint(new)
-            except Exception:                        # noqa: BLE001
-                same = False
-            if not same:
-                continue
-            try:
-                media.move_to_trash(old)
-                audit_log.log("papierkorb", old, f"Original nach Music-Kopie {new}")
-                trashed += 1
-            except Exception as exc:                 # noqa: BLE001
-                errlog.log("ingest: Original in den Papierkorb", exc)
+            same = False
+            if os.path.isfile(new):
+                try:
+                    # Leere Kennung = nicht lesbar: zwei Fehlschlaege waeren sonst "gleich".
+                    fp_old = media.audio_fingerprint(old)
+                    same = bool(fp_old) and fp_old == media.audio_fingerprint(new)
+                except Exception:                    # noqa: BLE001
+                    same = False
+            if same:
+                try:
+                    media.move_to_trash(old)
+                    audit_log.log("papierkorb", old, f"Original nach Music-Kopie {new}")
+                    trashed += 1
+                    continue
+                except Exception as exc:             # noqa: BLE001
+                    errlog.log("ingest: Original in den Papierkorb", exc)
+            final[old] = old
+            if not self._ingest_drop_music_copy(cfg, old, new):
+                copy_kept.add(old)
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
@@ -10289,8 +10325,13 @@ class _Handler(BaseHTTPRequestHandler):
                     if new != old:
                         db_mod.move_path(conn, old, new)
                         audit_log.log("verschoben", new, f"vorher {old}")
-                if music_new:
-                    db_mod.mark_music_added(conn, [final[p] for p in music_new])
+                # Zeigt Music.app weiter auf die Kopie (Umsetzen gescheitert), ist das
+                # Original NICHT der Music-Eintrag: markiert, haengte der naechste
+                # Tag-Abgleich die Zeile ueber den Titel auf die Kopie um und das
+                # Original stuende wieder unter "Neue Dateien".
+                marked = [final[p] for p in music_new if p not in copy_kept]
+                if marked:
+                    db_mod.mark_music_added(conn, marked)
             finally:
                 conn.close()
         # Cover aus Music.app fuer die gerade hinzugefuegten Tracks: der Cover-
@@ -10341,6 +10382,39 @@ class _Handler(BaseHTTPRequestHandler):
                     + analysis.get("genremood_failed", 0),
                     "rekordbox": {"running": rekordbox_running}})
 
+    def _ingest_drop_music_copy(self, cfg: dict, old: str, new: str) -> bool:
+        """Music.app hat beim Aufnehmen nach 'new' kopiert, uebernommen wird die
+        Kopie aber nicht (Ton nicht bestaetigt oder Original nicht in den
+        Papierkorb). Die Zeile bleibt beim Original -- dann muss auch Music.app
+        dorthin zeigen, sonst bliebe die Kopie ohne Zeile, stuende unter "Neue
+        Dateien" und ein zweites Aufnehmen legte den Track in Music.app doppelt an.
+        Erst den Eintrag umsetzen (music_set_location()), dann die Kopie in den
+        Papierkorb. Scheitert das Umsetzen, bleibt die Kopie liegen (Music.app
+        spielt sie) und wird nur protokolliert. True = Music.app zeigt aufs Original."""
+        audit_log.log("import", old, f"Music-Kopie nicht uebernommen (Ton nicht bestaetigt): {new}")
+        try:
+            conn = db_mod.connect(cfg)
+            try:
+                row = db_mod.row_for_path(conn, old)
+            finally:
+                conn.close()
+            title = (row["title"] if row is not None else "") or Path(old).stem
+            pids = media.music_track_ids(new, title)
+            if not pids:
+                raise RuntimeError("Music-Eintrag der Kopie nicht gefunden")
+            for pid in pids:
+                media.music_set_location(pid, old)
+            MUSIC_INDEX.invalidate()
+        except Exception as exc:                         # noqa: BLE001
+            errlog.log(f"ingest: Music-Eintrag zurueck aufs Original {old}", exc)
+            return False
+        try:
+            media.move_to_trash(new)
+            audit_log.log("papierkorb", new, f"Music-Kopie, Eintrag zeigt wieder auf {old}")
+        except Exception as exc:                         # noqa: BLE001
+            errlog.log(f"ingest: Music-Kopie in den Papierkorb {new}", exc)
+        return True
+
     def _post_reanalyse(self) -> None:
         """
         Misst bereits bekannte Dateien noch einmal, auch wenn sich Groesse und
@@ -10389,6 +10463,7 @@ class _Handler(BaseHTTPRequestHandler):
             # force=True heisst: nicht aus dem Cache antworten, wirklich messen.
             jobs.run_scan(cfg, paths=paths, force=True)
         except Exception as exc:                     # noqa: BLE001
+            errlog.log("Neu analysieren", exc)
             self._fail(f"Analyse fehlgeschlagen: {exc}", 500)
             return
 
@@ -10427,7 +10502,18 @@ class _Handler(BaseHTTPRequestHandler):
             self._rebuild(cfg)
 
         compact = report_mod.rows_to_payload(rows, cfg, *marks)
+        # Fehlschlaege je Datei (probe/spectral/Worker) stehen in der Spalte
+        # 'error' der frisch gespeicherten Zeile -- fuer die Fehlerliste im Client
+        # und das Fehlerprotokoll (ohne Traceback, den gibt es im Worker nicht mehr).
+        # Sehr kurze/leise Dateien (spectral.SOFT_ERRORS) sind gemessen, nur ohne
+        # Cutoff -- kein Fehlschlag.
+        failures = [{"path": row["path"], "error": row["error"]}
+                    for row in rows
+                    if row["error"] and not spectral_mod.is_soft_error(row["error"])]
+        for item in failures:
+            errlog.log(f"Neu analysieren {item['path']}: {item['error']}")
         self._json({"ok": True, "rows": compact, "done": len(compact),
+                    "failures": failures,
                     "rekordbox": {"running": rekordbox_running}})
 
     def _post_relink(self) -> None:
@@ -11656,6 +11742,7 @@ class _Handler(BaseHTTPRequestHandler):
             st = os.stat(tmp)
             row = analyse_file((tmp, st.st_size, st.st_mtime, cfgmod.load()))
         except Exception as exc:                 # noqa: BLE001
+            errlog.log("Analyse (Upload)", exc)
             self._fail(f"Analyse fehlgeschlagen: {exc}", 500)
             return
         finally:

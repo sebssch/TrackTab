@@ -65,6 +65,13 @@ def _child_main(conn, cancel, base_override, cpu_forced: bool) -> None:
         except stems.Cancelled:
             conn.send(("cancelled",))
         except Exception as exc:                       # noqa: BLE001
+            # Der Traceback gibt es nur hier im Unterprozess -- zum Elternprozess geht
+            # nur der Text. Deshalb hier ins Fehlerprotokoll.
+            try:
+                from . import errlog
+                errlog.log(f"Stem-Prozess ({job.get('kind') or 'preview'})", exc)
+            except Exception:                          # noqa: BLE001
+                pass
             conn.send(("error", str(exc)[:300] or exc.__class__.__name__))
         finally:
             job = None

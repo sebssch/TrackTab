@@ -248,8 +248,10 @@ async function genSave(g) {
     PLAYLIST_ITEMS[g.id] = res.items || paths;
     PLAYLIST_SETS[g.id] = new Set(PLAYLIST_ITEMS[g.id]);
     renderTree();
+    return true;
   } catch (err) {
     note(t("gen.save_failed", {error: err.message}), true);
+    return false;
   }
 }
 
@@ -1342,6 +1344,8 @@ function genAddDropped(paths, g = GEN) {
   if (!rows.length) { note(t("gen.drop_none"), "soft"); return 0; }
   if (room <= 0) { note(t("gen.drop_full"), "soft"); return 0; }
   rows.length = Math.min(rows.length, room);
+  // Stand vorher fuer Rueckgaengig (genUndoDrop()).
+  const snap = {cfg: JSON.parse(JSON.stringify(g.cfg)), tracks: g.tracks.slice()};
   for (const r of rows) {
     genSetCount(g.cfg.slots.length + 1, g);
     const i = g.cfg.slots.length - 1;
@@ -1350,8 +1354,39 @@ function genAddDropped(paths, g = GEN) {
     g.cfg.slots[i].filled = true;
   }
   if (g === GEN) { genScheduleSave(); genRender(); } else genSave(g);
-  note(t("gen.drop_added", {count: rows.length}));
+  snap.after = genTrackSig(g.tracks);
+  const id = g.id, added = new Set(rows.map(r => r.p));
+  undoToast(t("gen.drop_added", {count: rows.length}), () => genUndoDrop(id, snap, added));
   return rows.length;
+}
+
+function genTrackSig(tracks) { return tracks.map(r => (r ? r.p : "")).join("\u0000"); }
+
+// Rueckgaengig nach dem Ablegen auf einen Generator (offen oder nur im Baum).
+// Unveraendert seitdem -> Einstellung und Belegung von vorher zurueck; sonst nur
+// die abgelegten Slots entfernen (wie "Slot loeschen"), spaetere Aenderungen bleiben.
+async function genUndoDrop(id, snap, added) {
+  let g = GEN && GEN.id === id ? GEN : null;
+  if (!g) {
+    const node = PLAYLISTS.find(n => n.id === id);
+    if (!node) { note(t("undo.failed", {error: t("undo.nothing_left")}), true); return; }
+    const cfg = genParseConfig(node);
+    g = {id, cfg, tracks: genTracksFromItems(id, cfg), saveTimer: null};
+  }
+  if (genTrackSig(g.tracks) === snap.after) {
+    g.cfg = snap.cfg;
+    g.tracks = snap.tracks;
+  } else {
+    for (let i = g.tracks.length - 1; i >= 0; i--) {
+      if (g.tracks[i] && added.has(g.tracks[i].p) && g.cfg.slots.length > 1) {
+        g.cfg.slots.splice(i, 1); g.tracks.splice(i, 1);
+      }
+    }
+    if (g.cfg.preset !== "custom") genResample(g.cfg, g.cfg.slots.length);
+  }
+  if (g === GEN) { clearTimeout(g.saveTimer); g.saveTimer = null; genRender(); }
+  // genSave() meldet einen Fehler selbst und liefert dann false.
+  if (await genSave(g)) note(t("undo.done", {label: t("undo.label_add")}));
 }
 
 // Ablage auf einen Generator im Baum -- auch wenn er nicht offen ist: dann

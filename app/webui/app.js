@@ -379,7 +379,9 @@ function plOnColor(c) {
   if (!isCustomColor(c)) return `var(--${esc(c)}-on, #fff)`;
   const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
   const [r, g, b] = [1, 3, 5].map(i => lin(parseInt(c.slice(i, i + 2), 16)));
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.36 ? PL_ON_DARK : "#fff";
+  // Die Farbe mit dem hoeheren Kontrast (WCAG) -- dunkel ab Leuchtdichte ~0,2.
+  const L = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return (L + 0.05) / 0.062 > 1.05 / (L + 0.05) ? PL_ON_DARK : "#fff";
 }
 // Inline-Stil eines Listen-Badges: Listenfarbe + passende Icon-Farbe. Ohne
 // Farbe kein Stil -- .tbadge.tplain zeigt dann das sanfte Grau.
@@ -1592,7 +1594,8 @@ const ICONS = {
   eyeOff: SVG(LUCIDE_ICONS["eye-off"]),
   // Auffaelligkeit ignorieren ("nicht bearbeiten", Nutzerwahl): Tabelle, Tags-Dialog.
   issueIgnore: SVG(LUCIDE_ICONS["pencil-off"]),
-  issueUnignore: SVG(LUCIDE_ICONS["undo-2"]),     // Ignorieren aufheben (Nutzerwahl)
+  issueUnignore: SVG(LUCIDE_ICONS["undo-2"]),
+  toastUndo: SVG(LUCIDE_ICONS["undo-2"]),         // Rueckgaengig im Toast (listChangeToast())     // Ignorieren aufheben (Nutzerwahl)
   merge: SVG(LUCIDE_ICONS.merge),
   // Drei senkrechte Punkte -- Ausloeser fuer das "Weitere Optionen"-Menue je
   // Zeile (Bitrate korrigieren/Ausblenden/Korrigieren/Loeschen, siehe
@@ -2933,16 +2936,16 @@ async function dropTracksOnPlaylist(playlistId, paths) {
   try {
     const data = await playlistApi("/api/playlist-items",
       {op: "add", id: playlistId, paths: paths});
-    pushUndo(playlistId, t("undo.label_add"), before, data.items);
+    const cmd = pushUndo(playlistId, t("undo.label_add"), before, data.items);
     await reloadPlaylists();
     updateCards(); render();
     if (!data.changed) {
       note(t("tree.drop_all_known", {name: node.name}), "soft");
     } else {
-      note(t("tree.drop_added", {
+      listChangeToast(t("tree.drop_added", {
         count: data.changed, name: node.name,
         track_word: data.changed === 1 ? t("tree.track_singular") : t("tree.track_plural"),
-      }));
+      }), cmd);
     }
   } catch (err) {
     setPlaylistLocal(playlistId, before);
@@ -3778,7 +3781,7 @@ async function applyPlaylistItems(playlistId, paths) {
 
 function makeItemsCommand(playlistId, label, before, after) {
   return {
-    playlistId, label,
+    playlistId, label, before, after,
     undo: () => applyPlaylistItems(playlistId, before),
     redo: () => applyPlaylistItems(playlistId, after),
   };
@@ -3793,6 +3796,57 @@ function pushUndo(playlistId, label, before, after) {
   // man in einen Zustand springen, den es so nie gab.
   st.redo.length = 0;
   renderPlaylistHeader();
+  return st.undo[st.undo.length - 1];
+}
+
+// Erfolgs-Toast einer Listenaenderung (Merkliste/Playlist) mit Rueckgaengig-Knopf.
+// cmd = Rueckgabe von pushUndo() (null = nichts geaendert -> Toast ohne Knopf).
+function listChangeToast(text, cmd) {
+  return undoToast(text, cmd ? () => undoListChange(cmd) : null);
+}
+
+// Toast mit Rueckgaengig-Knopf fuer jede Listenaenderung (auch Music.app,
+// Rekordbox, Generator). undo = async-Funktion, null = Toast ohne Knopf.
+function undoToast(text, undo, warn) {
+  return note(text, warn || false, false, 0, undo ? {undo} : null);
+}
+
+// Rueckgaengig aus dem Toast. Steht die Liste noch auf dem Stand nach der
+// Aenderung, wird der Vorher-Stand samt Reihenfolge gesetzt (wie runUndo());
+// sonst (inzwischen weitere Aenderungen, z. B. ein zweiter Merken-Klick) nur
+// genau diese Pfade zuruecknehmen, damit nichts Spaeteres verloren geht.
+async function undoListChange(cmd) {
+  const id = cmd.playlistId;
+  const after = new Set(cmd.after), before = new Set(cmd.before);
+  // Unveraendert heisst auch: gleiche Reihenfolge. Ein spaeteres Umsortieren
+  // ginge sonst beim Zuruecksetzen auf den Vorher-Stand verloren. Ohne
+  // bekannte Reihenfolge (nur PLAYLIST_SETS) gilt der sichere Weg unten.
+  const curList = PLAYLIST_ITEMS[id];
+  const unchanged = !!curList && curList.length === cmd.after.length
+    && curList.every((p, k) => p === cmd.after[k]);
+  try {
+    if (unchanged) await cmd.undo();
+    else {
+      const added = cmd.after.filter(p => !before.has(p));
+      const removed = cmd.before.filter(p => !after.has(p));
+      if (added.length) await playlistApi("/api/playlist-items", {op: "remove", id, paths: added});
+      if (removed.length) await playlistApi("/api/playlist-items", {op: "add", id, paths: removed});
+      await reloadPlaylists();
+      updateCards(); render();
+    }
+  } catch (err) {
+    note(t("undo.failed", {error: err.message}), true);
+    return;
+  }
+  // Verlauf nachziehen: oberster Schritt -> Wiederherstellen; sonst passen die
+  // Schnappschuesse spaeterer Schritte nicht mehr, der Verlauf der Liste entfaellt.
+  const st = undoStackFor(id);
+  // Teilweise zurueckgenommen: cmd.after passt nicht mehr zur Liste, ein
+  // Wiederherstellen setzte sie komplett zurueck -- Verlauf deshalb verwerfen.
+  if (unchanged && st.undo[st.undo.length - 1] === cmd) { st.undo.pop(); st.redo.push(cmd); }
+  else { st.undo.length = 0; st.redo.length = 0; }
+  renderPlaylistHeader();
+  note(t("undo.done", {label: cmd.label}));
 }
 
 // Der Verlauf gilt nur, solange die Pfade stimmen. Ein Scan, ein Aufraeumen
@@ -3968,14 +4022,14 @@ async function removeFromPlaylist(playlistId, paths) {
   try {
     const data = await playlistApi("/api/playlist-items",
       {op: "remove", id: playlistId, paths: paths});
-    pushUndo(playlistId, t("undo.label_remove"), before, data.items);
+    const cmd = pushUndo(playlistId, t("undo.label_remove"), before, data.items);
     await reloadPlaylists();
     state.selected.clear();
     updateCards(); render();
-    note(t("tree.removed_from_list", {
+    listChangeToast(t("tree.removed_from_list", {
       count: data.changed, name: node.name,
       track_word: data.changed === 1 ? t("tree.track_singular") : t("tree.track_plural"),
-    }));
+    }), cmd);
   } catch (err) {
     setPlaylistLocal(playlistId, before);
     updateCards();
@@ -5478,12 +5532,63 @@ async function dropTracksOnMusicRun(playlistId, playlistName, paths) {
   try {
     const data = await rbPost("/api/music-playlist-add", {playlist_id: playlistId, paths: rows.map(r => r.p)});
     await rbRefreshAfterWrite(playlistId, "music");
-    note(t("tree.drop_added", {count: data.added.length, track_word: t(data.added.length === 1 ? "tree.track_singular" : "tree.track_plural"), name: esc(playlistName)})
+    undoToast(t("tree.drop_added", {count: data.added.length, track_word: t(data.added.length === 1 ? "tree.track_singular" : "tree.track_plural"), name: esc(playlistName)})
        + (data.missing.length ? " " + t("music.add_missing", {count: data.missing.length}) : ""),
+       data.added.length ? () => undoMusicAdd(playlistId, data.added) : null,
        data.missing.length ? "soft" : false);
   } catch (err) {
     note(t("tree.drop_failed", {error: err.message}), true);
   }
+}
+
+// Rueckgaengig nach dem Hinzufuegen zu einer Music-Playlist. Music.app entfernt
+// je Track-ID ALLE Eintraege -- stand ein Track vorher schon drin (Music.app
+// legt beim Hinzufuegen ein Duplikat an), kommt er danach entsprechend oft
+// wieder hinein, die Mitgliedschaft stimmt also wieder.
+async function undoMusicAdd(playlistId, paths) {
+  const want = new Set(paths);
+  await withExtBusy("music", playlistId, async () => {
+    try {
+      EXT_CONTENTS.delete(`music:${playlistId}`);
+      const entry = await loadExtPlaylist("music", playlistId);
+      const count = new Map(), pathOf = new Map();
+      for (const e of entry.entries) {
+        if (!want.has(e.key) || !e.trackId) continue;
+        count.set(e.trackId, (count.get(e.trackId) || 0) + 1);
+        pathOf.set(e.trackId, e.key);
+      }
+      if (!count.size) throw new Error(t("undo.nothing_left"));
+      await rbPost("/api/music-playlist-remove", {playlist_id: playlistId, track_ids: [...count.keys()]});
+      for (const [id, n] of count) {
+        for (let k = 1; k < n; k++) {
+          await rbPost("/api/music-playlist-add", {playlist_id: playlistId, paths: [pathOf.get(id)]});
+        }
+      }
+      await rbRefreshAfterWrite(playlistId, "music");
+      note(t("undo.done", {label: t("undo.label_add")}));
+    } catch (err) {
+      note(t("undo.failed", {error: err.message}), true);
+    }
+  });
+}
+
+// Rueckgaengig nach dem Entfernen aus einer Music-Playlist: jeden entfernten
+// Eintrag wieder hinzufuegen (so oft, wie er drin stand). Music.app haengt hinten
+// an und kann per AppleScript nicht umsortieren -- die Reihenfolge geht verloren.
+// Eintraege ohne Bibliothekszeile (nur Cloud) lassen sich nicht zuruecklegen.
+async function undoMusicRemove(playlistId, paths, lost) {
+  await withExtBusy("music", playlistId, async () => {
+    try {
+      for (const p of paths) {
+        await rbPost("/api/music-playlist-add", {playlist_id: playlistId, paths: [p]});
+      }
+      await rbRefreshAfterWrite(playlistId, "music");
+      note(t("undo.done", {label: t("undo.label_remove")})
+         + (lost ? " " + t("undo.partial", {count: lost}) : ""), lost ? "soft" : false);
+    } catch (err) {
+      note(t("undo.failed", {error: err.message}), true);
+    }
+  });
 }
 
 // Geoeffnete, normale Music-Playlist ({id, name, key}) oder null.
@@ -5503,6 +5608,11 @@ async function removeFromMusicPlaylist(rows) {
   const keys = new Set(rows.map(extRowKey));
   const ids = [...new Set(((entry && entry.entries) || []).filter(e => keys.has(e.key) && e.trackId).map(e => e.trackId))];
   if (!ids.length) return;
+  // Fuer Rueckgaengig: alle Eintraege dieser Track-IDs (Music.app entfernt jedes
+  // Vorkommen), je Vorkommen der Pfad -- nur Bibliothekszeilen lassen sich zuruecklegen.
+  const idSet = new Set(ids);
+  const gone = entry.entries.filter(e => idSet.has(e.trackId));
+  const back = gone.map(e => ROW_BY_PATH.get(e.key)).filter(r => r && !r.ext).map(r => r.p);
   const ok = await askConfirmSimple(t("music.remove_title", {count: ids.length, playlist: pl.name}),
     t("music.remove_note"));
   if (!ok) return;
@@ -5511,7 +5621,8 @@ async function removeFromMusicPlaylist(rows) {
       const data = await rbPost("/api/music-playlist-remove", {playlist_id: pl.id, track_ids: ids});
       state.selected.clear();
       await rbRefreshAfterWrite(pl.id, "music");
-      note(t("rb.removed_entries", {count: data.removed, track_word: t(data.removed === 1 ? "tree.track_singular" : "tree.track_plural"), playlist: esc(pl.name)}));
+      undoToast(t("rb.removed_entries", {count: data.removed, track_word: t(data.removed === 1 ? "tree.track_singular" : "tree.track_plural"), playlist: esc(pl.name)}),
+        back.length ? () => undoMusicRemove(pl.id, back, gone.length - back.length) : null);
     } catch (err) {
       note(t("rb.edit_failed", {error: err.message}), true);
     }
@@ -5548,6 +5659,55 @@ function askConfirmSimple(title, note, yesLabel) {
     document.getElementById("askYes").onclick = () => done(true);
     document.onkeydown = ev => { if (ev.key === "Escape") done(false); };
   });
+}
+
+// Liste fehlgeschlagener Tracks eines Hintergrundlaufs (z. B. Vocal-Analyse):
+// je Eintrag Name, Pfad und Grund aus der Server-Antwort ({path, error}).
+// total = Zahl aller Fehlschlaege, falls der Server nur die letzten N mitliefert.
+// Der volle Traceback steht im Fehlerprotokoll (logs/errors.log).
+function showFailureList(title, items, total) {
+  const ov = document.getElementById("failListOverlay");
+  const nameOf = p => {
+    const r = ROW_BY_PATH.get(p);
+    return r ? displayName(r) : String(p || "").split("/").pop();
+  };
+  document.getElementById("failListTitle").textContent = title;
+  const hidden = Math.max(0, (total || items.length) - items.length);
+  document.getElementById("failListNote").textContent = hidden
+    ? t("faillist.note_more", {count: hidden}) : t("faillist.note");
+  document.getElementById("failListItems").innerHTML = items.map(it =>
+    `<div class="failitem"><b>${esc(nameOf(it.path))}</b>`
+    + `<span class="failpath" title="${esc(it.path || "")}">${esc(shortPath(it.path || ""))}</span>`
+    + `<span class="failreason">${esc(it.error || t("error.unknown"))}</span></div>`).join("");
+  const copyBtn = document.getElementById("failListCopy");
+  copyBtn.onclick = async () => {
+    const text = items.map(it => `${it.path}\n  ${it.error || ""}`).join("\n");
+    try { await navigator.clipboard.writeText(text); note(t("faillist.copied")); }
+    catch (err) { note(t("error.generic", {error: err.message}), true); }
+  };
+  const logsBtn = document.getElementById("failListLogs");
+  logsBtn.style.display = apiMode ? "" : "none";
+  logsBtn.onclick = async () => {
+    try {
+      const data = await (await fetch("/api/log-folder", {method: "POST"})).json();
+      if (!data.ok) throw new Error(data.error || t("error.unknown"));
+    } catch (err) { note(t("error.generic", {error: err.message}), true); }
+  };
+  ov.style.display = "flex";
+  // Ein darunter offener Dialog (Tags, Scan, ...) haengt an document.onkeydown --
+  // beim Schliessen dessen Handler zuruecklegen statt ihn zu loeschen.
+  // Zweimal geoeffnet (zweiter Details-Klick): den urspruenglichen behalten.
+  if (ov.dataset.open !== "1") { ov._prevKeydown = document.onkeydown; ov.dataset.open = "1"; }
+  const close = () => {
+    ov.style.display = "none";
+    ov.dataset.open = "";
+    document.onkeydown = ov._prevKeydown || null;
+    ov._prevKeydown = null;
+  };
+  document.getElementById("failListClose").onclick = close;
+  document.onkeydown = ev => {
+    if (ev.key === "Escape") { ev.stopImmediatePropagation(); close(); }
+  };
 }
 
 // ── Breite der Seitenleiste ───────────────────────────────────────────────
@@ -5710,15 +5870,18 @@ async function persistCorrected(path, flag) {
 async function setFavorite(r, playlistId, flag) {
   if (!PLAYLIST_SETS[playlistId]) PLAYLIST_SETS[playlistId] = new Set();
   const before = PLAYLIST_SETS[playlistId].has(r.p);
+  const beforeItems = [...(PLAYLIST_ITEMS[playlistId] || PLAYLIST_SETS[playlistId])];
   flag ? PLAYLIST_SETS[playlistId].add(r.p) : PLAYLIST_SETS[playlistId].delete(r.p);
   PLAYLIST_ITEMS[playlistId] = [...PLAYLIST_SETS[playlistId]];
   refreshSmartAfterListChange();
   updateCards(); render();
   const listName = (merkPlaylists().find(n => n.id === playlistId) || {}).name || playlistId;
   try {
-    await playlistApi("/api/playlist-items",
+    const data = await playlistApi("/api/playlist-items",
       {op: flag ? "add" : "remove", id: playlistId, paths: [r.p]});
-    note(t(flag ? "toast.favorite_added" : "toast.favorite_removed", {list: listName}));
+    const cmd = data.items
+      ? pushUndo(playlistId, t(flag ? "undo.label_add" : "undo.label_remove"), beforeItems, data.items) : null;
+    listChangeToast(t(flag ? "toast.favorite_added" : "toast.favorite_removed", {list: listName}), cmd);
   } catch (err) {
     before ? PLAYLIST_SETS[playlistId].add(r.p) : PLAYLIST_SETS[playlistId].delete(r.p);
     PLAYLIST_ITEMS[playlistId] = [...PLAYLIST_SETS[playlistId]];
@@ -5812,7 +5975,9 @@ function toastLevel(text, warn) {
 // ms: eigene Verweildauer, verschwindet dann unabhaengig von der Stufe von selbst
 // (z. B. ein wiederkehrender Hinweis, der nicht weggeklickt werden soll). Liefert
 // den Toast, damit der Aufrufer ihn vorzeitig entfernen kann (.dismiss()).
-function toast(text, warn, sticky, ms) {
+// opts.undo: async-Funktion -> Rueckgaengig-Knopf neben dem x (Listenaenderungen,
+// siehe listChangeToast()); der Toast steht dann TOAST_UNDO_EXTRA_MS laenger.
+function toast(text, warn, sticky, ms, opts) {
   const host = document.getElementById("toasts");
   if (!host) return;
   const el = document.createElement("div");
@@ -5831,13 +5996,27 @@ function toast(text, warn, sticky, ms) {
   };
   closeBtn.onclick = dismiss;
   el.append(textEl, closeBtn);
+  const undo = opts && opts.undo;
+  if (undo) {
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "toast-undo";
+    undoBtn.title = t("toast.undo");
+    undoBtn.setAttribute("aria-label", t("toast.undo"));
+    undoBtn.innerHTML = ICONS.toastUndo;
+    undoBtn.onclick = () => { undoBtn.disabled = true; dismiss(); undo(); };
+    el.classList.add("undoable");
+    el.appendChild(undoBtn);
+  }
+  if (opts && opts.failures && opts.failures.length) addFailureDetails(el, opts);
   host.appendChild(el);
   requestAnimationFrame(() => el.classList.add("show"));
   // Verweildauer nach Stufe (Nutzervorgabe): ok verschwindet nach 10 s, info
   // bleibt stehen (kein Prozess-Handle -- der Nutzer schliesst ihn), warn und
   // error muessen von Hand weggeklickt werden.
   el.dismiss = dismiss;
-  const life = ms || (!sticky && toastLevel(text, warn) === "ok" ? TOAST_OK_MS : 0);
+  const life = ms || (!sticky && toastLevel(text, warn) === "ok"
+    ? TOAST_OK_MS + (undo ? TOAST_UNDO_EXTRA_MS : 0) : 0);
   if (life) {
     startToastTimer(el, life);
     setTimeout(dismiss, life);
@@ -5845,6 +6024,7 @@ function toast(text, warn, sticky, ms) {
   return el;
 }
 var TOAST_OK_MS = 10000;
+var TOAST_UNDO_EXTRA_MS = 10000;   // Toast mit Rueckgaengig steht 10 s laenger (Nutzervorgabe)
 
 // Ablaufende Linie am unteren Rand -- reine Anzeige, das Schliessen macht
 // weiter der Timer des Aufrufers (auch wenn keine Animation laeuft).
@@ -5856,7 +6036,33 @@ function startToastTimer(el, ms) {
   el.appendChild(line);
 }
 
-function note(text, warn, sticky, ms) { return toast(text, warn, sticky, ms); }
+function note(text, warn, sticky, ms, opts) { return toast(text, warn, sticky, ms, opts); }
+
+// "Details"-Knopf an einem Toast: oeffnet showFailureList() mit den
+// fehlgeschlagenen Tracks eines Laufs. opts = {failures: [{path, error}],
+// failTitle | failName, failTotal}: failName = Name des Laufs ("BPM/Tonart"),
+// daraus "<Name>: n fehlgeschlagen". Sammeln je Track ueber failureItem().
+function addFailureDetails(el, opts) {
+  if (el.querySelector(".toast-details")) return;
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "toast-details";
+  b.textContent = t("faillist.details");
+  b.onclick = e => {
+    e.stopPropagation();
+    const count = opts.failTotal || opts.failures.length;
+    showFailureList(opts.failTitle || (opts.failName ? t("faillist.title_named", {name: opts.failName, count})
+      : t("faillist.title", {count})),
+      opts.failures, opts.failTotal);
+  };
+  el.classList.add("hasdetails");
+  el.style.pointerEvents = "auto";
+  const close = el.querySelector(".toast-close");
+  el.insertBefore(b, close && close.parentNode === el ? close : null);
+}
+function failureItem(path, err) {
+  return {path, error: (err && err.message) || String(err || "") || t("error.unknown")};
+}
 
 // Fortschritts-Toast fuer mehrstufige Aktionen (mehrere Dateien nacheinander,
 // z.B. "Dateien öffnen"/"neu analysieren" in den Einzelprüfungen, oder ein
@@ -5922,6 +6128,7 @@ function progressToast(text, opts) {
     // dabei) -- fuer Hinweise, die man nicht verpassen soll.
     done(text2, warn, opts) {
       barWrap.classList.remove("indeterminate");
+      if (opts && opts.failures && opts.failures.length) addFailureDetails(el, opts);
       barEl.style.width = "100%";
       if (text2 != null) {
         textEl.textContent = text2;
@@ -5940,8 +6147,10 @@ function progressToast(text, opts) {
       startToastTimer(el, TOAST_OK_MS);
       close(TOAST_OK_MS);
     },
-    fail(text2) {
+    // opts.failures/failTitle: Liste fehlgeschlagener Tracks hinter "Details".
+    fail(text2, opts) {
       barWrap.classList.remove("indeterminate");
+      if (opts && opts.failures && opts.failures.length) addFailureDetails(el, opts);
       // Voll statt auf halbem Weg stehenbleibend -- Farbe kommt ueber
       // .toast.error .toast-bar i (kein Gruen bei einem Fehlschlag).
       barEl.style.width = "100%";
@@ -6280,10 +6489,164 @@ async function initStorage() {
 // sonst stuenden Badges und Feld nicht mehr zusammen.
 let SEARCH_CHIP_TEXTS = [];
 const SEARCH_CHIP_SEL = new Set();        // markierte Badges: "q:<index>" bzw. "d:<defaultId>"
+// Offener Badge: beginnt mit "/" am Feldanfang. Das Eingabefeld sitzt dann
+// sichtbar IM Badge (#searchPend, ausserhalb dieses Zustands display:contents --
+// das Feld wird nie im DOM verschoben, sonst verloere es den Fokus). Zwei Stufen:
+//   Name: im Feld steht "/Län"; Leertaste, Enter oder ein Vorschlag schliesst
+//         den Namen ab. "/No" bleibt in dieser Stufe (Badge "Nicht"), ein
+//         Schalter ("/Cover") wird sofort ein fertiger Badge.
+//   Wert: SEARCH_PENDING = abgeschlossene Namen ("/Länge"), im Feld der Wert;
+//         Enter macht daraus einen normalen Badge (commitSearchInput()).
+// SEARCH_PENDING: null = keiner offen, "" = Namensstufe ohne fertigen Namen.
+// Originalschreibung wie in SEARCH_CHIP_TEXTS. Nur am Feldanfang: steht freier
+// Text davor, bleibt alles wie getippt (Enter macht wie frueher Badges daraus).
+let SEARCH_PENDING = null;
+let SEARCH_PENDING_BAD = false;       // unbekannter Parametername (rot)
+let SEARCH_PENDING_SUPPRESS = false;  // nach Escape: kein neuer Badge, bis das Feld leer ist
 function searchInputEl() { return document.getElementById("q"); }
 function searchFullText() {
   const el = searchInputEl();
-  return [...SEARCH_CHIP_TEXTS, el ? el.value.trim() : ""].filter(Boolean).join(" ");
+  const typed = el ? el.value.trim() : "";
+  return [...SEARCH_CHIP_TEXTS, SEARCH_PENDING ? `${SEARCH_PENDING} ${pendingValueText(typed)}`.trim() : typed]
+    .filter(Boolean).join(" ");
+}
+// Wert im offenen Badge: alle Woerter gehoeren zum Wert ("/Künstler David
+// Guetta" -> "David Guetta"), deshalb als Phrase. Sonst endete der Wert nach
+// dem ersten Wort und der Rest waere freier Suchtext. Ausnahmen: Zahl-/
+// Datumsfelder (Bereiche mit Leerzeichen setzt joinSpacedValue() selbst
+// zusammen), Dateityp und Status (je ein Wort), schon gesetzte Anfuehrungs-
+// zeichen/Klammern. Ein weiterer "/Parameter" im Wert beendet die Phrase.
+function pendingValueText(typed) {
+  const info = searchPendingInfo();
+  if (!typed || !info || !info.field || info.field === "ext" || VERDICT_OP_FIELDS.has(info.field)
+      || NUMERIC_OP_FIELDS.has(info.field) || DATE_OP_FIELDS.has(info.field)) return typed;
+  const cut = typed.search(/\s\/\S/);
+  const head = (cut < 0 ? typed : typed.slice(0, cut)).trim();
+  const tail = cut < 0 ? "" : typed.slice(cut);
+  const exact = head.startsWith("=");
+  const body = exact ? head.slice(1).trim() : head;
+  if (!/\s/.test(body) || /["\u201c\u201d\u201e()]/.test(body)) return typed;
+  return `${exact ? "=" : ""}"${body}"${tail}`;
+}
+// Art eines "/Namens": "negate" (/No), "flag" (Schalter ohne Wert), "field"
+// (mit Wert) oder null (unbekannt).
+function searchParamKind(name) {
+  const word = paramName(name.slice(1));
+  if (!ALIAS_LOOKUP.has(word)) return null;
+  if (NEGATE_ALIASES.has(word)) return "negate";
+  if (FLAG_ALIASES.has(word)) return "flag";
+  return "field";
+}
+// Stufe des offenen Badges: null (keiner), "name" oder "value".
+function searchPendingStage() {
+  if (SEARCH_PENDING === null) return null;
+  const last = SEARCH_PENDING.split(/\s+/).filter(Boolean).pop();
+  return last && searchParamKind(last) === "field" ? "value" : "name";
+}
+// Nach jeder Aenderung des Feldes (Tippen, Vorschlag, Enter): Badge oeffnen,
+// abgeschlossene Namen aus dem Feld in den Badge holen, schliessen, wenn das
+// Feld in der Namensstufe kein "/" mehr hat. Liefert true, wenn der Badge in
+// diesem Aufruf in die Wertstufe gewechselt ist (dann gleich Wertvorschlaege).
+function updateSearchPending() {
+  const el = searchInputEl();
+  if (!el) return false;
+  if (!el.value) SEARCH_PENDING_SUPPRESS = false;
+  if (SEARCH_PENDING === null) {
+    if (SEARCH_PENDING_SUPPRESS || !/^\/\S*(\s+\/\S*)*\s*$/.test(el.value)) return false;
+    SEARCH_PENDING = "";
+  }
+  if (searchPendingStage() !== "name") return false;
+  SEARCH_PENDING_BAD = false;
+  let m;
+  while ((m = /^(\/\S+)\s+/.exec(el.value))) {
+    const kind = searchParamKind(m[1]);
+    if (!kind) { SEARCH_PENDING_BAD = true; break; }
+    const text = `${SEARCH_PENDING} ${m[1]}`.trim();
+    el.value = el.value.slice(m[0].length);
+    if (kind === "negate") { SEARCH_PENDING = text; continue; }
+    if (kind === "flag") {
+      SEARCH_CHIP_TEXTS = [...SEARCH_CHIP_TEXTS, text];
+      SEARCH_PENDING = null;
+      el.setSelectionRange(el.value.length, el.value.length);
+      return updateSearchPending();
+    }
+    SEARCH_PENDING = text;
+    el.setSelectionRange(el.value.length, el.value.length);
+    return true;
+  }
+  // Namensstufe ohne "/" am Anfang: "/" geloescht (Badge zu) oder nach "/No"
+  // freier Text -- dann alles wieder als normaler Text ins Feld.
+  if (!el.value.startsWith("/")) {
+    if (SEARCH_PENDING && !el.value) return false;    // "/No" mit leerem Feld bleibt offen
+    if (SEARCH_PENDING) {
+      el.value = `${SEARCH_PENDING} ${el.value}`;
+      SEARCH_PENDING_SUPPRESS = true;
+    }
+    SEARCH_PENDING = null;
+    SEARCH_PENDING_BAD = false;
+  }
+  return false;
+}
+// Badge loesen, Inhalt als normaler Text ins Feld (Escape).
+function releaseSearchPending() {
+  const el = searchInputEl();
+  if (SEARCH_PENDING === null) return;
+  el.value = `${SEARCH_PENDING} ${el.value}`.trim();
+  SEARCH_PENDING = null;
+  SEARCH_PENDING_BAD = false;
+  SEARCH_PENDING_SUPPRESS = !!el.value;
+  el.setSelectionRange(el.value.length, el.value.length);
+}
+// Badge samt Inhalt verwerfen (× am Badge).
+function cancelSearchPending() {
+  SEARCH_PENDING = null;
+  SEARCH_PENDING_BAD = false;
+  searchInputEl().value = "";
+}
+// Offener Badge: Feld (Schluessel in FIELD_LABELS/ADV_FIELDS, "ext" fuer
+// "/Datei"; null in der Namensstufe) und ob "/No" davorsteht.
+function searchPendingInfo() {
+  if (SEARCH_PENDING === null) return null;
+  const words = SEARCH_PENDING.split(/\s+/).filter(Boolean).map(w => paramName(w.slice(1)));
+  const negate = words.some(w => NEGATE_ALIASES.has(w));
+  const word = words.filter(w => !NEGATE_ALIASES.has(w)).pop();
+  const field = !word ? null : EXT_ALIASES.has(word) ? "ext" : SEARCH_FIELD_ALIASES[word];
+  return {field, negate};
+}
+// Platzhalter: in der Wertstufe die Beispiele des Parameters (">3:30 oder
+// 3:00-5:00"), in der Namensstufe "/Parameter", sonst der normale Hinweis.
+function syncSearchPlaceholder() {
+  const el = searchInputEl();
+  if (!el) return;
+  const info = searchPendingInfo();
+  const def = info && info.field && ADV_FIELDS.find(d => d.key === info.field);
+  el.placeholder = def ? advPlaceholder(def)
+    : info ? t("search.pending.name_placeholder") : t("filter.search_placeholder");
+}
+// Rahmen, Beschriftung, Tooltip und Breite des offenen Badges (#searchPend).
+function syncSearchPendingUi() {
+  const box = document.getElementById("searchBox");
+  const el = searchInputEl();
+  if (!box || !el) return;
+  const info = searchPendingInfo();
+  box.classList.toggle("pending", !!info);
+  box.classList.toggle("bad", !!info && SEARCH_PENDING_BAD);
+  let text = "";
+  if (info) {
+    const name = !info.field ? "" : info.field === "ext" ? t("field.file") : FIELD_LABELS[info.field];
+    text = [info.negate ? t("search.chip.negate_prefix") : "", name ? name + ":" : ""].filter(Boolean).join(" ");
+  }
+  const label = box.querySelector(".pendlabel");
+  if (label) { label.textContent = text; label.hidden = !text; }
+  const pend = document.getElementById("searchPend");
+  if (pend) {
+    if (info) pend.title = t(SEARCH_PENDING_BAD ? "search.pending.unknown_title" : "search.chip.pending_title");
+    else pend.removeAttribute("title");
+  }
+  syncSearchPlaceholder();
+  // Breite nach Inhalt: das Feld waechst mit dem Text, statt den ganzen Rest
+  // der Leiste als Badge zu belegen.
+  el.style.width = info ? `${Math.min(40, Math.max(3, (el.value || el.placeholder).length + 1))}ch` : "";
 }
 function syncSearchQuery() { state.q = searchFullText().toLowerCase(); }
 // Text in /Parameter-Ausdruecke (Badges) und uebrigen freien Text zerlegen.
@@ -6322,18 +6685,82 @@ function setSearchText(text) {
   const {chips, rest} = splitSearchText(text || "");
   SEARCH_CHIP_TEXTS = chips;
   SEARCH_CHIP_SEL.clear();
+  SEARCH_PENDING = null;
+  SEARCH_PENDING_BAD = false;
+  SEARCH_PENDING_SUPPRESS = false;
   const el = searchInputEl();
   if (el) el.value = rest;
+  syncSearchPendingUi();
   syncSearchQuery();
 }
+// Enter: erkannte Ausdruecke werden Badges. Offener Badge: in der Namensstufe
+// den Namen abschliessen (unbekannt -> rot, bleibt offen), in der Wertstufe mit
+// Wert zum fertigen Badge machen; ohne Wert bleibt er offen (ein Parameter ohne
+// Wert verfiele sonst beim Parsen). true = Enter verbraucht.
 function commitSearchInput() {
   const el = searchInputEl();
+  const stage = searchPendingStage();
+  if (stage === "name") {
+    if (/^\/\S+$/.test(el.value)) { el.value += " "; updateSearchPending(); }
+    else if (el.value.trim()) SEARCH_PENDING_BAD = true;
+    syncSearchPendingUi(); syncSearchQuery();
+    return true;
+  }
+  if (stage === "value") {
+    if (!el.value.trim()) return true;
+    const {chips, rest} = splitSearchText(`${SEARCH_PENDING} ${pendingValueText(el.value.trim())}`);
+    SEARCH_CHIP_TEXTS = [...SEARCH_CHIP_TEXTS, ...chips];
+    SEARCH_PENDING = null;
+    el.value = rest;
+    syncSearchPendingUi(); syncSearchQuery();
+    return true;
+  }
   const {chips, rest} = splitSearchText(el.value);
   if (!chips.length) return false;
   SEARCH_CHIP_TEXTS = [...SEARCH_CHIP_TEXTS, ...chips];
   el.value = rest;
+  syncSearchPendingUi();
   syncSearchQuery();
   return true;
+}
+// Rueckschritt in einem leeren offenen Badge: den letzten fertigen Namen zum
+// Bearbeiten zurueck ins Feld (Wert- -> Namensstufe); ohne Namen schliessen.
+function stepBackSearchPending() {
+  const el = searchInputEl();
+  const parts = SEARCH_PENDING.split(/\s+/).filter(Boolean);
+  const last = parts.pop();
+  if (!last) { SEARCH_PENDING = null; SEARCH_PENDING_BAD = false; return; }
+  SEARCH_PENDING = parts.join(" ");
+  el.value = last;
+  el.setSelectionRange(last.length, last.length);
+}
+// Letzten fertigen Badge wieder oeffnen: Parameter in den Badge, Wert ins Feld
+// (ohne Wert, z. B. "/Cover": der Name zum Bearbeiten ins Feld).
+function reopenLastSearchChip() {
+  const el = searchInputEl();
+  const text = SEARCH_CHIP_TEXTS.pop();
+  // Steht schon Text im Feld, wird der Badge wie frueher zu normalem Text davor
+  // (Schreibmarke an seinem Ende) -- als offener Badge ueberschriebe sein Wert
+  // den getippten Text.
+  if (el.value) {
+    el.value = `${text} ${el.value}`;
+    SEARCH_PENDING_BAD = false;
+    el.setSelectionRange(text.length, text.length);
+    return;
+  }
+  const {lower, map} = lowerWithMap(text);
+  const val = tokenizeSearch(lower).find(tk => tk.type !== "param");
+  if (val) {
+    const at = map ? map[val.start] : val.start;
+    SEARCH_PENDING = text.slice(0, at).trim();
+    el.value = text.slice(at);
+  } else {
+    const parts = text.split(/\s+/);
+    el.value = parts.pop();
+    SEARCH_PENDING = parts.join(" ");
+  }
+  SEARCH_PENDING_BAD = false;
+  el.setSelectionRange(el.value.length, el.value.length);
 }
 // Badges in Anzeige-Reihenfolge: Standardfilter links, getippte rechts am Feld.
 function searchChipKeys() {
@@ -6351,6 +6778,8 @@ function removeSearchChips(keys) {
 }
 searchInputEl().oninput = () => {
   SEARCH_CHIP_SEL.clear();
+  updateSearchPending();
+  syncSearchPendingUi();
   syncSearchQuery(); state.shown = PAGE; render();
 };
 searchInputEl().addEventListener("click", () => {
@@ -6447,7 +6876,10 @@ const INSTANT_VALUE_FIELDS = new Set(["v", "mm"]);
 // ohne Angabe in die Hauptsuche (state.q), der Generator gibt seinen Liederpool an.
 // hoverCloseEl: faehrt die Maus darauf (z. B. die Tabelle), schliesst die Liste,
 // damit sie die obersten Treffer nicht verdeckt; weitertippen oeffnet sie wieder.
-function attachSearchFilterAutocomplete(el, list, onApply, hoverCloseEl = null) {
+// getPrefix (optional): Text, der gedanklich VOR dem Feldinhalt steht -- beim
+// Hauptsuchfeld der offene Badge (SEARCH_PENDING), damit "/Genre" als Badge
+// und "hou" im Feld weiter Genre-Vorschlaege liefert.
+function attachSearchFilterAutocomplete(el, list, onApply, hoverCloseEl = null, getPrefix = null) {
   let items = [], active = -1, tokStart = -1, tokEnd = -1, debounceTimer = 0;
 
   const close = () => {
@@ -6467,17 +6899,34 @@ function attachSearchFilterAutocomplete(el, list, onApply, hoverCloseEl = null) 
   // Suche benutzt -- so gilt fuer die Vorschlaege dieselbe Elementgrenze
   // (Wort/Phrase/Gruppe) wie fuer die Filterung, statt einer zweiten,
   // leicht abweichenden Regex-Grenzziehung.
+  // Positionen gelten im zusammengesetzten Text (Praefix + " " + Feld); off
+  // rechnet sie fuer Ergebnisse wieder auf das Feld zurueck.
   const tokensBeforeCaret = () => {
-    const pos = el.selectionStart;
-    const toks = tokenizeSearch(el.value.slice(0, pos).toLowerCase());
-    return {pos, last: toks[toks.length - 1] || null, prev: toks[toks.length - 2] || null};
+    const pre = getPrefix ? getPrefix() || "" : "";
+    const off = pre ? pre.length + 1 : 0;
+    const pos = el.selectionStart + off;
+    const toks = tokenizeSearch(((pre ? pre + " " : "") + el.value.slice(0, el.selectionStart)).toLowerCase());
+    return {pos, off, last: toks[toks.length - 1] || null, prev: toks[toks.length - 2] || null};
   };
 
   // Steht die Schreibmarke im Wert eines erkannten Filters? Zwei Faelle: der
   // Wert wird gerade getippt ("/Genre ho|") oder er ist noch leer, der
   // Parameter aber schon abgeschlossen ("/Genre |").
   const currentValueToken = () => {
-    const {pos, last, prev} = tokensBeforeCaret();
+    // Offener Such-Badge in der Wertstufe: alles vor der Schreibmarke ist der
+    // Wert ("David Gu" -> Vorschlaege fuer "david gu", nicht nur "gu"), bis
+    // ein weiterer "/Parameter" folgt -- gleiche Regel wie pendingValueText().
+    if (el === searchInputEl() && searchPendingStage() === "value") {
+      const before = el.value.slice(0, el.selectionStart);
+      const info = searchPendingInfo();
+      if (!/\s\//.test(before) && info && info.field && !NUMERIC_OP_FIELDS.has(info.field)
+          && !DATE_OP_FIELDS.has(info.field) && !/^\s*["\u201c\u201d\u201e(]/.test(before)) {
+        const exact = /^\s*=/.test(before);
+        return {field: info.field === "ext" ? "__ext" : info.field,
+          text: before.replace(/^\s*=?/, "").trim(), start: 0, end: before.length, exact, badge: true};
+      }
+    }
+    const {pos, off, last, prev} = tokensBeforeCaret();
     if (!last) return null;
     let param = null, text = "", start = pos, exact = false;
     if (last.type === "param" && last.end < pos) param = last;
@@ -6491,7 +6940,7 @@ function attachSearchFilterAutocomplete(el, list, onApply, hoverCloseEl = null) 
     if (NEGATE_ALIASES.has(param.word) || FLAG_ALIASES.has(param.word)) return null;
     const field = EXT_ALIASES.has(param.word) ? "__ext" : SEARCH_FIELD_ALIASES[param.word];
     if (NUMERIC_OP_FIELDS.has(field) || DATE_OP_FIELDS.has(field)) return null;
-    return {field, text, start, end: pos, exact};
+    return {field, text, start: Math.max(0, start - off), end: pos - off, exact};
   };
 
   // Freies Suchwort an der Schreibmarke -- anders als frueher an jeder Stelle
@@ -6501,13 +6950,13 @@ function attachSearchFilterAutocomplete(el, list, onApply, hoverCloseEl = null) 
   // currentValueToken() zustaendig -- ausser bei "/No"/"/Ausgeblendet", nach
   // denen wieder freier Text folgt.
   const currentFreeToken = () => {
-    const {pos, last, prev} = tokensBeforeCaret();
-    if (!last || last.type !== "value") return null;
+    const {pos, off, last, prev} = tokensBeforeCaret();
+    if (!last || last.type !== "value" || last.start < off) return null;
     if (prev && prev.type === "param"
         && !NEGATE_ALIASES.has(prev.word) && !FLAG_ALIASES.has(prev.word)) return null;
     const text = last.values.map(v => v.text).join(" ");
     if (!text) return null;
-    return {text, start: last.start, end: pos};
+    return {text, start: last.start - off, end: pos - off};
   };
 
   const highlight = () => {
@@ -6523,7 +6972,13 @@ function attachSearchFilterAutocomplete(el, list, onApply, hoverCloseEl = null) 
     el.focus();
     el.setSelectionRange(pos, pos);
     if (onApply) { onApply(el.value); return; }
+    // Ein eingesetzter Parametername ("/Länge ") oeffnet den Badge wie getippt.
+    // Nur dann gleich die Werte vorschlagen -- nach einem eingesetzten Wert
+    // bliebe die Liste sonst offen (auch noch nach Enter).
+    const opened = el === searchInputEl() && updateSearchPending();
+    if (el === searchInputEl()) syncSearchPendingUi();
     syncSearchQuery(); state.shown = PAGE; render();
+    if (opened && SEARCH_PENDING) open();
   };
 
   // Ein mehrwortiger Vorschlag muss als Phrase eingesetzt werden -- ohne
@@ -6554,7 +7009,9 @@ function attachSearchFilterAutocomplete(el, list, onApply, hoverCloseEl = null) 
     }
     // Ein begonnener "=Wert" bleibt exakt: der Vorschlag ersetzt nur den Wert.
     const pre = val.exact ? "=" : "";
-    items = [...starts, ...contains].slice(0, 10).map(v => ({insert: pre + insertText(v), html: esc(v)}));
+    // Im offenen Badge ohne Anfuehrungszeichen: dort ist der ganze Wert ohnehin
+    // eine Phrase (pendingValueText()).
+    items = [...starts, ...contains].slice(0, 10).map(v => ({insert: pre + (val.badge ? v : insertText(v)), html: esc(v)}));
     if (!items.length) { close(); return; }
     renderList();
   };
@@ -6637,11 +7094,12 @@ function attachSearchFilterAutocomplete(el, list, onApply, hoverCloseEl = null) 
     if (ev.key === "ArrowDown") { ev.preventDefault(); active = Math.min(active + 1, items.length - 1); highlight(); }
     else if (ev.key === "ArrowUp") { ev.preventDefault(); active = Math.max(active - 1, 0); highlight(); }
     else if (ev.key === "Enter" && active >= 0) { ev.preventDefault(); apply(active); }
-    else if (ev.key === "Escape") { close(); }
+    // Verbraucht: der offene Such-Badge schliesst erst beim naechsten Escape.
+    else if (ev.key === "Escape") { ev.preventDefault(); close(); }
   });
 }
 attachSearchFilterAutocomplete(document.getElementById("q"), document.getElementById("searchAcList"),
-  undefined, document.querySelector(".tablewrap"));
+  undefined, document.querySelector(".tablewrap"), () => SEARCH_PENDING);
 searchInputEl().addEventListener("keydown", ev => {
   const el = ev.target;
   const atStart = el.selectionStart === 0 && el.selectionEnd === 0;
@@ -6658,13 +7116,27 @@ searchInputEl().addEventListener("keydown", ev => {
     removeSearchChips([...SEARCH_CHIP_SEL]);
     return;
   }
-  if (ev.key === "Backspace" && atStart && SEARCH_CHIP_TEXTS.length) {
-    // Letzten Badge wieder zu Text machen, Schreibmarke an sein Ende.
+  if (ev.key === "Backspace" && SEARCH_PENDING !== null && !el.value) {
     ev.preventDefault();
-    const text = SEARCH_CHIP_TEXTS.pop();
-    el.value = el.value ? `${text} ${el.value}` : text;
-    el.setSelectionRange(text.length, text.length);
-    syncSearchQuery(); state.shown = PAGE; render();
+    stepBackSearchPending();
+    syncSearchPendingUi(); syncSearchQuery(); state.shown = PAGE; render();
+    return;
+  }
+  if (ev.key === "Escape" && SEARCH_PENDING !== null) {
+    // Hat die Vorschlagsliste das Escape schon verbraucht, bleibt der Badge.
+    if (ev.defaultPrevented) return;
+    // Badge loesen: sein Inhalt bleibt als normaler Text stehen. Ohne
+    // preventDefault leerte das Suchfeld (type=search) sich selbst.
+    ev.preventDefault();
+    releaseSearchPending();
+    syncSearchPendingUi(); syncSearchQuery(); state.shown = PAGE; render();
+    return;
+  }
+  if (ev.key === "Backspace" && atStart && SEARCH_PENDING === null && SEARCH_CHIP_TEXTS.length) {
+    // Letzten Badge wieder oeffnen: Wert im Feld, Parameter im Badge.
+    ev.preventDefault();
+    reopenLastSearchChip();
+    syncSearchPendingUi(); syncSearchQuery(); state.shown = PAGE; render();
     return;
   }
   if (ev.key === "ArrowLeft" && ev.shiftKey && el.selectionStart === 0 && keys.length) {
@@ -7464,9 +7936,11 @@ const currentView = () => VIEWS.find(v => v.id === state.view) || VIEWS[0];
 //  - "/datei" filtert nur die Dateiendung, "/ausgeblendet", "/cover",
 //    "/music", "/rekordbox" sind Schalter ohne Wert (FLAG_ALIASES; mit
 //    "/no" verneint). "/ausgeblendet": nur ausgeblendete Tracks,
-//    "/dauer"/"/deklariert"/"/konfidenz" akzeptieren ">", "<" und Bereiche
-//    ("3:00-5:00") ueber parseOperatorRange(), "/add" akzeptiert ">"/"<" vor
-//    einem Datum (TT-MM-JJJJ) oder Jahr ueber parseDateRange().
+//    Zahlenfelder (NUMERIC_OP_FIELDS) akzeptieren ">", "<", ">=", "<=" und
+//    Bereiche ("3:00-5:00") ueber parseOperatorRange(), Komma oder Punkt als
+//    Dezimalzeichen; "/add" Tage (TT-MM-JJJJ, TT.MM.JJJJ, ISO), Jahre,
+//    Bereiche und "30d" ueber parseDateFilter(). Leerzeichen um Operator und
+//    Bindestrich ("> 10:00", "120 - 128") fuegt joinSpacedValue() zusammen.
 const SEARCH_FIELD_ALIASES = {
   artist: "a", kuenstler: "a",
   titel: "t", title: "t",
@@ -7481,7 +7955,7 @@ const SEARCH_FIELD_ALIASES = {
   key: "ky", tonart: "ky",
   energie: "eg", energy: "eg",
   stimmung: "mm", mood: "mm", tag: "mm", tags: "mm",
-  dauer: "du", laenge: "du", length: "du",
+  dauer: "du", laenge: "du", length: "du", duration: "du",
   deklariert: "kb", declared: "kb",
   konfidenz: "cf", confidence: "cf",
   add: "da", hinzugefuegt: "da", added: "da",
@@ -7749,6 +8223,13 @@ function parseSearchQuery(q) {
       const val = toks[i + 1];
       if (!val || val.type !== "value") continue;  // Parameter ohne Wert verfaellt
       i++;
+      const field = SEARCH_FIELD_ALIASES[tok.word];
+      if ((NUMERIC_OP_FIELDS.has(field) || DATE_OP_FIELDS.has(field)) && isPlainValueTok(val)) {
+        const joined = joinSpacedValue(toks, i);
+        i = joined.i;
+        pushFieldFilter(parsed.filters, tok.word, [{text: joined.text, phrase: false}], start, joined.end, negate);
+        continue;
+      }
       pushFieldFilter(parsed.filters, tok.word, val.values, start, val.end, negate);
       continue;
     }
@@ -7756,6 +8237,30 @@ function parseSearchQuery(q) {
     else parsed.free.push({values: tok.values});
   }
   return (_cacheParsed = parsed);
+}
+// Zahl-/Datumswerte mit Leerzeichen ("> 10:00", "120 - 128", ">= 2025") wieder
+// zu einem Wert zusammensetzen -- der Tokenizer trennt an jedem Leerzeichen,
+// der Filter saehe sonst nur ">" und der Rest landete als freier Suchtext.
+// Angehaengt wird nur, solange der bisherige Wert offen ist (Operator allein,
+// endet auf "-") oder das naechste Wort ein Bindestrich vor einer Zahl ist;
+// das angehaengte Wort muss mit einer Ziffer bzw. "-" beginnen. So bleibt
+// "/BPM 128 Remix" ein Filter plus freier Suchtext.
+const isPlainValueTok = tk => !!tk && tk.type === "value" && tk.values.length === 1
+  && !tk.values[0].phrase && !tk.values[0].exact;
+function joinSpacedValue(toks, i) {
+  let text = toks[i].values[0].text, end = toks[i].end;
+  while (isPlainValueTok(toks[i + 1])) {
+    const next = toks[i + 1].values[0].text;
+    const open = /^(?:[<>]=?|[≤≥])$/.test(text) || text.endsWith("-");
+    // Ein alleinstehendes "-" nur mit einer Zahl dahinter ("2020 - Remix"
+    // bliebe sonst "2020-", unlesbar, und der Filter fiele weg).
+    const dashOk = next === "-" && isPlainValueTok(toks[i + 2]) && /^\d/.test(toks[i + 2].values[0].text);
+    const fits = open ? /^\d/.test(next) || (dashOk && !text.endsWith("-"))
+                      : dashOk || /^-\d/.test(next);
+    if (!fits) break;
+    text += next; end = toks[i + 1].end; i++;
+  }
+  return {text, end, i};
 }
 // Anzeigetext eines Filterwerts fuer die Chips unter der Suchleiste --
 // mehrere ODER-Alternativen werden mit dem uebersetzten "oder" verbunden.
@@ -7773,54 +8278,83 @@ function pushFieldFilter(filters, word, values, start, end, negate) {
   filters.push({...f, kind: NUMERIC_OP_FIELDS.has(field) ? "numeric" : "field", field});
 }
 
+// Zahl mit Punkt ODER Komma als Dezimalzeichen ("0,6" = "0.6") -- streng: was
+// keine ganze Zahl ist, liefert null (parseFloat("12abc") waere sonst 12).
+function toPlainNumber(s) {
+  const tok = String(s).trim().replace(",", ".");
+  return /^\d+(?:\.\d+)?$|^\.\d+$/.test(tok) ? parseFloat(tok) : null;
+}
 // mm:ss oder "Ns" (Sekunden) -> Sekunden als Zahl, sonst normale Kommazahl.
 function parseDurationToken(tok) {
   tok = tok.trim();
   const mmss = /^(\d+):([0-5]?\d)$/.exec(tok);
   if (mmss) return parseInt(mmss[1], 10) * 60 + parseInt(mmss[2], 10);
-  const secs = /^(\d+(?:\.\d+)?)s$/i.exec(tok);
-  if (secs) return parseFloat(secs[1]);
-  const plain = parseFloat(tok);
-  return Number.isFinite(plain) ? plain : null;
+  const secs = /^(\d+(?:[.,]\d+)?)s$/i.exec(tok);
+  if (secs) return toPlainNumber(secs[1]);
+  return toPlainNumber(tok);
 }
-const toPlainNumber = s => { const n = parseFloat(s); return Number.isFinite(n) ? n : null; };
+// Vergleichsoperator am Wertanfang: ">", "<", ">=", "<=" sowie "≥"/"≤".
+const OP_PREFIX = /^(>=|<=|≥|≤|>|<)/;
+const OP_NORMAL = {"≥": ">=", "≤": "<="};
 
-// ">3:30", "<180s", "3:00-5:00" oder eine blanke Zahl (exakter Wert) -- ersetzt
-// die alte "ge:"/"lt:"-Konvention der frueheren Deklariert-/Konfidenz-Dropdowns
-// und deckt zusaetzlich Bereiche ab.
-function parseOperatorRange(value, toNumber) {
+// ">3:30", "<180s", ">=128", "3:00-5:00" oder eine blanke Zahl (exakter
+// Wert) -- ersetzt die alte "ge:"/"lt:"-Konvention der frueheren
+// Deklariert-/Konfidenz-Dropdowns und deckt zusaetzlich Bereiche ab.
+// wholeBins: eine ganze Zahl steht fuer ihren ganzen Bereich bis zur naechsten
+// (BPM: gespeichert mit einer Nachkommastelle, "/BPM 124" soll 124,5 finden;
+// "120-128" reicht bis 128,9, "<=128" ebenso).
+function parseOperatorRange(value, toNumber, wholeBins = false) {
   value = value.trim();
-  if (value.startsWith(">")) { const n = toNumber(value.slice(1)); return n === null ? null : v => v > n; }
-  if (value.startsWith("<")) { const n = toNumber(value.slice(1)); return n === null ? null : v => v < n; }
+  const isWhole = s => wholeBins && /^\s*\d+\s*$/.test(s);
+  const upTo = (s, n) => isWhole(s) ? v => v < n + 1 : v => v <= n;
+  const m = OP_PREFIX.exec(value);
+  if (m) {
+    const rest = value.slice(m[1].length), n = toNumber(rest);
+    if (n === null) return null;
+    const op = OP_NORMAL[m[1]] || m[1];
+    if (op === ">") return v => v > n;
+    if (op === "<") return v => v < n;
+    if (op === ">=") return v => v >= n;
+    return upTo(rest, n);
+  }
   const range = /^(.+?)-(.+)$/.exec(value);
   if (range) {
     const lo = toNumber(range[1]), hi = toNumber(range[2]);
-    return (lo === null || hi === null) ? null : v => v >= lo && v <= hi;
+    if (lo === null || hi === null) return null;
+    const below = upTo(range[2], hi);
+    return v => v >= lo && below(v);
   }
   const n = toNumber(value);
-  return n === null ? null : v => v === n;
+  if (n === null) return null;
+  return isWhole(value) ? v => v >= n && v < n + 1 : v => v === n;
 }
+// true/false = Treffer ja/nein, null = Wert unlesbar (Filter wirkungslos,
+// siehe applyFilters() -- auch mit "/No" davor, sonst schloesse eine
+// Tippfehler-Eingabe alle Zeilen aus).
 function matchesNumericFilter(rowValue, rawValue, field, exactEmpty) {
   if (exactEmpty) return !rowValue;  // =\"\" : kein Wert (0 = kein Tag)
   const toNumber = field === "du" ? parseDurationToken : toPlainNumber;
-  const test = parseOperatorRange(rawValue, toNumber);
-  return test ? test(rowValue) : true;  // unparsbar -> Filter wirkungslos statt Absturz
+  const test = parseOperatorRange(rawValue, toNumber, field === "bp");
+  return test ? test(rowValue) : null;
 }
 
-// "TT-MM-JJJJ" (Tag) oder "JJJJ" (Jahr) -> {start, end} als Unix-Sekunden in
-// lokaler Zeitzone (wie fmtDate()). Ein Jahr/Tag ist ein Bereich, keine
-// Punktzahl -- anders als bei parseOperatorRange() schneiden ">"/"<" deshalb
-// VOR bzw. NACH dem gesamten Bereich, nicht an dessen Rand.
+// Ein Tag -> {start, end} als Unix-Sekunden in lokaler Zeitzone (wie
+// fmtDate()): TT-MM-JJJJ, TT.MM.JJJJ, TT/MM/JJJJ oder JJJJ-MM-TT (ISO).
+// Ein Jahr "JJJJ" ist der ganze Jahresbereich. Ein Jahr/Tag ist ein Bereich,
+// keine Punktzahl -- anders als bei parseOperatorRange() schneiden ">"/"<"
+// deshalb VOR bzw. NACH dem gesamten Bereich, nicht an dessen Rand.
+function dayRange(y, m, d) {
+  const start = new Date(y, m - 1, d, 0, 0, 0);
+  // 31-02-2026 wuerde Date stillschweigend in den Maerz schieben.
+  if (start.getFullYear() !== y || start.getMonth() !== m - 1 || start.getDate() !== d) return null;
+  return {start: start.getTime() / 1000, end: new Date(y, m - 1, d, 23, 59, 59, 999).getTime() / 1000};
+}
 function parseDateRange(tok) {
   tok = tok.trim();
-  const full = /^(\d{1,2})-(\d{1,2})-(\d{4})$/.exec(tok);
-  if (full) {
-    const [, d, m, y] = full;
-    return {
-      start: new Date(+y, +m - 1, +d, 0, 0, 0).getTime() / 1000,
-      end: new Date(+y, +m - 1, +d, 23, 59, 59, 999).getTime() / 1000,
-    };
-  }
+  const dmy = /^(\d{1,2})[-./](\d{1,2})[-./](\d{4})$/.exec(tok);
+  if (dmy) return dayRange(+dmy[3], +dmy[2], +dmy[1]);
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(tok);
+  if (iso) return dayRange(+iso[1], +iso[2], +iso[3]);
   const year = /^(\d{4})$/.exec(tok);
   if (year) {
     const y = +year[1];
@@ -7831,20 +8365,57 @@ function parseDateRange(tok) {
   }
   return null;
 }
+// Datumswert -> Pruefung (Zeitstempel -> bool) oder null (unlesbar).
+//  - "30d" / "<30d": in den letzten 30 Tagen hinzugefuegt, ">30d" frueher --
+//    relativ zu jetzt, damit ein gespeicherter Liederpool des Generators
+//    ("zuletzt hinzugefuegt") nicht veraltet. Der Operator liest sich hier als
+//    Alter ("juenger/aelter als"), nicht als Datum.
+//  - ">", "<", ">=", "<=" vor einem Tag/Jahr; ein Bereich "A-B" (Tage oder
+//    Jahre, z. B. "2025-2026", "01.03.2026-15.03.2026") schliesst beide ein.
+function parseDateFilter(rawValue) {
+  let value = rawValue.trim();
+  const m = OP_PREFIX.exec(value);
+  const op = m ? (OP_NORMAL[m[1]] || m[1]) : null;
+  if (m) value = value.slice(m[1].length).trim();
+  const rel = /^(\d+)d$/i.exec(value);
+  if (rel) {
+    const since = Date.now() / 1000 - Number(rel[1]) * 86400;
+    return op === ">" || op === ">=" ? ts => ts < since : ts => ts >= since;
+  }
+  const day = parseDateRange(value);
+  if (day) {
+    if (op === ">") return ts => ts > day.end;
+    if (op === "<") return ts => ts < day.start;
+    if (op === ">=") return ts => ts >= day.start;
+    if (op === "<=") return ts => ts <= day.end;
+    return ts => ts >= day.start && ts <= day.end;
+  }
+  if (op) return null;
+  // Bereich: an jedem "-" probieren, bis beide Seiten ein Datum sind
+  // ("01-03-2026-15-03-2026" hat mehrere Bindestriche).
+  for (let k = value.indexOf("-"); k > 0; k = value.indexOf("-", k + 1)) {
+    const lo = parseDateRange(value.slice(0, k)), hi = parseDateRange(value.slice(k + 1));
+    if (lo && hi) return ts => ts >= lo.start && ts <= hi.end;
+  }
+  return null;
+}
+// true/false = Treffer ja/nein, null = Wert unlesbar (wie matchesNumericFilter()).
 function matchesDateFilter(rowValue, rawValue, exactEmpty) {
   if (exactEmpty) return !rowValue;
-  if (!rowValue) return false;  // 0 = nie hinzugefuegt, zaehlt bei keinem Datumsfilter als Treffer
-  rawValue = rawValue.trim();
-  // "30d": in den letzten 30 Tagen -- relativ zu jetzt, damit ein gespeicherter
-  // Liederpool des Generators ("zuletzt hinzugefuegt") nicht veraltet.
-  const rel = /^(\d+)d$/i.exec(rawValue);
-  if (rel) return rowValue >= Date.now() / 1000 - Number(rel[1]) * 86400;
-  const op = rawValue.startsWith(">") ? ">" : rawValue.startsWith("<") ? "<" : null;
-  const range = parseDateRange(op ? rawValue.slice(1) : rawValue);
-  if (!range) return true;  // unparsbar -> Filter wirkungslos statt Absturz
-  if (op === ">") return rowValue > range.end;
-  if (op === "<") return rowValue < range.start;
-  return rowValue >= range.start && rowValue <= range.end;
+  const test = parseDateFilter(rawValue);
+  if (!test) return null;
+  return !!rowValue && test(rowValue);  // 0 = nie hinzugefuegt, zaehlt bei keinem Datumsfilter als Treffer
+}
+// Mehrere Werte eines Filters sind ODER-verknuepft: true, sobald einer trifft;
+// null, wenn KEINER lesbar war (Filter wirkungslos); sonst false.
+function anyReadableHit(values, test) {
+  let readable = false;
+  for (const v of values) {
+    const hit = test(v);
+    if (hit === true) return true;
+    if (hit !== null) readable = true;
+  }
+  return readable ? false : null;
 }
 
 // Levenshtein-Distanz mit fruehem Abbruch, sobald eine Zeile der DP-Matrix
@@ -7994,13 +8565,11 @@ const defaultScope = r => scopeEntry(r).text;
 
 // "hit" ist die bisherige Positiv-Bedingung je Filterart; ohne negate (der
 // Normalfall) bleibt "!hit -> raus" exakt das alte Verhalten. Mit negate
-// kippt der Vergleich auf "hit -> raus" (siehe classifyToken()). Ausnahme:
-// bei unparsbarer Zahl/Datum liefert matchesNumericFilter/matchesDateFilter
-// bewusst "true" ("wirkungslos", laesst jede Zeile durch) -- kombiniert mit
-// negate wuerde das faelschlich ALLE Zeilen ausschliessen. Seltener Fall
-// (kaputte Syntax + Verneinung gleichzeitig), bewusst nicht extra
-// abgefangen, um keine dritte match/kein-match/wirkungslos-Zustandslogik
-// einzufuehren.
+// kippt der Vergleich auf "hit -> raus" (siehe classifyToken()). Zahl- und
+// Datumsfilter kennen einen dritten Zustand: null = Wert unlesbar
+// (anyReadableHit()). Ein solcher Filter wird uebersprungen, mit und ohne
+// negate -- frueher galt er als "trifft immer", mit "/No" davor schloss er
+// dadurch ALLE Zeilen aus.
 // Vergleicht einen getippten Status-Wert mit der Zeile. Verglichen wird
 // gegen die uebersetzte Beschriftung UND den internen Schluessel, jeweils als
 // Anfangsvergleich -- so genuegt "/Status verd" fuer "Verdaechtig", und ein
@@ -8062,15 +8631,17 @@ function applyFilters(r, filters) {
       case "ext": hit = f.values.some(v => fileExt(r.p) === v.text.replace(/^\./, "").toUpperCase()); break;
       // Energie wird ganzzahlig angezeigt (7,6 -> "8") -- gesucht wird nach
       // derselben Zahl, sonst traefe "/Energie 8" diesen Track nicht.
-      case "numeric": hit = f.values.some(v => matchesNumericFilter(
-        f.field === "eg" ? Math.round(r.eg || 0) : r[f.field], v.text, f.field, v.exact && !v.text)); break;
+      case "numeric": hit = anyReadableHit(f.values, v => matchesNumericFilter(
+        f.field === "eg" ? Math.round(r.eg || 0) : r[f.field], v.text, f.field, v.exact && !v.text));
+        if (hit === null) continue; break;
       // Stimmung/Tags: trifft, wenn irgendein Tag der Zeile passt -- ueber die
       // angezeigte Beschriftung oder den englischen Namen ("/Stimmung party").
       case "tags": { const tags = rowTags(r);
         hit = !f.values.length ? tags.length > 0
           : f.values.some(v => tags.some(tg => matchesFieldValue(tg.label.toLowerCase(), v) ||
               tg.id.slice(2).toLowerCase() === v.text)); break; }
-      case "date": hit = f.values.some(v => matchesDateFilter(r[f.field], v.text, v.exact && !v.text)); break;
+      case "date": hit = anyReadableHit(f.values, v => matchesDateFilter(r[f.field], v.text, v.exact && !v.text));
+        if (hit === null) continue; break;
       case "verdict": hit = f.values.some(v => matchesVerdictFilter(r, v.text)); break;
       case "flag": hit = f.field === "tw" ? hasTempoChange(r) : !!r[f.field]; break;
       // Nur von refreshDefaultFilters() erzeugt (Standard-Suchfilter-Zeile
@@ -8157,6 +8728,7 @@ function renderSearchChips() {
     return `<span class="chip searchchip${sel("q:" + i)}" data-qchip="${i}" title="${esc(text)}">${esc(f ? chipLabel(f, text) : text)}<span class="rm">×</span></span>`;
   }).join("");
   box.innerHTML = defaultChips + queryChips;
+  syncSearchPendingUi();
   syncAdvSearch();
   box.querySelectorAll("[data-qchip]").forEach(el => el.querySelector(".rm").onclick = () =>
     removeSearchChips(["q:" + el.dataset.qchip]));
@@ -8392,6 +8964,13 @@ function syncAdvSearch() {
   const q = document.getElementById("q");
   if (!box || !q) return;
   box.addEventListener("mousedown", ev => {
+    // × am offenen Badge: Badge samt Inhalt verwerfen.
+    if (ev.target.closest(".pendrm")) {
+      ev.preventDefault();
+      cancelSearchPending(); syncSearchPendingUi(); syncSearchQuery(); state.shown = PAGE; render();
+      q.focus();
+      return;
+    }
     if (ev.target === q || ev.target.closest(".chip, .ac-list")) return;
     ev.preventDefault();
     q.focus();
@@ -9784,6 +10363,7 @@ async function rescanRow(r) {
   const pt = progressToast(t("toast.reanalysing"), {indeterminate: true});
   try {
     const result = await reanalyse([r]);
+    if (result.failures.length) throw new Error(result.failures[0].error);
     pt.done(verdictOf(r) === before
       ? t("toast.reanalysed_same", {verdict: labels[verdictOf(r)]})
       : t("toast.reanalysed_changed", {verdict: labels[verdictOf(r)], before: labels[before]}));
@@ -10201,7 +10781,7 @@ function rowActionsHtml(r) {
           <div class="groupicons flgroup">
             ${merkPlaylists().map(n => {
               const on = !!(PLAYLIST_SETS[n.id] && PLAYLIST_SETS[n.id].has(r.p));
-              return `<button class="iconbtn flbtn${on ? " on" : ""}" data-fl="${n.id}:${r.i}" style="background:${plColor(flColorTok(n))}"
+              return `<button class="iconbtn flbtn${on ? " on" : ""}" data-fl="${n.id}:${r.i}" style="background:${plColor(flColorTok(n))};color:${plOnColor(flColorTok(n))}"
                         title="${esc(n.name)}">${iconGlyphHtml(playlistIconValue(n))}</button>`;
             }).join("")}
           </div>
@@ -11044,7 +11624,7 @@ function flStateOfSelection(rows, listId) {
 function bulkFavoritesGroup(rows) {
   return {label: t("action.group_favorites"), cls: "flgroup", items: merkPlaylists().map(n => {
     const flState = flStateOfSelection(rows, n.id);
-    return {html: `<button class="iconbtn flbtn${flState === "all" ? " on" : flState === "mixed" ? " part" : ""}" data-bulkfl="${n.id}" style="background:${plColor(flColorTok(n))}"
+    return {html: `<button class="iconbtn flbtn${flState === "all" ? " on" : flState === "mixed" ? " part" : ""}" data-bulkfl="${n.id}" style="background:${plColor(flColorTok(n))};color:${plOnColor(flColorTok(n))}"
         title="${esc(n.name)}">${iconGlyphHtml(playlistIconValue(n))}</button>`};
   })};
 }
@@ -11277,6 +11857,7 @@ async function renameLibraryRows(rows, {keepSelection = false} = {}) {
     return;
   }
   let renamed = 0, unchanged = 0, noData = 0, failed = 0, lastError = "";
+  const fails = [];
   for (const item of data.results) {
     if (item.status === "renamed") {
       const target = byPath.get(item.path);
@@ -11284,7 +11865,10 @@ async function renameLibraryRows(rows, {keepSelection = false} = {}) {
       renamed++;
     } else if (item.status === "unchanged") unchanged++;
     else if (item.status === "no_data") noData++;
-    else { failed++; lastError = `${baseName(item.path)}: ${item.error || ""}`; }
+    else {
+      failed++; lastError = `${baseName(item.path)}: ${item.error || ""}`;
+      fails.push({path: item.path, error: item.error || t("error.unknown")});
+    }
   }
   const parts = [];
   if (renamed) parts.push(t("toast.rename_lib_done", {count: renamed}));
@@ -11298,7 +11882,7 @@ async function renameLibraryRows(rows, {keepSelection = false} = {}) {
   }
   if (failed) parts.push(t("toast.rename_lib_item_failed", {count: failed, error: lastError}));
   const msg = parts.join(" · ") || t("drop.rename.done_none");
-  if (failed) pt.fail(msg);
+  if (failed) pt.fail(msg, {failures: fails, failName: t("faillist.name.rename")});
   else pt.done(msg, renamed ? false : "soft");
   // Aus dem Tags-Dialog: Auswahl behalten, Vor/Zurueck blaettert durch sie.
   if (!keepSelection) state.selected.clear();
@@ -11314,6 +11898,7 @@ async function writeKeyToFiles(rows, isDrop) {
   const pt = progressToast(t("toast.write_key_running", {count: todo.length}));
   const queue = todo.slice();
   let done = 0, failed = 0, lastError = "";
+  const fails = [];
   const worker = async () => {
     while (queue.length) {
       const r = queue.shift();
@@ -11328,14 +11913,14 @@ async function writeKeyToFiles(rows, isDrop) {
         else applyRowUpdate(r.i, data.row);
         done++;
       } catch (err) {
-        failed++; lastError = `${baseName(r.p)}: ${err.message}`;
+        failed++; lastError = `${baseName(r.p)}: ${err.message}`; fails.push(failureItem(r.p, err));
       }
       pt.update(100 * (done + failed) / todo.length,
                 t("toast.write_key_progress", {done: done + failed, total: todo.length}));
     }
   };
   await Promise.all([worker(), worker(), worker()]);
-  if (failed) pt.fail(t("toast.write_key_failed", {failed, error: lastError}));
+  if (failed) pt.fail(t("toast.write_key_failed", {failed, error: lastError}), {failures: fails, failName: t("faillist.name.write_key")});
   else pt.done(t("toast.write_key_done", {done}));
   if (isDrop) renderDrops();
   else { state.selected.clear(); render(); }
@@ -11385,6 +11970,7 @@ async function analyseBpmKey(rows, isDrop, opts) {
   const pt = quiet ? null : progressToast(t("toast.bpmkey_running", {count: todo.length}));
   const queue = todo.slice();
   let written = 0, unchanged = 0, skipped = 0, skipMinutes = 0, locked = 0, failed = 0, lastError = "", missing = false;
+  const fails = [];
   const worker = async () => {
     while (queue.length && !missing) {
       const r = queue.shift();
@@ -11408,7 +11994,7 @@ async function analyseBpmKey(rows, isDrop, opts) {
         } else unchanged++;
         if (isDrop) renderDrops();
       } catch (err) {
-        failed++; lastError = `${baseName(r.p)}: ${err.message}`;
+        failed++; lastError = `${baseName(r.p)}: ${err.message}`; fails.push(failureItem(r.p, err));
       }
       if (pt) pt.update(100 * (written + unchanged + skipped + failed) / todo.length,
         t("toast.bpmkey_progress", {done: written + unchanged + skipped + failed, total: todo.length}));
@@ -11420,10 +12006,10 @@ async function analyseBpmKey(rows, isDrop, opts) {
   } else if (pt) {
     const skipText = (skipped ? " " + t("toast.bpmkey_skipped", {skipped, minutes: skipMinutes}) : "")
       + (locked ? " " + t("toast.analysis_locked", {locked}) : "");
-    if (failed) pt.fail(t("toast.bpmkey_failed", {failed, error: lastError}) + skipText);
+    if (failed) pt.fail(t("toast.bpmkey_failed", {failed, error: lastError}) + skipText, {failures: fails, failName: t("faillist.name.bpmkey")});
     else if (!written && !unchanged && (skipped || locked)) pt.done(skipText.trim(), true);
     else pt.done((written ? t("toast.bpmkey_done", {written, unchanged}) : t("toast.bpmkey_nothing")) + skipText);
-  } else if (failed) note(t("toast.bpmkey_failed", {failed, error: lastError}), "soft");
+  } else if (failed) note(t("toast.bpmkey_failed", {failed, error: lastError}), "soft", false, 0, {failures: fails, failName: t("faillist.name.bpmkey")});
   else if (skipped) note(t("toast.bpmkey_skipped", {skipped, minutes: skipMinutes}), "soft");
   if (!isDrop) { state.selected.clear(); render(); }
 }
@@ -11789,6 +12375,7 @@ async function analyseGenreMood(rows, isDrop, opts) {
   const pt = quiet ? null : progressToast(t("toast.genremood_running", {count: todo.length}));
   const queue = todo.slice();
   let done = 0, written = 0, skipped = 0, skipMinutes = 0, failed = 0, lastError = "", missing = false;
+  const fails = [];
   const worker = async () => {
     while (queue.length && !missing) {
       const r = queue.shift();
@@ -11815,7 +12402,7 @@ async function analyseGenreMood(rows, isDrop, opts) {
         noteMusicTagQueued(data, r.p, true);
         done++;
       } catch (err) {
-        failed++; lastError = `${baseName(r.p)}: ${err.message}`;
+        failed++; lastError = `${baseName(r.p)}: ${err.message}`; fails.push(failureItem(r.p, err));
       }
       if (pt) pt.update(100 * (done + skipped + failed) / todo.length,
         t("toast.bpmkey_progress", {done: done + skipped + failed, total: todo.length}));
@@ -11826,10 +12413,10 @@ async function analyseGenreMood(rows, isDrop, opts) {
   if (missing) {
     if (pt) pt.fail(t("toast.genremood_missing")); else note(t("toast.genremood_missing"), "soft");
   } else if (pt) {
-    if (failed) pt.fail(t("toast.genremood_failed", {failed, error: lastError}) + skipText);
+    if (failed) pt.fail(t("toast.genremood_failed", {failed, error: lastError}) + skipText, {failures: fails, failName: t("faillist.name.genremood")});
     else if (!done && skipped) pt.done(skipText.trim(), true);
     else pt.done(t("toast.genremood_done", {done, written}) + skipText);
-  } else if (failed) note(t("toast.genremood_failed", {failed, error: lastError}), "soft");
+  } else if (failed) note(t("toast.genremood_failed", {failed, error: lastError}), "soft", false, 0, {failures: fails, failName: t("faillist.name.genremood")});
   if (!isDrop) render();
 }
 
@@ -11851,6 +12438,7 @@ async function analysePhrases(rows, isDrop, what = "both") {
   const pt = progressToast(t({both: "toast.phrases_running", grid: "toast.grid_running", phrases: "toast.phrases_only_running"}[what], {count: todo.length}));
   const queue = todo.slice();
   let done = 0, uncertain = 0, noTempo = 0, none = 0, skipped = 0, skipMinutes = 0, locked = 0, failed = 0, lastError = "", missing = false;
+  const fails = [];
   const worker = async () => {
     while (queue.length && !missing) {
       const r = queue.shift();
@@ -11870,7 +12458,7 @@ async function analysePhrases(rows, isDrop, what = "both") {
           if (data.no_tempo) noTempo++;
         }
       } catch (err) {
-        failed++; lastError = `${baseName(r.p)}: ${err.message}`;
+        failed++; lastError = `${baseName(r.p)}: ${err.message}`; fails.push(failureItem(r.p, err));
       }
       pt.update(100 * (done + none + skipped + locked + failed) / todo.length,
         t("toast.bpmkey_progress", {done: done + none + skipped + locked + failed, total: todo.length}));
@@ -11884,7 +12472,7 @@ async function analysePhrases(rows, isDrop, what = "both") {
     + (none ? " " + t("toast.phrases_none", {none}) : "")
     + (locked ? " " + t("toast.analysis_locked", {locked}) : "");
   if (missing) pt.fail(t("toast.phrases_missing"));
-  else if (failed) pt.fail(t("toast.phrases_failed", {failed, error: lastError}) + extra);
+  else if (failed) pt.fail(t("toast.phrases_failed", {failed, error: lastError}) + extra, {failures: fails, failName: t("faillist.name.phrases")});
   else if (!done) pt.done(extra.trim(), true);
   else pt.done(t("toast.phrases_done", {done, uncertain}) + extra);
 }
@@ -11954,26 +12542,29 @@ async function bulkApply(kind) {
     // ueberschaubar und liefert unterwegs eine Rueckmeldung.
     const CHUNK = 25;
     const before = new Map(rows.map(r => [r.p, verdictOf(r)]));
-    let done = 0, changed = 0, rekordboxRunning = false, failed = false;
+    let done = 0, changed = 0, rekordboxRunning = false;
+    // Fehlschlaege je Datei (vom Server) und ganze Bloecke, deren Anfrage scheiterte.
+    const fails = [];
     const pt = progressToast(t("toast.bulk_rescanning", {count: rows.length}));
     for (let i = 0; i < rows.length; i += CHUNK) {
       const chunk = rows.slice(i, i + CHUNK);
       try {
         const result = await reanalyse(chunk);
-        done += chunk.length;
+        fails.push(...result.failures);
+        done += chunk.length - result.failures.length;
         if (result.rekordboxRunning) rekordboxRunning = true;
         chunk.forEach(r => { if (verdictOf(r) !== before.get(r.p)) changed++; });
-        pt.update(100 * done / rows.length, t("toast.bulk_rescan_progress", {done, total: rows.length}));
       } catch (err) {
-        pt.fail(t("toast.analysis_failed", {error: err.message}));
-        failed = true;
-        break;
+        chunk.forEach(r => fails.push(failureItem(r.p, err)));
       }
+      pt.update(100 * Math.min(i + CHUNK, rows.length) / rows.length,
+        t("toast.bulk_rescan_progress", {done: Math.min(i + CHUNK, rows.length), total: rows.length}));
     }
-    if (!failed) {
-      pt.done(t("toast.bulk_rescan_done", {done, total: rows.length}) +
-           (changed ? t("toast.bulk_rescan_changed_suffix", {changed}) : t("toast.bulk_rescan_unchanged_suffix")));
-    }
+    const msg = t("toast.bulk_rescan_done", {done, total: rows.length}) +
+      (changed ? t("toast.bulk_rescan_changed_suffix", {changed}) : t("toast.bulk_rescan_unchanged_suffix")) +
+      (fails.length ? t("drop.pick.done_failed_suffix", {failed: fails.length}) : "");
+    pt.done(msg, fails.length ? (!done || "soft") : false,
+      {failures: fails, failName: t("faillist.name.reanalyse")});
     if (rekordboxRunning) note(t("toast.rekordbox_check_skipped_running"), "soft");
     state.selected.clear();
     updateCards(); render();
@@ -11992,6 +12583,7 @@ async function bulkApply(kind) {
   // Badges, Sammelleiste), der Serveraufruf laeuft danach nur noch nach und
   // nimmt bei einem Fehler die ganze Auswahl wieder zurueck (siehe unten).
   const flId = kind.startsWith("fl:") ? kind.slice(3) : null;
+  const flBefore = flId ? [...(PLAYLIST_ITEMS[flId] || PLAYLIST_SETS[flId] || [])] : null;
   if (flId) {
     if (!PLAYLIST_SETS[flId]) PLAYLIST_SETS[flId] = new Set();
     rows.forEach(r => flTarget ? PLAYLIST_SETS[flId].add(r.p) : PLAYLIST_SETS[flId].delete(r.p));
@@ -12020,10 +12612,12 @@ async function bulkApply(kind) {
       // enthaltene bzw. unbekannte Pfade fallen heraus).
       const count = data.changed || 0;
       const listName = (merkPlaylists().find(n => n.id === flId) || {}).name || flId;
-      note(t(flTarget ? "toast.favorite_added_bulk" : "toast.favorite_removed_bulk", {
+      const cmd = count && data.items
+        ? pushUndo(flId, t(flTarget ? "undo.label_add" : "undo.label_remove"), flBefore, data.items) : null;
+      listChangeToast(t(flTarget ? "toast.favorite_added_bulk" : "toast.favorite_removed_bulk", {
         count, list: listName,
         track_word: count === 1 ? t("tree.track_singular") : t("tree.track_plural"),
-      }));
+      }), cmd);
     } catch (err) {
       paths.forEach(p => flTarget ? PLAYLIST_SETS[flId].delete(p) : PLAYLIST_SETS[flId].add(p));
       PLAYLIST_ITEMS[flId] = [...PLAYLIST_SETS[flId]];
@@ -12160,7 +12754,8 @@ async function reanalyse(rows) {
     const target = byPath.get(row.p);
     if (target) applyRowUpdate(target.i, row);
   }
-  return {count: data.rows.length, rekordboxRunning: !!(data.rekordbox && data.rekordbox.running)};
+  return {count: data.rows.length, rekordboxRunning: !!(data.rekordbox && data.rekordbox.running),
+          failures: data.failures || []};
 }
 
 async function rewriteOne(r, kbps) {
@@ -15370,8 +15965,10 @@ async function addToRekordboxPlaylist(rows, btn, opts = {}) {
     if (data.skipped.length) extra.push(t("toast.rekordbox_skipped_suffix", {count: data.skipped.length}));
     const errCount = Object.keys(data.errors).length;
     if (errCount) extra.push(t("toast.rekordbox_errors_suffix", {count: errCount}));
-    note(t("toast.rekordbox_added", {count: data.added.length, track_word: t(data.added.length === 1 ? "tree.track_singular" : "tree.track_plural"), playlist: esc(data.playlist || targetName)})
-       + (extra.length ? `, ${extra.join(", ")}` : ""));
+    const addedIds = data.added.map(p => (data.content_ids || {})[p]).filter(Boolean);
+    undoToast(t("toast.rekordbox_added", {count: data.added.length, track_word: t(data.added.length === 1 ? "tree.track_singular" : "tree.track_plural"), playlist: esc(data.playlist || targetName)})
+       + (extra.length ? `, ${extra.join(", ")}` : ""),
+       opts.playlistId && addedIds.length ? () => undoRekordboxAdd(opts.playlistId, addedIds) : null);
     // My Tags (Einstellung rekordbox_mytags): die Tracks sind trotzdem in der
     // Playlist, deshalb nur ein gelber Hinweis statt eines Fehlers.
     if (data.mytag_error) note(t("toast.rekordbox_mytag_failed", {error: esc(data.mytag_error)}), "soft", true);
@@ -15462,6 +16059,48 @@ async function rbRefreshAfterWrite(playlistId, source = "rekordbox") {
   }
 }
 
+// Rueckgaengig nach dem Hinzufuegen zu einer Rekordbox-Playlist: je ContentID den
+// letzten Eintrag entfernen (neu Hinzugefuegtes steht hinten; schon enthaltene
+// Tracks hat der Server uebersprungen). Dabei neu angelegte Tracks bleiben in der
+// Sammlung, nur die Playlist wird zurueckgesetzt.
+async function undoRekordboxAdd(playlistId, contentIds) {
+  await withExtBusy("rekordbox", playlistId, async () => {
+    try {
+      await rbEnsureClosed();
+      EXT_CONTENTS.delete(`rekordbox:${playlistId}`);
+      const entry = await loadExtPlaylist("rekordbox", playlistId);
+      const ids = [];
+      for (const cid of new Set(contentIds)) {
+        const hit = entry.entries.filter(e => e.contentId === cid && e.entryId).pop();
+        if (hit) ids.push(hit.entryId);
+      }
+      if (!ids.length) throw new Error(t("undo.nothing_left"));
+      await rbPost("/api/rekordbox-remove-entries", {playlist_id: playlistId, entry_ids: ids});
+      await rbRefreshAfterWrite(playlistId);
+      note(t("undo.done", {label: t("undo.label_add")}));
+    } catch (err) {
+      note(t("undo.failed", {error: err.message}), true, !!err.sticky);
+    }
+  });
+}
+
+// Rueckgaengig nach dem Entfernen: der Server legt fehlende Eintraege neu an und
+// stellt die Reihenfolge von vorher her (order = ContentIDs vor dem Entfernen).
+async function undoRekordboxRemove(playlistId, order) {
+  await withExtBusy("rekordbox", playlistId, async () => {
+    try {
+      await rbEnsureClosed();
+      const data = await rbPost("/api/rekordbox-restore-entries", {playlist_id: playlistId, content_ids: order});
+      await rbRefreshAfterWrite(playlistId);
+      const lost = (data.skipped || []).length;
+      note(t("undo.done", {label: t("undo.label_remove")})
+         + (lost ? " " + t("undo.partial", {count: lost}) : ""), lost ? "soft" : false);
+    } catch (err) {
+      note(t("undo.failed", {error: err.message}), true, !!err.sticky);
+    }
+  });
+}
+
 async function removeFromRekordboxPlaylist(rows) {
   const pl = currentRekordboxPlaylist();
   if (!pl || !rows.length) return;
@@ -15474,11 +16113,14 @@ async function removeFromRekordboxPlaylist(rows) {
   await withExtBusy("rekordbox", pl.id, async () => {
     try {
       await rbEnsureClosed();
+      // Folge vor dem Entfernen (ContentIDs) fuer Rueckgaengig.
+      const order = ((EXT_CONTENTS.get(pl.key) || {}).entries || []).map(e => e.contentId).filter(Boolean);
       const data = await rbPost("/api/rekordbox-remove-entries",
         {playlist_id: pl.id, entry_ids: entries.map(e => e.entryId)});
       state.selected.clear();
       await rbRefreshAfterWrite(pl.id);
-      note(t("rb.removed_entries", {count: data.removed.length, track_word: t(data.removed.length === 1 ? "tree.track_singular" : "tree.track_plural"), playlist: esc(data.playlist || pl.name)}));
+      undoToast(t("rb.removed_entries", {count: data.removed.length, track_word: t(data.removed.length === 1 ? "tree.track_singular" : "tree.track_plural"), playlist: esc(data.playlist || pl.name)}),
+        data.removed.length && order.length ? () => undoRekordboxRemove(pl.id, order) : null);
     } catch (err) {
       note(t("rb.edit_failed", {error: err.message}), true, !!err.sticky);
     }
@@ -20715,6 +21357,7 @@ function renderDrops() {
     b.disabled = true;
     try {
       const result = await reanalyseDrops([row]);
+      if (result.failures.length) throw new Error(result.failures[0].error);
       dropStatus(verdictOf(row) === before
         ? t("toast.reanalysed_same", {verdict: labels[verdictOf(row)]})
         : t("toast.reanalysed_changed", {verdict: labels[verdictOf(row)], before: labels[before]}));
@@ -20841,8 +21484,11 @@ async function rescanDropsBulk(btn) {
     const result = await reanalyseDrops(sel, (done, n) => pt.update(100 * done / n,
       n > 1 ? t("drop.rescan.progress", {done, total: n}) : t("drop.rescan.single")));
     const changed = sel.filter(r => verdictOf(r) !== before.get(r._id)).length;
-    pt.done(t("drop.rescan.done", {count: sel.length}) +
-      (changed ? t("drop.rescan.done_changed_suffix", {changed}) : t("drop.rescan.done_unchanged_suffix")));
+    const failed = result.failures.length;
+    pt.done(t("drop.rescan.done", {count: result.ok}) +
+      (changed ? t("drop.rescan.done_changed_suffix", {changed}) : t("drop.rescan.done_unchanged_suffix")) +
+      (failed ? t("drop.pick.done_failed_suffix", {failed}) : ""),
+      failed ? !result.ok || "soft" : false, {failures: result.failures, failName: t("faillist.name.drop_rescan")});
     if (result.rekordboxRunning) note(t("toast.rekordbox_check_skipped_running"), "soft");
   } catch (err) {
     pt.fail(t("drop.rescan.failed", {error: err.message}));
@@ -20892,8 +21538,9 @@ async function reanalyseDrops(rows, onProgress) {
   const serverRows = await analysePathsSequential(rows.map(r => r.p), onProgress || (() => {}), true);
   const byPath = new Map(rows.map(r => [r.p, r]));
   let ok = 0, rekordboxRunning = false;
+  const failures = [];
   for (const row of serverRows) {
-    if (row.status === "error") continue;
+    if (row.status === "error") { failures.push({path: row.path, error: row.error || t("error.unknown")}); continue; }
     if (row._rekordboxRunning) rekordboxRunning = true;
     const target = byPath.get(row.path);
     if (!target) continue;
@@ -20909,7 +21556,7 @@ async function reanalyseDrops(rows, onProgress) {
     if (entry) { entry.audio.pause(); players.delete(target.blobUrl || target.p); }
     ok++;
   }
-  return {ok, rekordboxRunning};
+  return {ok, rekordboxRunning, failures};
 }
 
 // Benennt ausgewaehlte Einzelprüfungen nach dem in den Einstellungen
@@ -20936,6 +21583,7 @@ async function renameDrops(rows, btn) {
   const pt = progressToast(label(0));
 
   let renamed = 0, inLibrary = 0, unchanged = 0, noData = 0, failed = 0;
+  const fails = [];
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     pt.update(100 * i / total, label(i));
@@ -20959,8 +21607,7 @@ async function renameDrops(rows, btn) {
       noData++;
     } else if (item.status === "error") {
       failed++;
-      note(t("drop.rename.item_failed",
-             {name: baseName(row.p), error: item.error}), true);
+      fails.push({path: row.p, error: item.error || t("error.unknown")});
     } else {
       unchanged++;                       // hiess schon genau so
     }
@@ -20977,7 +21624,8 @@ async function renameDrops(rows, btn) {
   // der Bibliothek oder hiess bereits richtig) ist gelb, nicht rot -- siehe
   // toastLevel().
   pt.done(parts.join(" · ") || t("drop.rename.done_none"),
-          failed ? true : (renamed ? false : "soft"));
+          failed ? true : (renamed ? false : "soft"),
+          {failures: fails, failName: t("faillist.name.rename")});
   if (btn) { btn.disabled = false; btn.classList.remove("busy"); }
 }
 
@@ -21121,13 +21769,14 @@ function initDropzone() {
         setDropsVisible(true);
         const total = data.paths.length;
         let ok = 0, failed = 0;
+        const fails = [];
         const pt = progressToast(total > 1 ? t("drop.pick.progress", {done: 0, total}) : t("drop.pick.single"));
         const rows = await analysePathsSequential(data.paths, (done) => pt.update(100 * done / total,
           total > 1 ? t("drop.pick.progress", {done, total}) : t("drop.pick.single")));
         for (const row of rows) {
           if (row.status === "error") {
             failed++;
-            note(t("drop.pick.item_failed", {name: baseName(row.path), error: row.error}), true);
+            fails.push({path: row.path, error: row.error || t("error.unknown")});
             continue;
           }
           const r = fromServerRow(row, null);
@@ -21137,7 +21786,8 @@ function initDropzone() {
           renderDrops();
         }
         pt.done(t("drop.pick.done", {ok, plural: ok === 1 ? "" : "s"}) +
-          (failed ? t("drop.pick.done_failed_suffix", {failed}) : ""), !!failed && !ok);
+          (failed ? t("drop.pick.done_failed_suffix", {failed}) : ""), failed ? (!ok || "soft") : false,
+          {failures: fails, failName: t("faillist.name.drop_pick")});
         // Auto-Laeufe BPM/Tonart und Genre/Stimmung (bpmkey_auto_drops,
         // genremood_auto_drops) -- bewusst nicht abgewartet: der Auswahl-Knopf
         // soll sofort wieder frei sein, die Analysen laufen im Hintergrund

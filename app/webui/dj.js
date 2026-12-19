@@ -1169,7 +1169,9 @@ async function djWatchVocals() {
   const parts = [t("vocals.done", {count: s.measured})];
   if (s.skipped) parts.push(t("vocals.skipped", {count: s.skipped}));
   if (s.failed) parts.push(t("vocals.failed_count", {count: s.failed}));
-  pt.done(parts.join(" "), s.failed > 0);
+  // Bei Fehlschlaegen bleibt der Toast stehen, "Details" zeigt je Track den Grund.
+  pt.done(parts.join(" "), s.failed > 0, {failures: s.errors || [], failTotal: s.failed,
+    failTitle: t("vocals.failed_list_title", {count: s.failed})});
 }
 
 async function djResumeVocals() {
@@ -1871,6 +1873,13 @@ function djNearestBeat(ed, sec) {
 function djSnapBeat(ed, sec, ev) {
   if (!djPrefs().q || (ev && ev.altKey) || !ed.bt.length) return sec;
   return ed.bt[djNearestBeat(ed, sec)];
+}
+// Laenge eines Abschnitts in Schlaegen. Ueber den NAECHSTEN Schlag je Grenze, nicht den
+// ersten >= Zeit: Phrasengrenzen tragen Sub-ms-Reste (29,5505 s), das Grid ist ms-genau
+// (29,550 s) -- mit djLowerBeat() zaehlte eine solche Phrase 33 statt 32 Schlaege.
+function djBeatsBetween(ed, a, b) {
+  if (!ed.bt.length) return 0;
+  return djNearestBeat(ed, b) - djNearestBeat(ed, a);
 }
 function djNearestBar(ed, sec) {
   let best = sec, dist = Infinity;
@@ -2853,7 +2862,7 @@ function djPhraseTools(ed) {
     {attrs: `data-dir="${dir}" ${!n || (p && (i + dir < 0 || i + dir >= n)) ? "disabled" : ""}`});
   let head;
   if (p) {
-    const beats = djLowerBeat(ed, p.end) - djLowerBeat(ed, p.start);
+    const beats = djBeatsBetween(ed, p.start, p.end);
     const bars = beats ? " · " + t("dj.bars", {bars: djFmtDec(Math.round(beats / 4 * 10) / 10)}) : "";
     head = `<span class="dj-pdot" style="background:var(--phrase-${phraseToken(p.kind, p.num)})"></span><b>${esc(djPhraseLabel(p))}</b><span class="dj-dim">· ${esc(djFmt(p.start))}${esc(bars)}</span>`;
   } else {
@@ -2961,7 +2970,7 @@ function djRenderSide(ed) {
     }
   } else if (ed.side === "phrases") {
     html = ed.phrases.map((p, i) => {
-      const beats = djLowerBeat(ed, p.end) - djLowerBeat(ed, p.start);
+      const beats = djBeatsBetween(ed, p.start, p.end);
       return `<div class="dj-row${ed.selPhrase === i ? " sel" : ""}" data-dj="phraserow" data-i="${i}">
         <span class="dj-dot square" style="background:var(--phrase-${phraseToken(p.kind, p.num)})"></span>
         <span class="dj-time">${djFmt(p.start)}</span>
@@ -3458,6 +3467,7 @@ async function djBulkAutoCue(rows) {
   if (DJ) await djSave(DJ);
   const pt = progressToast(t("dj.bulk_running", {action: label, count: todo.length}));
   let done = 0, skipped = 0, failed = 0, lastError = "";
+  const fails = [];
   for (let i = 0; i < todo.length; i++) {
     const r = todo[i];
     try {
@@ -3468,7 +3478,7 @@ async function djBulkAutoCue(rows) {
       if (data.status === "done") done++;
       else skipped++;
     } catch (err) {
-      failed++; lastError = `${baseName(r.p)}: ${err.message}`;
+      failed++; lastError = `${baseName(r.p)}: ${err.message}`; fails.push(failureItem(r.p, err));
     } finally {
       pt.update(100 * (i + 1) / todo.length, t("toast.bpmkey_progress", {done: i + 1, total: todo.length}));
     }
@@ -3477,7 +3487,7 @@ async function djBulkAutoCue(rows) {
   render();
   if (DJ && !DJ.closed && todo.some(r => r.p === DJ.path)) djLoad(DJ);
   const summary = t("autocue.bulk_done", {done, skipped});
-  if (failed) pt.fail(`${summary} ${t("dj.bulk_failed", {failed, error: lastError})}`);
+  if (failed) pt.fail(`${summary} ${t("dj.bulk_failed", {failed, error: lastError})}`, {failures: fails, failName: label});
   else pt.done(summary, !done);
 }
 
@@ -3545,6 +3555,7 @@ async function djRekordboxRun(rows, action, session = rbSessionToken()) {
   if (DJ) await djSave(DJ);
   const pt = progressToast(t("dj.bulk_running", {action: label, count: todo.length}));
   let done = 0, skipped = 0, partial = 0, failed = 0, lastError = "", stopped = "";
+  const fails = [];
   if (action === "update") {
     for (let i = 0; i < todo.length && !stopped; i += DJ_RB_BATCH) {
       const chunk = todo.slice(i, i + DJ_RB_BATCH);
@@ -3558,10 +3569,12 @@ async function djRekordboxRun(rows, action, session = rbSessionToken()) {
         partial += Object.keys(data.partial || {}).length;
         const errs = Object.entries(data.errors || {});
         failed += errs.length;
+        for (const [p, e] of errs) fails.push({path: p, error: String(e)});
         if (errs.length) lastError = `${baseName(errs[0][0])}: ${errs[0][1]}`;
         if (data.stopped) stopped = data.stopped;
       } catch (err) {
         failed += chunk.length; lastError = err.message;
+        for (const r of chunk) fails.push(failureItem(r.p, err));
       } finally {
         const n = Math.min(i + DJ_RB_BATCH, todo.length);
         pt.update(100 * n / todo.length, t("toast.bpmkey_progress", {done: n, total: todo.length}));
@@ -3593,7 +3606,7 @@ async function djRekordboxRun(rows, action, session = rbSessionToken()) {
       if (action === "update" && !(data.written || []).length) skipped++;
       else done++;
     } catch (err) {
-      failed++; lastError = `${baseName(r.p)}: ${err.message}`;
+      failed++; lastError = `${baseName(r.p)}: ${err.message}`; fails.push(failureItem(r.p, err));
     } finally {
       pt.update(100 * (i + 1) / todo.length, t("toast.bpmkey_progress", {done: i + 1, total: todo.length}));
     }
@@ -3606,7 +3619,7 @@ async function djRekordboxRun(rows, action, session = rbSessionToken()) {
     : t("dj.bulk_done", {action: label, done, skipped})
       + (partial ? " " + t("dj.bulk_update_partial", {partial}) : "");
   if (stopped) pt.fail(`${summary} ${stopped}`);
-  else if (failed) pt.fail(`${summary} ${t("dj.bulk_failed", {failed, error: lastError})}`);
+  else if (failed) pt.fail(`${summary} ${t("dj.bulk_failed", {failed, error: lastError})}`, {failures: fails, failName: label});
   else pt.done(summary, !done);
 }
 
@@ -4069,7 +4082,7 @@ function djDragEdge(ed, drag, sec, ev) {
   }
   ed.phrases = left.concat(right);
   const grown = left[left.length - 1] || right[0];
-  ed.edgeDrag = {at: to, bars: Math.round((djLowerBeat(ed, grown.end) - djLowerBeat(ed, grown.start)) / 4 * 10) / 10};
+  ed.edgeDrag = {at: to, bars: Math.round((djBeatsBetween(ed, grown.start, grown.end)) / 4 * 10) / 10};
   // Die Auswahl bleibt auf derselben Phrase, die Indizes verschieben sich.
   const s = drag.sel;
   if (s < 0) ed.selPhrase = -1;
@@ -4265,7 +4278,7 @@ function djDrawPhrases(ctx, ed, start, span, w, y, height, labels) {
       // Bleibt beim Durchlaufen sichtbar, solange die Phrase im Bild ist.
       // Laenge in Schlaegen dahinter ("INTRO [32]"), faellt weg, wenn sie nicht mehr passt.
       let label = djPhraseLabel(p).toUpperCase();
-      const beats = djLowerBeat(ed, p.end) - djLowerBeat(ed, p.start);
+      const beats = djBeatsBetween(ed, p.start, p.end);
       if (beats > 0) {
         const withBeats = t("dj.phrase_beats", {label, beats: String(beats)});
         if (ctx.measureText(withBeats).width <= x1 - x0 - 10) label = withBeats;

@@ -31,6 +31,8 @@
     --dc-brown:#92664d;     --dc-brown-bg:#f3e9e0;
     --dc-slate:#475569;     --dc-slate-bg:#f1f5f9;
     --dc-dustyrose:#b0677a; --dc-dustyrose-bg:#f7e8ec;
+    /* Helle Toene: dunkles Icon (Kontrast), wie --on-accent bei Orange/Gelb/Gruen. */
+    --dc-orange-on:#1b1e23; --dc-yellow-on:#1b1e23; --dc-green-on:#1b1e23;
     --fl1:var(--dc-red);       --fl1-bg:var(--dc-red-bg);
     --fl2:var(--dc-orange);    --fl2-bg:var(--dc-orange-bg);
     --fl3:var(--dc-yellow);    --fl3-bg:var(--dc-yellow-bg);
@@ -44,7 +46,7 @@
     --fl11:var(--dc-slate);    --fl11-bg:var(--dc-slate-bg);
     --fl12:var(--dc-dustyrose);--fl12-bg:var(--dc-dustyrose-bg);
     /* Icon-Farbe je Listenfarbe (plOnColor() in app.js): weiss, ausser ein
-       Theme setzt --dc-*-on (helle Toene im Dunkelmodus). */
+       Theme setzt --dc-*-on (helle Toene, im Dunkelmodus fast alle). */
     --fl1-on:var(--dc-red-on,#fff);  --fl2-on:var(--dc-orange-on,#fff);  --fl3-on:var(--dc-yellow-on,#fff);
     --fl4-on:var(--dc-green-on,#fff); --fl5-on:var(--dc-skyblue-on,#fff); --fl6-on:var(--dc-blue-on,#fff);
     --fl7-on:var(--dc-indigo-on,#fff); --fl8-on:var(--dc-crimson-on,#fff); --fl9-on:var(--dc-purple-on,#fff);
@@ -227,6 +229,21 @@
   .chip.searchchip.defaultchip { background:var(--susp-bg); color:var(--susp); }
   /* Markierte Badges (Shift+Pfeil links, Cmd/Strg+A): Loeschen entfernt sie. */
   .chip.searchchip.sel { outline:2px solid var(--accent); outline-offset:1px; }
+  /* Offener Badge ab "/" (syncSearchPendingUi()): Beschriftung + Eingabefeld + ×
+     in einem gestrichelten Rahmen, das Feld waechst mit dem Text (Breite per JS).
+     Sonst ist die Huelle unsichtbar (display:contents). Rot = unbekannter Name. */
+  .searchpend { display:contents; }
+  .searchpend .pendrm { display:none; }
+  .searchwrap.pending .searchpend { display:inline-flex; align-items:center; gap:5px; flex:0 1 auto;
+    max-width:100%; border:1px dashed var(--accent); border-radius:4px; padding:0 7px;
+    color:var(--accent); font-size:12px; font-weight:600; }
+  .searchwrap.pending .searchpend input[type=search] { flex:0 1 auto; min-width:3ch; padding:3px 0;
+    font-size:13px; color:var(--fg); }
+  /* Eigenes × des Badges statt des Browser-Loeschknopfs (der schob sich ueber den Text). */
+  .searchwrap.pending .searchpend input[type=search]::-webkit-search-cancel-button { display:none; }
+  .searchwrap.pending .searchpend .pendrm { display:inline; cursor:pointer; opacity:.7; margin-left:3px; }
+  .searchwrap.pending .searchpend .pendrm:hover { opacity:1; }
+  .searchwrap.pending.bad .searchpend { border-color:var(--fake); color:var(--fake); }
   .countbadge { display:inline-block; min-width:18px; padding:0 6px; border-radius:9px;
     background:var(--accent); color:var(--on-accent); font-size:11px; line-height:18px; text-align:center; }
   button.act { display:inline-flex; align-items:center; gap:6px;
@@ -428,10 +445,30 @@
      none, damit Toasts nichts unter sich anklickbar blockieren). sticky
      aendert nur noch, ob der Auto-Dismiss-Timer laeuft. */
   .toast:not(.progress) { pointer-events:auto; padding-right:40px; text-align:left; position:relative; }
-  .toast-close { position:absolute; top:8px; right:10px; width:22px; height:22px;
+  /* x und Rueckgaengig mittig zur ERSTEN Textzeile (nicht zum ganzen Toast):
+     Oberkante = Innenabstand + halbe Zeilenhoehe - halbe Knopfhoehe (.toast:
+     padding 13px, font-size 14.5px, line-height 1.45). */
+  .toast { --toast-btn-top:calc(13px + 14.5px * 1.45 / 2 - 11px); }
+  .toast-close { position:absolute; top:var(--toast-btn-top); right:10px; width:22px; height:22px;
+                 padding:0; display:inline-flex; align-items:center; justify-content:center;
                  border:none; border-radius:6px; background:transparent; color:#fff;
                  font-size:18px; line-height:1; cursor:pointer; opacity:.75; }
   .toast-close:hover { opacity:1; background:rgba(255,255,255,.18); }
+  /* Rueckgaengig-Knopf links neben dem x (listChangeToast() in app.js). */
+  .toast.undoable { padding-right:68px; }
+  .toast-undo { position:absolute; top:var(--toast-btn-top); right:36px; width:22px; height:22px; padding:0;
+                border:none; border-radius:6px; background:transparent; color:#fff;
+                display:inline-flex; align-items:center; justify-content:center;
+                cursor:pointer; opacity:.75; }
+  .toast-undo svg { width:15px; height:15px; }
+  .toast-undo:hover { opacity:1; background:rgba(255,255,255,.18); }
+  /* "Details" bei fehlgeschlagenen Tracks (addFailureDetails() in app.js). */
+  .toast-details { display:inline-block; margin:6px 10px 2px 0; padding:2px 10px; border-radius:6px;
+                   border:1px solid rgba(255,255,255,.55); background:transparent; color:#fff;
+                   font:inherit; font-size:13px; cursor:pointer; }
+  .toast-text + .toast-details { margin-left:0; }
+  span.toast-text + .toast-details { margin-left:10px; }
+  .toast-details:hover { background:rgba(255,255,255,.18); }
   /* Fortschritts-Toast (progressToast()) -- Balken am unteren Rand statt der
      frueheren Statuszeile ueber der Einzelprüfungen-Tabelle. */
   .toast.progress { padding-bottom:10px; }
@@ -1740,6 +1777,17 @@ body.overlay-open { overflow:hidden; }
            gap:4px; width:100%; }
 .rbqlist div { display:flex; justify-content:space-between; gap:12px; }
 .rbqlist b { color:var(--fg); font-variant-numeric:tabular-nums; flex:0 0 auto; }
+/* Liste fehlgeschlagener Tracks (#failListOverlay, showFailureList()). */
+/* Ueber jedem anderen Dialog (z-index 60): "Details" kann aus einem Toast kommen,
+   waehrend z. B. der Tags-Dialog offen ist, der im HTML weiter unten steht. */
+#failListOverlay { z-index:65; }
+.faillistbox { width:min(640px, 92vw); }
+.faillist { max-height:340px; overflow-y:auto; display:flex; flex-direction:column; gap:10px;
+            margin-top:12px; font-size:13px; text-align:left; }
+.failitem { display:flex; flex-direction:column; gap:2px; }
+.failitem b { color:var(--fg); }
+.failitem .failpath { color:var(--dim); font-size:12px; overflow-wrap:anywhere; }
+.failitem .failreason { color:var(--fake); overflow-wrap:anywhere; }
 /* Auswahl der Tracks, die beim Uebertragen ueberschrieben werden (#rbPushOverlay). */
 .confirmbox.rbpushbox { max-width:640px; width:92vw; }
 .rbpushtools { display:flex; gap:6px; margin:10px 0 8px; flex-wrap:wrap; }
@@ -2179,22 +2227,23 @@ button.act.primary:hover { background:color-mix(in srgb, var(--accent) 85%, #000
              color:#1b1b1f; line-height:1.5; }
 .flbtn { background:var(--dim); border-radius:4px; width:16px; height:16px;
          display:inline-flex; align-items:center; justify-content:center;
-         opacity:.4; position:relative; }
-.flbtn svg { stroke:#fff; }
+         position:relative; }
+/* Icon-Farbe kommt inline aus plOnColor() (auf hellen Listenfarben dunkel). */
+.flbtn svg { stroke:currentColor; }
 .flbtn:hover { filter:brightness(.9); }
-/* Aktiver Zustand (Track steckt in der Merkliste): voll deckend statt
-   gedaempft, plus ein kleiner Haken-Kreis in der Ecke -- Icon UND
-   Mitgliedschaft sollen auf einen Blick beide erkennbar sein, keins darf
-   das andere verdraengen. */
-.flbtn.on { opacity:1; }
+/* Immer voll deckend (Nutzervorgabe). Mitgliedschaft zeigt allein der kleine
+   Punkt in der Ecke -- Icon UND Mitgliedschaft sollen auf einen Blick beide
+   erkennbar sein, keins darf das andere verdraengen. */
 .flbtn.on::after {
   content:""; position:absolute; right:-3px; bottom:-2px; width:5px; height:5px;
   border-radius:50%; background:var(--ok); border:1px solid var(--card);
 }
-/* Sammelleiste: gleiche Deckkraft wie in der Zeile -- gedaempft, solange keine
-   Zeile der Auswahl in der Liste steht; voll deckend bei .on (alle, mit
-   Punkt) und .part (nur ein Teil der Auswahl, ohne Punkt). */
-.flbtn.part { opacity:1; }
+/* Sammelleiste: .on = alle der Auswahl in der Liste (voller Punkt), .part = nur
+   ein Teil (hohler Punkt), sonst kein Punkt. */
+.flbtn.part::after {
+  content:""; position:absolute; right:-3px; bottom:-2px; width:5px; height:5px;
+  border-radius:50%; background:var(--card); border:1px solid var(--ok);
+}
 /* Eigene, groessere Luecke zwischen den Merken-Quadraten in der Zeile --
    die uebrigen Icon-Gruppen bleiben bei .actiongroup .groupicons { gap:1px }
    eng gepackt. Drei Klassen statt zwei, damit die Regel unabhaengig von der
@@ -2602,7 +2651,10 @@ table.trk > tbody > tr.row.expanded > td { --edge-b:0 0 transparent; --r-bot:0px
 /* Ausnahme "Öffnen": reicht per rowspan bis ans Kartenende, schliesst sie
    also unten rechts ab; Inhalt oben, neben der Zeile statt mittig. */
 table.trk > tbody > tr.row.expanded > td.links { --edge-b:inset 0 -1px 0 0 var(--line);
-  --r-bot:10px; vertical-align:top; }
+  --r-bot:10px; }
+/* "Öffnen" immer oben, auch zugeklappt (Nutzervorgabe): sonst springen die Icons
+   beim Aufklappen von der Mitte nach oben. */
+table.trk > tbody > tr.row > td.links { vertical-align:top; }
 table.trk > tbody > tr.row.expanded:hover > td.links { --edge-b:inset 0 -1px 0 0 var(--stickyline); }
 table.trk > tbody > tr.detail > td { --rowgap:0px; background:none; box-shadow:none;
   padding:0; vertical-align:top; overflow:visible; }
@@ -2681,6 +2733,10 @@ table.trk > tbody > tr.albumgroup.dupgroup > td { padding:10px 12px; --r-bot:0px
 table.trk > tbody > tr.albumgroup.dupgroup.dupclosed > td { --r-bot:10px; cursor:pointer; }
 table.trk > tbody > tr.row.dupmember > td { --rowgap:0px; --r-top:0px; --r-bot:0px; }
 table.trk > tbody > tr.row.dupmember.duplast > td { --r-bot:10px; }
+/* Letzte Kopie aufgeklappt: die Rundung wandert an die Detailzeile (.grid) und
+   "Öffnen" (rowspan) -- die Zeile selbst bleibt unten eckig, sonst zeigt sie
+   links unten eine zweite Rundung mitten in der Karte. */
+table.trk > tbody > tr.row.dupmember.duplast.expanded > td:not(.links) { --r-bot:0px; }
 /* Linien zwischen den Kopien: je Naht genau EINE Linie. Kopien ohne Rahmen
    (nicht markiert) und der Gruppenkopf geben ihre Unterkante ab, die Naht
    zeichnet die Oberkante der Zeile darunter. Eine markierte Kopie (2 px

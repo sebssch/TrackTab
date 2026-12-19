@@ -3086,6 +3086,62 @@ def remove_entries_from_playlist(playlist_id: str, entry_ids: list[str]) -> dict
     return _with_malformed_retry(pyrekordbox_mod, _run)
 
 
+def restore_playlist_entries(playlist_id: str, content_ids: list[str]) -> dict:
+    """
+    Rueckgaengig nach dem Entfernen aus einer Playlist: 'content_ids' ist die
+    Folge der Playlist VOR dem Entfernen. Je ContentID wird ein lebender Eintrag
+    wiederverwendet, fehlende werden neu angelegt (wie beim Hinzufuegen), danach
+    TrackNo in genau dieser Folge. Eintraege, die nicht darin stehen (inzwischen
+    hinzugekommen), wandern ans Ende -- entfernt wird nichts. Tracks, die nicht
+    mehr lebend in der Sammlung stehen, landen in "skipped".
+    Liefert {"restored": [content_id, ...], "skipped": [...], "playlist": name}.
+    """
+    _check_writable()
+    pyrekordbox_mod = _import_pyrekordbox()
+    wanted = [str(c) for c in content_ids if c]
+
+    def _run(db):
+        import datetime
+        now = datetime.datetime.now()
+        playlist = _playlist_by_id(db, playlist_id)
+        have: dict[str, int] = {}
+        for s in _live_songs(db, playlist.ID):
+            have[str(s.ContentID)] = have.get(str(s.ContentID), 0) + 1
+        restored: list[str] = []
+        skipped: list[str] = []
+        need = dict(have)
+        for cid in wanted:
+            if need.get(cid, 0) > 0:
+                need[cid] -= 1
+                continue
+            content = _live_by_id(db, cid)
+            if content is None:
+                skipped.append(cid)
+                continue
+            db.add_to_playlist(playlist, content)
+            restored.append(cid)
+        db.flush()
+        # Reihenfolge: je ContentID die Eintraege in ihrer bisherigen Folge
+        # (neu angelegte stehen hinten), der Rest ans Ende.
+        songs = _live_songs(db, playlist.ID)
+        pool: dict[str, list] = {}
+        for s in songs:
+            pool.setdefault(str(s.ContentID), []).append(s)
+        ordered, used = [], set()
+        for cid in wanted:
+            lst = pool.get(cid)
+            if lst:
+                s = lst.pop(0)
+                ordered.append(s)
+                used.add(str(s.ID))
+        ordered += [s for s in songs if str(s.ID) not in used]
+        _renumber(db, ordered, now)
+        db.commit()
+        return {"restored": restored, "skipped": skipped, "playlist": playlist.Name or ""}
+
+    return _with_malformed_retry(pyrekordbox_mod, _run)
+
+
 def reorder_playlist(playlist_id: str, entry_ids: list[str]) -> dict:
     """
     Setzt die Reihenfolge einer normalen Playlist neu. 'entry_ids' ist die

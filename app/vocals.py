@@ -356,11 +356,15 @@ class VocalsJob:
                             self.state["done"] += 1
                         continue
                     except Exception as exc:            # noqa: BLE001
+                        # Traceback ins Fehlerprotokoll (logs/errors.log), der Grund
+                        # in Kurzform an den Client (Liste im Abschluss-Toast).
+                        from . import errlog
+                        errlog.log(f"Vocal-Analyse {path}", exc)
                         with self._lock:
                             self.state["failed"] += 1
                             self.state["done"] += 1
                             self.state["errors"] = (self.state["errors"] + [
-                                {"path": path, "error": str(exc)[:200] or exc.__class__.__name__}])[-20:]
+                                {"path": path, "error": str(exc)[:300] or exc.__class__.__name__}])[-50:]
                         continue
                     save(cfg, path, result, lock)
                     if result.get("phase_prepare") is not True:
@@ -370,6 +374,8 @@ class VocalsJob:
                         self.state["done"] += 1
                         self.state["finished_paths"] = (self.state["finished_paths"] + [path])[-500:]
         except Exception as exc:                        # noqa: BLE001
+            from . import errlog
+            errlog.log("Vocal-Analyse", exc)
             self._set(error=str(exc)[:300] or exc.__class__.__name__)
         finally:
             self._set(running=False, current="", phase="", finished=time.time())

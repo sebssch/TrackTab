@@ -43,6 +43,19 @@ _CHUNK_BLOCKS = 256
 _DECODE_TIMEOUT_S = 300
 
 
+# Kein Messfehler, sondern eine Datei, an der es nichts zu messen gibt (sehr kurz,
+# sehr leise). Landet wie ein Fehler in files.error, zaehlt aber nicht als
+# fehlgeschlagen (server._post_reanalyse(): Fehlerliste, Fehlerprotokoll).
+TOO_SHORT = "Zu kurz für die Blockanalyse"
+TOO_QUIET = "Zu wenig laute Blöcke (sehr leise Datei?)"
+SOFT_ERRORS = frozenset({TOO_SHORT, TOO_QUIET})
+
+
+def is_soft_error(text: str | None) -> bool:
+    """True fuer einen Hinweis aus SOFT_ERRORS statt eines echten Fehlschlags."""
+    return (text or "") in SOFT_ERRORS
+
+
 @dataclass
 class SpectralResult:
     ok: bool = False
@@ -308,7 +321,7 @@ def analyse(path: str, sample_rate: int, duration_s: float, cfg: dict,
     nfft = int(cfg["fft_size"])
     n_blocks = core.size // nfft
     if n_blocks < 2:
-        res.error = "Zu kurz für die Blockanalyse"
+        res.error = TOO_SHORT
         return res
     # float32-Sicht auf das Signal, keine Kopie; nach float64 gewandelt wird je
     # Abschnitt (_CHUNK_BLOCKS). Frueher lagen hier alle Bloecke gleichzeitig in
@@ -329,7 +342,7 @@ def analyse(path: str, sample_rate: int, duration_s: float, cfg: dict,
     if int(keep.sum()) < int(cfg["min_gated_blocks"]):
         keep = rms_db >= np.percentile(rms_db, 90.0)   # Notfall: lauteste 10 %
     if int(keep.sum()) < 2:
-        res.error = "Zu wenig laute Blöcke (sehr leise Datei?)"
+        res.error = TOO_QUIET
         return res
     res.gated_blocks = int(keep.sum())
 
