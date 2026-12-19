@@ -7519,6 +7519,13 @@ const NUMERIC_OP_FIELDS = new Set(["du", "kb", "cf", "yr", "bp", "eg"]);
 // wuerde deshalb nie treffen.
 const VERDICT_OP_FIELDS = new Set(["v"]);
 const DATE_OP_FIELDS = new Set(["da"]);
+// Geschriebener Parametername -> Schluessel der Alias-Tabellen: klein, Umlaute
+// ausgeschrieben ("/Länge" -> "laenge", "/Künstler" -> "kuenstler"). NFC zuerst:
+// macOS liefert getippte Umlaute teils zerlegt (a + Trema).
+const PARAM_UMLAUTS = {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"};
+function paramName(word) {
+  return word.normalize("NFC").toLowerCase().replace(/[äöüß]/g, ch => PARAM_UMLAUTS[ch]);
+}
 const ALIAS_LOOKUP = new Set([...Object.keys(SEARCH_FIELD_ALIASES), ...NEGATE_ALIASES,
   ...EXT_ALIASES, ...FLAG_ALIASES.keys()]);
 let FIELD_LABELS = {a:t("field.artist"), t:t("field.title"), al:t("field.album"), aa:t("field.album_artist"),
@@ -7670,7 +7677,7 @@ function tokenizeSearch(q) {
     if (word[0] === "/") {
       // Kleinschreibung hier selbst: chipLabel() zerlegt auch den Originaltext
       // ("/Pfad"), der sonst als Wert statt als Parameter gelesen wuerde.
-      const name = word.slice(1).toLowerCase().replace(/ü/g, "ue");
+      const name = paramName(word.slice(1));
       if (ALIAS_LOOKUP.has(name)) { toks.push({type: "param", word: name, start, end: j}); continue; }
     }
     toks.push({type: "value", start, end: j, values: [{text: word, phrase: false}]});
@@ -8213,7 +8220,7 @@ function advMatches(def, f) {
 // deutsche Grundform, die er immer kennt.
 function advToken(def) {
   const tok = t(`search.help.${def.help}.token`).split(",")[0].trim();
-  const word = tok.slice(1).toLowerCase().replace(/ü/g, "ue");
+  const word = paramName(tok.slice(1));
   if (tok[0] === "/" && ALIAS_LOOKUP.has(word)) return tok;
   return "/" + (Object.keys(SEARCH_FIELD_ALIASES).find(k => SEARCH_FIELD_ALIASES[k] === def.key)
     || [...FLAG_ALIASES].find(([, v]) => v === def.key)?.[0] || (def.key === "ext" ? "datei" : def.key));
