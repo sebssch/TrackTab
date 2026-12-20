@@ -45,8 +45,8 @@ GCC_VERSION="13.4.0"
 GCC_PATCH_COMMIT="d17f3939dc55c4a42a6e5833a8353d0948bbd416"
 # Aus dem .venv, damit es immer die gebuendelte Version ist.
 MUTAGEN_VERSION=$(./.venv/bin/python -c "import importlib.metadata as m; print(m.version('mutagen'))")
-# Einzige Quelle der GlideMix-Version ist fetch_models.sh (dort haengt auch die Pruefsumme).
-GLIDEMIX_VERSION=$(sed -n 's/^GLIDEMIX_VERSION="\(.*\)"$/\1/p' fetch_models.sh)
+# GlideMix-Version, Pruefsumme und Beschaffung des Archivs: glidemix_source.sh.
+. ./glidemix_source.sh
 TRACKTAB_VERSION=$(./.venv/bin/python -c "from app import __version__; print(__version__)")
 
 DEST="dist/sources"
@@ -62,12 +62,14 @@ SOURCES=(
   "mutagen-${MUTAGEN_VERSION}.tar.gz|https://files.pythonhosted.org/packages/source/m/mutagen/mutagen-${MUTAGEN_VERSION}.tar.gz"
 )
 
-# GlideMix nur, wenn das Phrasenmodell wirklich mit ausgeliefert wird.
+# GlideMix nur, wenn das Phrasenmodell wirklich mit ausgeliefert wird. Das
+# Archiv kommt nicht mehr von GlideMix (dort entfernt), sondern aus unserer
+# eigenen, geprueften Kopie (glidemix_source.sh) -- ohne sie kein Release.
 if [ -s vendor/models/phrases/phrases.onnx ]; then
-  if [ -z "$GLIDEMIX_VERSION" ]; then
-    echo "FEHLER: GLIDEMIX_VERSION nicht in fetch_models.sh gefunden."; exit 1
+  if ! fetch_glidemix_archive; then
+    echo "FEHLER: $GLIDEMIX_ARCHIVE nicht verfügbar — ohne Quellcode kein Release."; exit 1
   fi
-  SOURCES+=("GlideMix-${GLIDEMIX_VERSION}-source.tar.xz|https://github.com/cristitm76/glidemix-releases/releases/download/v${GLIDEMIX_VERSION}/GlideMix-${GLIDEMIX_VERSION}-source.tar.xz")
+  cp "$GLIDEMIX_LOCAL" "$DEST/$GLIDEMIX_ARCHIVE"
 else
   echo "Hinweis: kein Phrasenmodell in vendor/ — GlideMix-Quellcode wird nicht beigelegt."
 fi

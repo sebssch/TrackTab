@@ -69,15 +69,18 @@ done
 echo "Modelle liegen in $DEST ($(du -sh "$DEST" | cut -f1))."
 
 # ── Phrasenmodell (Beatgrid & Phrasen, app/phrases.py) ─────────────────────
-# Unveraendert aus GlideMix (glidemix.com, GPL): im Quellarchiv des Releases
-# als src/mixhouse/models/glidemix_phrases.onnx. Einzeln gibt es die Datei
-# nicht, deshalb wird das Archiv (~70 MB) einmalig geladen und nur das Modell
-# (1,2 MB) herausgezogen. Die Pruefsumme ist festgeschrieben: app/phrases.py
-# rechnet genau die Eingangswerte dieser Fassung. Wer GLIDEMIX_VERSION aendert,
-# passt die Pruefsumme an und prueft phrases.py gegen den neuen Quellcode.
-# package_sources.sh liest GLIDEMIX_VERSION von hier (Quellcode zum Release).
+# Fest eingefroren: unveraendert glidemix_phrases.onnx aus GlideMix 1.3.0
+# (glidemix.com, GPL). Es wird bewusst NICHT mehr bei GlideMix geladen:
+# GlideMix hat das 1.3.0-Release entfernt, das 2.0.0-Quellarchiv enthaelt das
+# Modell nicht mehr (die 2.0.0-App bringt es byte-gleich mit, Rechenweg in
+# mixhousephrasemodel.cpp/mixhousephrasedetector.cpp unveraendert, geprueft
+# 2026-12-20). Kein Abgleich mit neueren GlideMix-Fassungen.
+# Quelle ist unsere eigene, gepruefte Kopie des GlideMix-1.3.0-Quellarchivs
+# (glidemix_source.sh: vendor/sources/, sonst aus dem Quellarchiv eines
+# TrackTab-Releases).
 # Ein Fehler bricht nichts ab: ohne Modell blendet die App die Funktion aus.
-GLIDEMIX_VERSION="1.3.0"
+# Version, Pruefsummen und fetch_glidemix_archive() stehen in glidemix_source.sh.
+. ./glidemix_source.sh
 PHRASES_SHA256="a0c0b5d90d8f3899c29499b0d080334f1efbeebdb4578f3780f0cfd91181b89b"
 PHRASES_DEST="vendor/models/phrases"
 PHRASES_FILE="$PHRASES_DEST/phrases.onnx"
@@ -91,18 +94,10 @@ fetch_phrases() {
     echo "         Herkunft und Lizenz dieser Datei vor einer Weitergabe selbst klären."
     return 0
   fi
-  local archive="GlideMix-${GLIDEMIX_VERSION}-source.tar.xz"
-  local url="https://github.com/cristitm76/glidemix-releases/releases/download/v${GLIDEMIX_VERSION}/${archive}"
+  fetch_glidemix_archive || return 1
   local tmp
   tmp="$(mktemp -d)" || return 1
-  echo "Lade Phrasenmodell aus $archive (~70 MB) …"
-  # Liegt das Archiv schon fuer das Release bereit, kein zweiter Download.
-  if [ -s "dist/sources/$archive" ]; then
-    cp "dist/sources/$archive" "$tmp/$archive"
-  elif ! curl -fsSL -o "$tmp/$archive" "$url"; then
-    rm -rf "$tmp"; return 1
-  fi
-  if ! tar -xJf "$tmp/$archive" -C "$tmp" \
+  if ! tar -xJf "$GLIDEMIX_LOCAL" -C "$tmp" \
        "GlideMix-${GLIDEMIX_VERSION}-source/src/mixhouse/models/glidemix_phrases.onnx"; then
     rm -rf "$tmp"; return 1
   fi

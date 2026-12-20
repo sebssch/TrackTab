@@ -13,7 +13,7 @@ TrackTab selbst steht unter der **GNU General Public License, Version 3 oder sp�
 
 ## 1. Modelle (werden nicht im Repository mitgeliefert)
 
-Die Essentia-Gewichte lädt `fetch_models.sh` beim Einrichten nach `vendor/models/` (Ordner ist von Git ausgeschlossen); die `.dmg` kann sie enthalten. Das Demucs-Modell liefert TrackTab nicht mit, der Nutzer lädt es in den Einstellungen. Das Phrasenmodell holt `fetch_models.sh` aus dem Quellarchiv von GlideMix (Prüfsumme festgeschrieben) nach `vendor/models/phrases/`; es kommt in die `.dmg`, wenn es dort liegt.
+Die Essentia-Gewichte lädt `fetch_models.sh` beim Einrichten nach `vendor/models/` (Ordner ist von Git ausgeschlossen); die `.dmg` kann sie enthalten. Das Demucs-Modell liefert TrackTab nicht mit, der Nutzer lädt es in den Einstellungen. Das Phrasenmodell ist auf GlideMix 1.3.0 eingefroren; `fetch_models.sh` zieht es aus einer eigenen Kopie von dessen Quellarchiv (`glidemix_source.sh`, Prüfsummen festgeschrieben, Rückfall: Quellarchiv eines TrackTab-Releases — GlideMix bietet 1.3.0 nicht mehr an) nach `vendor/models/phrases/`; es kommt in die `.dmg`, wenn es dort liegt.
 
 | Modell | Verwendung | Lizenz | Quelle |
 |---|---|---|---|
