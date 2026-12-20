@@ -5,7 +5,7 @@
 All notable changes to TrackTab are recorded here.
 Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) (Added/Changed/Fixed).
 
-## [2.4.0] - 2026-12-18
+## [2.4.0] - 2026-12-20
 
 ### Added
 - New files without scanning: TrackTab notices new audio files in the library folders (iTunes purchases, tracks dropped in by hand) through macOS itself – including ones saved while TrackTab was closed. Nothing is measured; a notice shows the count and leads to adding them. Can be turned off under Settings → Library (“Detect new files in the folders”).
@@ -13,12 +13,21 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Moved or renamed files are found again during scans and when adding, instead of showing up as a new track plus “File missing”: playlists, cues, measurements and the Rekordbox link move along. Only on an unambiguous match; tracks on a drive that is currently not connected stay untouched.
 - Single checks: every opened file is compared with the library right away. If a copy already exists there, the row gets a purple frame with the label “Already in library” (same audio) or “Already in library?” (only artist, title and length match). Hovering lists the matches with format and bitrate, a click shows them in the library.
 - Duplicates: copies with identical audio are recognised even if their tags differ (typo in the title, swapped artist). The group header then says “Same audio, different tags”. If the new detection adds a copy to a group already confirmed as “Not a duplicate”, the group shows up under “Open” again; your earlier confirmations are kept.
+- Search: a “/” at the start of the field opens a badge in which parameter and value are typed; Enter or Esc confirms, × discards. Several words in the value count as one term, an unknown parameter is marked red.
+- Search: any badge can be kept as a default search filter via its save icon (applies after reloading too); the crossed-out icon removes it again. Saved badges can be edited in place in the search field with a click.
+- Undo after removing tracks from playlists (TrackTab, generator, Music.app, Rekordbox) via the notice at the bottom.
+- Tracks that failed during a run (analyses, bulk actions, opening files) are listed behind “Details” in the notice instead of only naming the last error.
+- Rekordbox: new window “Write to Rekordbox …” (pending path corrections, metadata, fixing paths) in the “…” menu of the Rekordbox branch.
 
 ### Changed
 - “Scan library” is a dialog with three tabs: “New files” (add), “Update library” (measure changed files, catch up on missing measurements, detect moves, remove missing files) and “Full scan” (measure everything again). Update and full scan no longer add new files themselves but set them aside for the first tab. The command line (`scan`) still adds them directly.
 - Tag issues are re-checked automatically when their rules or the related settings change; the switch for this in the scan dialog is gone.
 - Table: selected and last clicked tracks get a frame in the accent colour (Settings → Appearance), around the whole card when expanded too. The track currently playing only keeps its playback icon.
 - Search: badges with a path show only the file name (“…/file.mp3”) as written in the file, the full path is in the tooltip.
+- Syncing with Music.app and Rekordbox now lives in the “…” menu of each branch in the sidebar (“Reload playlists”, “Sync with …”). The database icon opens “Scan library” directly; pending Rekordbox work is shown by a dot on the Rekordbox branch.
+- New files: moved or renamed files are matched before they appear under “New files” – they no longer briefly show up as new.
+- Search: number and date values accept spaces, >=/<=/≥/≤, decimal commas, more date formats, ranges and relative days (“30d”); an unreadable value skips the filter instead of hiding everything.
+- Scan dialog with a fixed height and icons in the tabs; a short green completion notice after adding files.
 
 ### Fixed
 - Duplicates: a guest artist named once in the title (“Latch [feat. Sam Smith]”) and once in the artist field (“Disclosure & Sam Smith”), or only on one of the copies, prevented detection.
@@ -27,6 +36,10 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Duplicates: double lines appeared between the copies of a group, and expanded copies rounded off the card in the middle of the group.
 - Search: “Already in library” and clicking the title in the player bar missed files with brackets or quotes in their path, or showed the whole folder.
 - Search: a capitalised parameter such as “/Path” was not recognised as a parameter in the badge.
+- Search: parameters with umlauts such as “/Länge” were not recognised.
+- Adding files: a copy made by Music.app was adopted without confirmed identical audio; without success a track is no longer marked as “in Music.app”.
+- Very short or nearly silent files counted as failed analyses.
+- DJ view: the beat count per phrase was off by one when a phrase boundary fell between two beats.
 
 ## [2.3.0] - 2026-12-16
 

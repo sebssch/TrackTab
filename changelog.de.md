@@ -3,7 +3,7 @@
 Alle nennenswerten Änderungen an TrackTab werden hier festgehalten.
 Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) (Added/Changed/Fixed).
 
-## [2.4.0] - 2026-12-18
+## [2.4.0] - 2026-12-20
 
 ### Added
 - Neue Dateien ohne Scan: TrackTab bemerkt neue Audiodateien in den Bibliotheksordnern (Käufe aus iTunes, von Hand hineingelegte Tracks) über macOS selbst – auch solche, die gespeichert wurden, während TrackTab geschlossen war. Gemessen wird dabei nichts; ein Hinweis nennt die Anzahl und führt zum Aufnehmen. Abschaltbar unter Einstellungen → Bibliothek („Neue Dateien in den Ordnern erkennen“).
@@ -11,12 +11,21 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 - Verschobene oder umbenannte Dateien werden beim Scan und beim Aufnehmen wiedergefunden, statt als neuer Track plus „Datei fehlt“ aufzutauchen: Playlisten, Cues, Messungen und Rekordbox-Zuordnung ziehen mit. Nur bei eindeutigem Treffer; Tracks auf einer gerade nicht angeschlossenen Platte bleiben unangetastet.
 - Einzelprüfungen: Jede geöffnete Datei wird gleich mit der Bibliothek verglichen. Liegt dort schon eine Kopie, bekommt die Zeile einen lila Rahmen mit dem Etikett „Bereits in Bibliothek“ (gleicher Ton) bzw. „Bereits in Bibliothek?“ (nur Interpret, Titel und Länge passen). Der Hinweis beim Überfahren nennt die Treffer mit Format und Bitrate, ein Klick zeigt sie in der Bibliothek.
 - Duplikate: Kopien mit identischem Ton werden auch dann erkannt, wenn sich ihre Tags unterscheiden (Tippfehler im Titel, vertauschter Interpret). Der Gruppenkopf sagt dann „Gleiches Audio, andere Tags“. Kommt durch die neue Erkennung eine Kopie zu einer schon als „Kein Duplikat“ bestätigten Gruppe, erscheint die Gruppe wieder unter „Offen“; deine bisherigen Bestätigungen bleiben erhalten.
+- Suche: Ein „/“ am Feldanfang öffnet einen Badge, in dem Parameter und Wert getippt werden; Enter oder Esc übernimmt, × verwirft. Mehrere Wörter im Wert gelten als ein Begriff, ein unbekannter Parameter wird rot markiert.
+- Suche: Jeder Badge lässt sich per Speichern-Symbol als Standard-Suchfilter festhalten (gilt auch nach dem Neuladen), das durchgestrichene Symbol entfernt ihn wieder. Gespeicherte Badges lassen sich per Klick direkt im Suchfeld bearbeiten.
+- Rückgängig nach dem Entfernen aus Playlisten (TrackTab, Generator, Music.app, Rekordbox) über den Hinweis unten.
+- Fehlgeschlagene Tracks eines Laufs (Analysen, Sammelaktionen, Datei öffnen) stehen als Liste hinter „Details“ im Hinweis, statt nur den letzten Fehler zu nennen.
+- Rekordbox: neues Fenster „Nach Rekordbox schreiben …“ (offene Pfadkorrekturen, Metadaten, Pfade reparieren) im „…“-Menü des Rekordbox-Asts.
 
 ### Changed
 - „Bibliothek scannen“ ist ein Dialog mit drei Reitern: „Neue Dateien“ (aufnehmen), „Update der Bibliothek“ (geänderte Dateien messen, fehlende Messungen nachholen, Verschiebungen erkennen, Fehlende entfernen) und „Vollständiger Scan“ (alles neu messen). Update und vollständiger Scan nehmen neue Dateien nicht mehr selbst auf, sondern merken sie für den ersten Reiter vor. Die Kommandozeile (`scan`) nimmt weiterhin direkt auf.
 - Auffälligkeiten werden automatisch neu geprüft, wenn sich ihre Regeln oder die zugehörigen Einstellungen ändern; der Schalter dafür im Scan-Dialog entfällt.
 - Tabelle: Ausgewählte und zuletzt angeklickte Tracks tragen einen Rahmen in der Designfarbe (Einstellungen → Darstellung), auch aufgeklappt um die ganze Karte. Der gerade abgespielte Track behält nur sein Wiedergabe-Symbol.
 - Suche: Badges mit Pfad zeigen nur den Dateinamen („…/Datei.mp3“) in der Schreibweise der Datei, der volle Pfad steht im Tooltip.
+- Abgleiche mit Music.app und Rekordbox stehen jetzt im „…“-Menü des jeweiligen Asts im Seitenbaum („Playlisten neu laden“, „Mit … abgleichen“). Das Datenbank-Symbol öffnet direkt „Bibliothek scannen“; offene Rekordbox-Arbeit zeigt ein Punkt am Rekordbox-Ast.
+- Neue Dateien: Verschobene oder umbenannte Dateien werden zugeordnet, bevor sie unter „Neue Dateien“ erscheinen – sie tauchen dort nicht mehr kurz als neu auf.
+- Suche: Zahl- und Datumswerte vertragen Leerzeichen, >=/<=/≥/≤, Dezimalkomma, weitere Datumsformate, Bereiche und relative Tage („30d“); ein unlesbarer Wert lässt den Filter aus, statt alles zu verbergen.
+- Scan-Dialog mit fester Höhe und Symbolen in den Reitern; nach dem Aufnehmen ein kurzer grüner Abschluss-Hinweis.
 
 ### Fixed
 - Duplikate: Ein Gast-Interpret, der einmal im Titel („Latch [feat. Sam Smith]“) und einmal im Interpreten-Feld („Disclosure & Sam Smith“) steht oder nur bei einer Kopie genannt ist, verhinderte die Erkennung.
@@ -25,6 +34,10 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 - Duplikate: Zwischen den Kopien einer Gruppe standen doppelte Linien, aufgeklappte Kopien rundeten die Karte mitten in der Gruppe ab.
 - Suche: „Bereits in Bibliothek“ und der Klick auf den Titel in der Player-Leiste fanden Dateien mit Klammern oder Anführungszeichen im Pfad nicht oder zeigten den ganzen Ordner.
 - Suche: Ein großgeschriebener Parameter wie „/Pfad“ wurde im Badge nicht als Parameter erkannt.
+- Suche: Parameter mit Umlaut wie „/Länge“ wurden nicht erkannt.
+- Aufnehmen: Eine Kopie von Music.app wurde auch ohne bestätigten gleichen Ton übernommen; ohne Erfolg wird ein Track nicht mehr als „in Music.app“ markiert.
+- Sehr kurze oder fast stille Dateien zählten als Fehlschlag der Analyse.
+- DJ-Ansicht: Die Schlagzahl je Phrase war bei Phrasengrenzen zwischen zwei Schlägen um einen Schlag falsch.
 
 ## [2.3.0] - 2026-12-16
 
