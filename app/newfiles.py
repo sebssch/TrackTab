@@ -19,6 +19,12 @@ Regeln:
   - Die Liste liegt in 'newfiles.json' neben der Datenbank und wird
     geschrieben, BEVOR der Beobachter die Meldungsnummer weiterzaehlt -- sonst
     ginge eine gemeldete, noch nicht aufgenommene Datei beim Beenden verloren.
+  - Wiederfinden vor "neu": ist ein Abnehmer fuer verschobene/umbenannte
+    Dateien angemeldet (relink_gate, server._NewFilesRelinker), gilt eine
+    fertige Datei erst als neu, wenn dieser Lauf sie gesehen hat
+    (mark_checked()). Bis dahin zaehlt snapshot() sie unter "waiting" --
+    sonst erschiene eine umbenannte Datei kurz als neu und verschwaende nach
+    dem Zuordnen wieder. Jede Aenderung der Liste meldet on_change().
   - Ordner zum Abgleichen (erster Start, verlorene Meldungen, neuer
     Bibliotheksordner) laufen ueber iter_files() in einem eigenen Thread
     gegen die Datenbank, ohne Server-Lock (WAL erlaubt paralleles Lesen).
@@ -51,6 +57,11 @@ class NewFiles:
         self._reconciling = 0
         self._reconcile_lock = threading.Lock()
         self._last_reconcile = 0.0
+        # Abnehmer fuer "verschoben statt neu" (server._NewFilesRelinker):
+        # on_change() nach jeder Aenderung der Liste, relink_gate haelt nicht
+        # gepruefte Dateien aus "fertig" heraus.
+        self.on_change = None
+        self.relink_gate = False
 
     # Anbindung --------------------------------------------------------------
 
@@ -84,8 +95,17 @@ class NewFiles:
                 self._rev += 1
         if changed:
             self._save()
+            self._notify()
         if batch.rescan:
             self.reconcile(sorted(batch.rescan))
+
+    def _notify(self) -> None:
+        cb = self.on_change
+        if cb is not None:
+            try:
+                cb()
+            except Exception as exc:                 # noqa: BLE001
+                errlog.log("newfiles: on_change", exc)
 
     def _note(self, path: str) -> bool:
         """Unter self._lock. True, wenn sich die Liste geaendert hat."""
@@ -125,6 +145,7 @@ class NewFiles:
                 self._rev += 1
         if added:
             self._save()
+            self._notify()
         return added
 
     def settings_changed(self, old: dict, new: dict) -> None:
@@ -173,6 +194,7 @@ class NewFiles:
                     self._last_reconcile = time.time()
                 if changed:
                     self._save()
+                    self._notify()
             except Exception as exc:                 # noqa: BLE001
                 errlog.log("newfiles: Abgleich", exc)
             finally:
@@ -187,18 +209,18 @@ class NewFiles:
         with self._lock:
             return set(self._pending)
 
-    def snapshot(self, limit: int = 200) -> dict:
-        """Aktueller Stand fuer die Oberflaeche: fertige neue Dateien (neueste
-        zuerst, hoechstens limit Pfade), Zahl der noch nicht stabilen, Revision.
-        Raeumt dabei auf, was es nicht mehr gibt oder die Datenbank kennt."""
+    def _states(self) -> tuple[list[tuple[float, str, bool]], int]:
+        """Fertige Dateien [(seen, pfad, geprueft)] und Zahl der noch nicht
+        stabilen. Raeumt dabei auf, was es nicht mehr gibt oder die Datenbank
+        kennt."""
         cfg = cfgmod.load()
         with self._lock:
             items = dict(self._pending)
         if not items:
-            return self._result([], 0)
+            return [], 0
         known = _known(cfg, set(items))
         now = time.time()
-        ready: list[tuple[float, str]] = []
+        ready: list[tuple[float, str, bool]] = []
         waiting = 0
         drop: list[str] = []
         restat: dict[str, list] = {}
@@ -220,19 +242,62 @@ class NewFiles:
             elif st.st_size == 0 or now - e["changed"] < STABLE_S:
                 waiting += 1
             else:
-                ready.append((e["seen"], p))
+                ready.append((e["seen"], p, bool(e.get("checked"))))
         if drop or restat:
             with self._lock:
                 for p in drop:
                     self._pending.pop(p, None)
                 for p, sig in restat.items():
                     if p in self._pending:
-                        self._pending[p].update(sig=sig, changed=now)
+                        # Geaendert: neu pruefen (eine andere Datei als vorher).
+                        self._pending[p].update(sig=sig, changed=now, checked=False)
                 if drop:
                     self._rev += 1
             self._save()
-        ready.sort(reverse=True)
-        return self._result([p for _t, p in ready[:limit]], waiting, total=len(ready))
+        return ready, waiting
+
+    def snapshot(self, limit: int = 200) -> dict:
+        """Aktueller Stand fuer die Oberflaeche: fertige neue Dateien (neueste
+        zuerst, hoechstens limit Pfade), Zahl der noch nicht stabilen bzw. noch
+        nicht auf "verschoben" gepruefte (waiting), Revision."""
+        ready, waiting = self._states()
+        if self.relink_gate:
+            shown = [(t, p) for t, p, checked in ready if checked]
+            waiting += len(ready) - len(shown)
+        else:
+            shown = [(t, p) for t, p, _c in ready]
+        shown.sort(reverse=True)
+        return self._result([p for _t, p in shown[:limit]], waiting, total=len(shown))
+
+    def relink_pool(self) -> tuple[list[str], list[str], int]:
+        """Fuer server._NewFilesRelinker: (alle fertigen Pfade, davon noch nicht
+        gepruefte, Zahl der noch nicht stabilen)."""
+        ready, waiting = self._states()
+        return ([p for _t, p, _c in ready], [p for _t, p, c in ready if not c], waiting)
+
+    def unchecked(self) -> int:
+        """Gelistete Dateien, die der Wiederfinden-Lauf noch nicht gesehen hat."""
+        with self._lock:
+            return sum(1 for e in self._pending.values() if not e.get("checked"))
+
+    def mark_checked(self, paths: list[str]) -> None:
+        if not paths:
+            return
+        with self._lock:
+            for p in paths:
+                e = self._pending.get(p)
+                if e is not None:
+                    e["checked"] = True
+            self._rev += 1
+        self._save()
+
+    def mark_all_checked(self) -> None:
+        """Rueckfall, wenn die Pruefung selbst scheitert (ohne Datenbank)."""
+        with self._lock:
+            for e in self._pending.values():
+                e["checked"] = True
+            self._rev += 1
+        self._save()
 
     def _result(self, paths: list[str], waiting: int, total: int = 0) -> dict:
         with self._lock:

@@ -788,6 +788,9 @@ state.selected = new Set();
 // Per ×-Klick abgeschaltete Standard-Suchfilter (siehe refreshDefaultFilters()
 // weiter unten) — wie state.selected bewusst nicht persistiert: ein Neuladen
 // stellt sie wieder her, dauerhaft geht es nur über die Einstellungen.
+// Schluessel = hideKey (Zeilentext + Nummer des Ausdrucks in der Zeile), nicht
+// die laufende defaultId: die wird nach jedem Speichern neu vergeben, eine
+// Ausblendung ueberlebt so das Speichern/Bearbeiten ANDERER Zeilen.
 state.disabledDefaults = new Set();
 
 // Die Filtereinstellung überlebt einen Neustart — der Suchtext bewusst nicht,
@@ -1655,6 +1658,7 @@ const ICONS = {
   power: SVG('<path d="M18.4 6.6a9 9 0 11-12.8 0"/><line x1="12" y1="2" x2="12" y2="12"/>'),
   close: SVG('<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>'),
   save: SVG(LUCIDE_ICONS["save"]),
+  saveOff: SVG(LUCIDE_ICONS["save-off"]),
   rulerDimensionLine: SVG(LUCIDE_ICONS["ruler-dimension-line"]),
   arrowRightLeft: SVG(LUCIDE_ICONS["arrow-right-left"]),
   // Spaltenansicht (Nutzervorgabe: table-properties) -- Menue, Einstellungen,
@@ -3184,6 +3188,20 @@ function sortKeys(rows, keyFn) {
   const m = new Map();
   for (const r of rows) m.set(r, keyFn(r));
   return m;
+}
+
+// Reihenfolge innerhalb eines Albums (Nutzervorgabe): nach Tracknummer, wenn JEDER Track der
+// Gruppe eine traegt; fehlt sie ganz oder nur teilweise, gilt fuer die ganze Gruppe das Jahr
+// (fehlendes ans Ende), bei gleichem Jahr der Titel. Doppelte Tracknummern entscheidet ebenso
+// Jahr, dann Titel. `groupKeys` = Map Zeile -> Gruppenschluessel (sortKeys()); der Vergleicher
+// wird nur fuer zwei Zeilen derselben Gruppe gerufen.
+function albumTrackCmp(rows, groupKeys) {
+  const tk = sortKeys(rows, r => r.t || "");
+  const partial = new Set();
+  for (const r of rows) if (!(r.tn > 0)) partial.add(groupKeys.get(r));
+  return (a, b) =>
+    (partial.has(groupKeys.get(a)) ? 0 : a.tn - b.tn) ||
+    (a.yr || 1e6) - (b.yr || 1e6) || cmpText(tk.get(a), tk.get(b));
 }
 
 // ── Smart Playlists ───────────────────────────────────────────────────────
@@ -6503,12 +6521,147 @@ const SEARCH_CHIP_SEL = new Set();        // markierte Badges: "q:<index>" bzw. 
 let SEARCH_PENDING = null;
 let SEARCH_PENDING_BAD = false;       // unbekannter Parametername (rot)
 let SEARCH_PENDING_SUPPRESS = false;  // nach Escape: kein neuer Badge, bis das Feld leer ist
+// Offener Text-Badge ("Enthält:"): beginnt mit jedem Zeichen ausser "/" im
+// leeren Feld. Der ganze Inhalt ist EIN Suchbegriff (Wortfolge, freeChipText());
+// zwei Begriffe = zwei Badges (Enter dazwischen). " /" im Text schliesst ihn und
+// oeffnet einen Parameter-Badge (syncSearchTextBadge()).
+let SEARCH_TEXT_OPEN = false;
+// Bearbeiten an Ort und Stelle (Klick auf einen Badge): Index in
+// SEARCH_CHIP_TEXTS, an dem der offene Badge steht und an dem er beim
+// Bestaetigen wieder eingefuegt wird (insertSearchChips()); null = am Ende.
+// Badges ab diesem Index stehen in #searchChipsAfter hinter dem Feld -- das
+// Feld selbst wird nie verschoben (Fokus).
+let SEARCH_EDIT_AT = null;
+// Bearbeitung eines GESPEICHERTEN Badges (Standard-Suchfilter): {old} = Text
+// der Zeile in DEFAULT_SEARCH_FILTERS beim Oeffnen (Platz ueber
+// editDefaultIndex(), nie eine gemerkte Nummer). Solange offen,
+// laesst refreshDefaultFilters() die Zeile aus (der Inhalt filtert ueber das
+// Feld), SEARCH_EDIT_AT ist 0 (alle getippten Badges stehen dahinter).
+// Bestaetigen schreibt die Zeile an ihrem Platz zurueck (insertSearchChips()
+// -> applyDefaultEdit()), verwerfen laesst sie unveraendert (endSearchEdit()).
+// var statt let: refreshDefaultFilters() steht weiter unten in der Datei.
+var SEARCH_EDIT_DEFAULT = null;
 function searchInputEl() { return document.getElementById("q"); }
 function searchFullText() {
   const el = searchInputEl();
   const typed = el ? el.value.trim() : "";
-  return [...SEARCH_CHIP_TEXTS, SEARCH_PENDING ? `${SEARCH_PENDING} ${pendingValueText(typed)}`.trim() : typed]
-    .filter(Boolean).join(" ");
+  const open = SEARCH_PENDING ? `${SEARCH_PENDING} ${pendingValueText(typed)}`.trim()
+    : SEARCH_TEXT_OPEN ? freeChipText(typed) : typed;
+  return [...SEARCH_CHIP_TEXTS, open].filter(Boolean).join(" ");
+}
+// Inhalt eines Text-Badges als Suchtext: mehrere Woerter = eine Wortfolge
+// (Phrase), schon gesetzte Anfuehrungszeichen/Klammern bleiben wie getippt.
+function freeChipText(typed) {
+  const body = String(typed || "").trim();
+  if (!body || !/\s/.test(body) || /["\u201c\u201d\u201e()]/.test(body)) return body;
+  return `"${body}"`;
+}
+// Bestaetigte Badges einfuegen: an der Bearbeitungsstelle, sonst hinten.
+// Danach ist kein Badge mehr in Bearbeitung.
+function insertSearchChips(chips) {
+  chips = chips.filter(Boolean);
+  if (SEARCH_EDIT_DEFAULT) {
+    const ed = SEARCH_EDIT_DEFAULT;
+    SEARCH_EDIT_DEFAULT = null;
+    SEARCH_EDIT_AT = null;
+    applyDefaultEdit(ed, chips.join(" "));
+    return;
+  }
+  const at = SEARCH_EDIT_AT === null ? SEARCH_CHIP_TEXTS.length : Math.min(SEARCH_EDIT_AT, SEARCH_CHIP_TEXTS.length);
+  SEARCH_CHIP_TEXTS = [...SEARCH_CHIP_TEXTS.slice(0, at), ...chips, ...SEARCH_CHIP_TEXTS.slice(at)];
+  SEARCH_EDIT_AT = null;
+}
+// Bearbeitung beenden ohne Bestaetigen (verwerfen, Feld leer): ein offener
+// Standardfilter bleibt unveraendert und erscheint wieder.
+function endSearchEdit() {
+  SEARCH_EDIT_AT = null;
+  if (SEARCH_EDIT_DEFAULT) { SEARCH_EDIT_DEFAULT = null; refreshDefaultFilters(); }
+}
+// Bearbeiteten Standardfilter zurueckschreiben: sofort lokal (die Suche filtert
+// ohne Warten), dann an den Server (Zeile am selben Platz ersetzen). Leer oder
+// unveraendert = nichts schreiben; Entfernen geht nur ueber den
+// durchgestrichenen Speichern-Knopf.
+// Zeile ueber ihren Text gesucht, nicht ueber eine gemerkte Nummer: ein
+// zwischendurch entfernter Standardfilter verschiebt die Nummern.
+function editDefaultIndex(ed = SEARCH_EDIT_DEFAULT) {
+  const at = ed ? DEFAULT_SEARCH_FILTERS.indexOf(ed.old) : -1;
+  return at < 0 ? null : at;
+}
+function applyDefaultEdit(ed, text) {
+  text = String(text || "").replace(/\s+/g, " ").trim();
+  const line = editDefaultIndex(ed);
+  if (!text || text === ed.old.replace(/\s+/g, " ").trim() || line === null) { refreshDefaultFilters(); return; }
+  DEFAULT_SEARCH_FILTERS = DEFAULT_SEARCH_FILTERS.map((x, n) => (n === line ? text : x));
+  refreshDefaultFilters();
+  if (!apiMode) return;
+  postDefaultSearchFilter({replace: {old: ed.old, new: text}})
+    .then(() => { syncSearchQuery(); render(); })
+    .catch(err => {
+      if (err.stale) { note(err.message, "soft"); render(); return; }
+      note(t("error.generic", {error: err.message}), true);
+      DEFAULT_SEARCH_FILTERS = DEFAULT_SEARCH_FILTERS.map((x, n) => (n === line && x === text ? ed.old : x));
+      refreshDefaultFilters(); render();
+    });
+}
+// Gespeicherten Badge (Zeile n der Standardfilter) zum Bearbeiten oeffnen --
+// ueber denselben Weg wie einen getippten (openSearchChip() an Position 0).
+// Eine Zeile aus mehreren Suchelementen ("david guetta", "techno /BPM 120",
+// "/No /Genre Acapella /BPM 120") passt in keinen einzelnen Badge: sie kommt
+// als normaler Text ins Feld (wie "/No levels"), Enter zerlegt sie wieder in
+// dieselben Elemente -- die Bedeutung bleibt, unveraendert wird nichts
+// geschrieben.
+function openDefaultLine(n, opts = {}) {
+  const line = DEFAULT_SEARCH_FILTERS[n];
+  if (line === undefined) return;
+  const {chips, rest} = splitSearchText(line);
+  if (chips.length + freeChipsOf(rest).length > 1) {
+    const el = searchInputEl();
+    SEARCH_EDIT_AT = 0;
+    SEARCH_CHIP_SEL.clear();
+    SEARCH_PENDING = null;
+    SEARCH_PENDING_BAD = false;
+    SEARCH_TEXT_OPEN = false;
+    SEARCH_PENDING_SUPPRESS = true;
+    el.value = String(line).trim();
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  } else {
+    SEARCH_CHIP_TEXTS = [line, ...SEARCH_CHIP_TEXTS];
+    openSearchChip(0, opts);
+  }
+  SEARCH_EDIT_DEFAULT = {old: line};
+  refreshDefaultFilters();
+}
+// Zeilen der sichtbaren Standardfilter in Anzeige-Reihenfolge (ohne die
+// gerade bearbeitete und ohne fuer die Sitzung ausgeblendete).
+function defaultFilterLines() {
+  return [...new Set(ACTIVE_DEFAULT_FILTERS.map(f => f.defaultLine))];
+}
+// Freien Rest (ohne /Parameter) in Badges zerlegen, je Suchelement einer
+// (Wort, Phrase, Gruppe) -- gleiche Bedeutung wie vorher als Text im Feld.
+function freeChipsOf(text) {
+  if (!text || !text.trim()) return [];
+  const {lower, map} = lowerWithMap(text);
+  const back = k => (map ? map[k] : k);
+  return tokenizeSearch(lower).map(tk => text.slice(back(tk.start), back(tk.end)).trim()).filter(Boolean);
+}
+// Text-Badge oeffnen/schliessen nach einer Aenderung des Feldes (nur wenn kein
+// Parameter-Badge offen ist). true = Text-Badge ist offen.
+function syncSearchTextBadge(el) {
+  const v = el.value;
+  if (SEARCH_PENDING_SUPPRESS || !v.trim() || /^\s*\//.test(v)) { SEARCH_TEXT_OPEN = false; return false; }
+  SEARCH_TEXT_OPEN = true;
+  // " /" beendet den Text: davor wird ein fester Badge, danach beginnt ein
+  // Parameter-Badge. Nicht innerhalb offener Anfuehrungszeichen.
+  const m = /^([\s\S]*?\S)\s+(\/[\s\S]*)$/.exec(v);
+  if (m && ((m[1].match(/["\u201c\u201d\u201e]/g) || []).length % 2 === 0)) {
+    insertSearchChips([freeChipText(m[1])]);
+    el.value = m[2];
+    SEARCH_TEXT_OPEN = false;
+    el.setSelectionRange(el.value.length, el.value.length);
+    return false;
+  }
+  return true;
 }
 // Wert im offenen Badge: alle Woerter gehoeren zum Wert ("/Künstler David
 // Guetta" -> "David Guetta"), deshalb als Phrase. Sonst endete der Wert nach
@@ -6552,7 +6705,10 @@ function updateSearchPending() {
   if (!el) return false;
   if (!el.value) SEARCH_PENDING_SUPPRESS = false;
   if (SEARCH_PENDING === null) {
-    if (SEARCH_PENDING_SUPPRESS || !/^\/\S*(\s+\/\S*)*\s*$/.test(el.value)) return false;
+    if (syncSearchTextBadge(el)) return false;
+    // Ab "/" am Feldanfang -- auch mit Wert dahinter (Einfuegen, " /" aus
+    // einem Text-Badge): die Schleife unten holt den Namen in den Badge.
+    if (SEARCH_PENDING_SUPPRESS || !/^\/\S*/.test(el.value)) return false;
     SEARCH_PENDING = "";
   }
   if (searchPendingStage() !== "name") return false;
@@ -6565,7 +6721,7 @@ function updateSearchPending() {
     el.value = el.value.slice(m[0].length);
     if (kind === "negate") { SEARCH_PENDING = text; continue; }
     if (kind === "flag") {
-      SEARCH_CHIP_TEXTS = [...SEARCH_CHIP_TEXTS, text];
+      insertSearchChips([text]);
       SEARCH_PENDING = null;
       el.setSelectionRange(el.value.length, el.value.length);
       return updateSearchPending();
@@ -6601,6 +6757,8 @@ function releaseSearchPending() {
 function cancelSearchPending() {
   SEARCH_PENDING = null;
   SEARCH_PENDING_BAD = false;
+  SEARCH_TEXT_OPEN = false;
+  endSearchEdit();
   searchInputEl().value = "";
 }
 // Offener Badge: Feld (Schluessel in FIELD_LABELS/ADV_FIELDS, "ext" fuer
@@ -6629,10 +6787,12 @@ function syncSearchPendingUi() {
   const el = searchInputEl();
   if (!box || !el) return;
   const info = searchPendingInfo();
-  box.classList.toggle("pending", !!info);
+  const open = !!info || SEARCH_TEXT_OPEN;
+  box.classList.toggle("pending", open);
   box.classList.toggle("bad", !!info && SEARCH_PENDING_BAD);
   let text = "";
-  if (info) {
+  if (SEARCH_TEXT_OPEN) text = t("search.chip.contains") + ":";
+  else if (info) {
     const name = !info.field ? "" : info.field === "ext" ? t("field.file") : FIELD_LABELS[info.field];
     text = [info.negate ? t("search.chip.negate_prefix") : "", name ? name + ":" : ""].filter(Boolean).join(" ");
   }
@@ -6641,12 +6801,16 @@ function syncSearchPendingUi() {
   const pend = document.getElementById("searchPend");
   if (pend) {
     if (info) pend.title = t(SEARCH_PENDING_BAD ? "search.pending.unknown_title" : "search.chip.pending_title");
+    else if (SEARCH_TEXT_OPEN) pend.title = t("search.chip.text_title");
     else pend.removeAttribute("title");
   }
   syncSearchPlaceholder();
   // Breite nach Inhalt: das Feld waechst mit dem Text, statt den ganzen Rest
   // der Leiste als Badge zu belegen.
-  el.style.width = info ? `${Math.min(40, Math.max(3, (el.value || el.placeholder).length + 1))}ch` : "";
+  el.style.width = open ? `${Math.min(40, Math.max(3, (el.value || el.placeholder).length + 1))}ch` : "";
+  // In Bearbeitung an Ort und Stelle steht ein leeres Feld zwischen Badges:
+  // ohne Badge-Rahmen wuerde es mit seiner Mindestbreite eine Luecke reissen.
+  el.classList.toggle("midedit", !open && SEARCH_EDIT_AT !== null);
 }
 function syncSearchQuery() { state.q = searchFullText().toLowerCase(); }
 // Text in /Parameter-Ausdruecke (Badges) und uebrigen freien Text zerlegen.
@@ -6680,48 +6844,98 @@ function splitSearchText(text) {
   return {chips, rest: rest.replace(/\s+/g, " ").trim()};
 }
 // Suchtext von aussen setzen (erweiterte Suche, Startansicht, Sprung zum Track ...):
-// alle Ausdruecke werden Badges, der Rest steht im Feld.
+// alle Ausdruecke werden Badges, freier Text je Suchelement ein Text-Badge.
 function setSearchText(text) {
   const {chips, rest} = splitSearchText(text || "");
-  SEARCH_CHIP_TEXTS = chips;
+  SEARCH_CHIP_TEXTS = [...chips, ...freeChipsOf(rest)];
   SEARCH_CHIP_SEL.clear();
   SEARCH_PENDING = null;
   SEARCH_PENDING_BAD = false;
   SEARCH_PENDING_SUPPRESS = false;
+  SEARCH_TEXT_OPEN = false;
+  endSearchEdit();
   const el = searchInputEl();
-  if (el) el.value = rest;
+  if (el) el.value = "";
   syncSearchPendingUi();
   syncSearchQuery();
 }
-// Enter: erkannte Ausdruecke werden Badges. Offener Badge: in der Namensstufe
-// den Namen abschliessen (unbekannt -> rot, bleibt offen), in der Wertstufe mit
-// Wert zum fertigen Badge machen; ohne Wert bleibt er offen (ein Parameter ohne
-// Wert verfiele sonst beim Parsen). true = Enter verbraucht.
+// Enter: offenen Badge bestaetigen. Text-Badge -> fester "Enthält"-Badge.
+// Parameter-Badge in der Namensstufe: Namen abschliessen (unbekannt -> rot,
+// bleibt offen; steht schon ein Wert dahinter, gleich in die Wertstufe), in
+// der Wertstufe mit Wert zum fertigen Badge; ohne Wert bleibt er offen (ein
+// Parameter ohne Wert verfiele sonst beim Parsen). Ohne offenen Badge (z. B.
+// "/No levels" als Text): Ausdruecke und Reste werden Badges.
+// true = Enter verbraucht.
 function commitSearchInput() {
   const el = searchInputEl();
-  const stage = searchPendingStage();
-  if (stage === "name") {
-    if (/^\/\S+$/.test(el.value)) { el.value += " "; updateSearchPending(); }
-    else if (el.value.trim()) SEARCH_PENDING_BAD = true;
+  if (SEARCH_TEXT_OPEN) {
+    const text = freeChipText(el.value);
+    SEARCH_TEXT_OPEN = false;
+    el.value = "";
+    if (text) insertSearchChips([text]); else endSearchEdit();
     syncSearchPendingUi(); syncSearchQuery();
     return true;
   }
-  if (stage === "value") {
-    if (!el.value.trim()) return true;
+  if (searchPendingStage() === "name") {
+    if (/^\/\S+$/.test(el.value)) el.value += " ";
+    if (/^\/\S+\s/.test(el.value)) updateSearchPending();
+    const now = searchPendingStage();
+    if (now !== "value") {
+      if (now === "name" && el.value.trim()) SEARCH_PENDING_BAD = true;
+      syncSearchPendingUi(); syncSearchQuery();
+      return true;
+    }
+  }
+  if (searchPendingStage() === "value") {
+    if (!el.value.trim()) { syncSearchPendingUi(); syncSearchQuery(); return true; }
     const {chips, rest} = splitSearchText(`${SEARCH_PENDING} ${pendingValueText(el.value.trim())}`);
-    SEARCH_CHIP_TEXTS = [...SEARCH_CHIP_TEXTS, ...chips];
+    insertSearchChips([...chips, ...freeChipsOf(rest)]);
     SEARCH_PENDING = null;
-    el.value = rest;
+    el.value = "";
     syncSearchPendingUi(); syncSearchQuery();
     return true;
   }
   const {chips, rest} = splitSearchText(el.value);
-  if (!chips.length) return false;
-  SEARCH_CHIP_TEXTS = [...SEARCH_CHIP_TEXTS, ...chips];
-  el.value = rest;
+  const all = [...chips, ...freeChipsOf(rest)];
+  // Mehrteiliger Standardfilter (als Text geoeffnet, openDefaultLine()): die
+  // Zeile so uebernehmen, wie sie im Feld steht -- zerlegt kaemen die
+  // Parameter nach vorn, eine unveraenderte Zeile wuerde umgeschrieben.
+  if (SEARCH_EDIT_DEFAULT && all.length) {
+    const ed = SEARCH_EDIT_DEFAULT;
+    SEARCH_EDIT_DEFAULT = null;
+    SEARCH_EDIT_AT = null;
+    const text = el.value;
+    el.value = "";
+    SEARCH_PENDING_SUPPRESS = false;
+    applyDefaultEdit(ed, text);
+    syncSearchPendingUi(); syncSearchQuery();
+    return true;
+  }
+  if (!all.length) {
+    if (SEARCH_EDIT_AT === null) return false;
+    endSearchEdit();
+    syncSearchPendingUi();
+    return true;
+  }
+  insertSearchChips(all);
+  el.value = "";
+  SEARCH_PENDING_SUPPRESS = false;
   syncSearchPendingUi();
   syncSearchQuery();
   return true;
+}
+// Fokus verlassen (Klick daneben): offenen Badge wie mit Enter bestaetigen,
+// eine Bearbeitungsstelle ohne Inhalt aufloesen. Ein Parameter-Badge ohne
+// Wert bleibt offen. Der Suchtext aendert sich dabei nicht (nur die Form),
+// deshalb kein render(), nur die Badges.
+function settleSearchInput() {
+  const el = searchInputEl();
+  if (!el || document.activeElement === el) return;
+  if (el.value.trim()) commitSearchInput();
+  else if (SEARCH_PENDING === null && SEARCH_EDIT_AT !== null) endSearchEdit();
+  else return;
+  syncSearchPendingUi(); syncSearchQuery();
+  renderSearchChips();
 }
 // Rueckschritt in einem leeren offenen Badge: den letzten fertigen Namen zum
 // Bearbeiten zurueck ins Feld (Wert- -> Namensstufe); ohne Namen schliessen.
@@ -6734,33 +6948,66 @@ function stepBackSearchPending() {
   el.value = last;
   el.setSelectionRange(last.length, last.length);
 }
-// Letzten fertigen Badge wieder oeffnen: Parameter in den Badge, Wert ins Feld
-// (ohne Wert, z. B. "/Cover": der Name zum Bearbeiten ins Feld).
-function reopenLastSearchChip() {
+// Badge i wieder oeffnen, an seinem Platz (SEARCH_EDIT_AT = i). Text-Badge:
+// Inhalt ohne Anfuehrungszeichen ins Feld. Parameter-Badge: Parameter in den
+// Badge, Wert ins Feld; mit opts.name der Name samt Wert ins Feld (Namensstufe,
+// updateSearchPending() holt ihn beim naechsten Tippen zurueck). Ohne Wert
+// (z. B. "/Cover") der Name ins Feld. "/No <Text>" (Ausschliessen) hat keinen
+// Badge-Zustand und kommt als normaler Text ins Feld (Enter macht ihn wieder
+// zum Badge). opts.caret = Schreibmarke im Wert (sonst am Ende).
+function openSearchChip(i, opts = {}) {
   const el = searchInputEl();
-  const text = SEARCH_CHIP_TEXTS.pop();
-  // Steht schon Text im Feld, wird der Badge wie frueher zu normalem Text davor
-  // (Schreibmarke an seinem Ende) -- als offener Badge ueberschriebe sein Wert
-  // den getippten Text.
-  if (el.value) {
-    el.value = `${text} ${el.value}`;
-    SEARCH_PENDING_BAD = false;
-    el.setSelectionRange(text.length, text.length);
-    return;
-  }
-  const {lower, map} = lowerWithMap(text);
-  const val = tokenizeSearch(lower).find(tk => tk.type !== "param");
-  if (val) {
-    const at = map ? map[val.start] : val.start;
-    SEARCH_PENDING = text.slice(0, at).trim();
-    el.value = text.slice(at);
-  } else {
-    const parts = text.split(/\s+/);
-    el.value = parts.pop();
-    SEARCH_PENDING = parts.join(" ");
-  }
+  const text = SEARCH_CHIP_TEXTS[i];
+  if (text === undefined) return;
+  SEARCH_CHIP_TEXTS = SEARCH_CHIP_TEXTS.filter((_, k) => k !== i);
+  SEARCH_EDIT_AT = i;
+  SEARCH_CHIP_SEL.clear();
+  SEARCH_PENDING = null;
   SEARCH_PENDING_BAD = false;
-  el.setSelectionRange(el.value.length, el.value.length);
+  SEARCH_PENDING_SUPPRESS = false;
+  SEARCH_TEXT_OPEN = false;
+  const unquote = v => v.replace(/^(=?)["\u201c\u201e]([^"\u201c\u201d\u201e]*)["\u201c\u201d]$/, "$1$2");
+  const {lower, map} = lowerWithMap(text);
+  const parsed = parseSearchQuery(lower);
+  const f = parsed.filters[0];
+  let caret = null;
+  if (!f) {
+    el.value = unquote(text);
+    SEARCH_TEXT_OPEN = true;
+    if (/^\s*\//.test(el.value)) { SEARCH_TEXT_OPEN = false; SEARCH_PENDING_SUPPRESS = true; }
+  } else if (f.kind === "exclude") {
+    el.value = text;
+    SEARCH_PENDING_SUPPRESS = true;
+  } else {
+    const val = tokenizeSearch(lower).find(tk => tk.type !== "param");
+    if (val) {
+      const at = map ? map[val.start] : val.start;
+      const pend = text.slice(0, at).trim();
+      const value = unquote(text.slice(at).trim());
+      if (opts.name) {
+        const parts = pend.split(/\s+/);
+        const name = parts.pop();
+        SEARCH_PENDING = parts.join(" ");
+        el.value = `${name} ${value}`;
+        caret = opts.caret !== undefined ? opts.caret : name.length;
+      } else {
+        SEARCH_PENDING = pend;
+        el.value = value;
+      }
+    } else {
+      const parts = text.split(/\s+/);
+      el.value = parts.pop();
+      SEARCH_PENDING = parts.join(" ");
+    }
+  }
+  if (caret === null) caret = opts.caret === undefined ? el.value.length : Math.max(0, Math.min(opts.caret, el.value.length));
+  el.focus();
+  el.setSelectionRange(caret, caret);
+}
+// Rueckschritt am Anfang des leeren Feldes: Badge davor oeffnen.
+function reopenLastSearchChip() {
+  const at = (SEARCH_EDIT_AT === null ? SEARCH_CHIP_TEXTS.length : SEARCH_EDIT_AT) - 1;
+  if (at >= 0) openSearchChip(at);
 }
 // Badges in Anzeige-Reihenfolge: Standardfilter links, getippte rechts am Feld.
 function searchChipKeys() {
@@ -6768,8 +7015,15 @@ function searchChipKeys() {
 }
 function removeSearchChips(keys) {
   const drop = new Set(keys);
+  if (SEARCH_EDIT_AT !== null) {
+    SEARCH_EDIT_AT -= SEARCH_CHIP_TEXTS.filter((_, i) => i < SEARCH_EDIT_AT && drop.has("q:" + i)).length;
+  }
   SEARCH_CHIP_TEXTS = SEARCH_CHIP_TEXTS.filter((_, i) => !drop.has("q:" + i));
-  for (const k of drop) if (k.startsWith("d:")) state.disabledDefaults.add(+k.slice(2));
+  for (const k of drop) {
+    if (!k.startsWith("d:")) continue;
+    const f = ACTIVE_DEFAULT_FILTERS.find(x => x.defaultId === +k.slice(2));
+    if (f) state.disabledDefaults.add(f.hideKey);
+  }
   SEARCH_CHIP_SEL.clear();
   refreshDefaultFilters();
   syncSearchQuery();
@@ -6785,6 +7039,10 @@ searchInputEl().oninput = () => {
 searchInputEl().addEventListener("click", () => {
   if (SEARCH_CHIP_SEL.size) { SEARCH_CHIP_SEL.clear(); renderSearchChips(); }
 });
+// Klick daneben: offenen Badge bestaetigen. Verzoegert, weil ein Klick auf einen
+// Vorschlag oder Badge den Fokus gleich zurueckgibt (die halten ihn per
+// preventDefault ohnehin, das ist nur die Absicherung).
+searchInputEl().addEventListener("blur", () => setTimeout(settleSearchInput, 150));
 
 let SEARCH_HELP_ENTRIES = [
   [t("search.help.album.token"), t("field.album"), t("search.help.album.example")],
@@ -6950,6 +7208,14 @@ function attachSearchFilterAutocomplete(el, list, onApply, hoverCloseEl = null, 
   // currentValueToken() zustaendig -- ausser bei "/No"/"/Ausgeblendet", nach
   // denen wieder freier Text folgt.
   const currentFreeToken = () => {
+    // Offener Text-Badge: alles vor der Schreibmarke ist der Begriff ("david
+    // gu" -> Vorschlaege fuer "david gu"), eingesetzt ohne Anfuehrungszeichen.
+    if (el === searchInputEl() && SEARCH_TEXT_OPEN) {
+      const before = el.value.slice(0, el.selectionStart);
+      if (!/^\s*["\u201c\u201d\u201e(]/.test(before) && before.trim()) {
+        return {text: before.trim(), start: 0, end: before.length, badge: true};
+      }
+    }
     const {pos, off, last, prev} = tokensBeforeCaret();
     if (!last || last.type !== "value" || last.start < off) return null;
     if (prev && prev.type === "param"
@@ -7038,7 +7304,7 @@ function attachSearchFilterAutocomplete(el, list, onApply, hoverCloseEl = null, 
       if (lv.startsWith(q)) starts.push(v);
       else if (lv.includes(q)) contains.push(v);
     }
-    items = [...starts, ...contains].slice(0, 10).map(v => ({insert: insertText(v),
+    items = [...starts, ...contains].slice(0, 10).map(v => ({insert: free.badge ? v : insertText(v),
       html: `${esc(v)} <span class="acfield">${esc(pool.get(v).join(", "))}</span>`}));
     if (!items.length) { close(); return; }
     renderList();
@@ -7106,8 +7372,15 @@ searchInputEl().addEventListener("keydown", ev => {
   const keys = searchChipKeys();
   // Enter, das die Vorschlagsliste schon fuer eine Auswahl verbraucht hat, bestaetigt nicht.
   if (ev.key === "Enter") {
-    if (ev.defaultPrevented) return;
+    // Enter beim Zusammensetzen eines Zeichens (Eingabehilfe/IME) bestaetigt nicht.
+    if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
     if (commitSearchInput()) { ev.preventDefault(); render(); }
+    return;
+  }
+  if ((ev.key === "ArrowLeft" || ev.key === "ArrowRight") && !SEARCH_CHIP_SEL.size && !ev.defaultPrevented
+      && searchArrowKey(ev)) {
+    ev.preventDefault();
+    syncSearchPendingUi(); syncSearchQuery(); state.shown = PAGE; render();
     return;
   }
   if ((ev.key === "Backspace" || ev.key === "Delete") && SEARCH_CHIP_SEL.size) {
@@ -7122,17 +7395,22 @@ searchInputEl().addEventListener("keydown", ev => {
     syncSearchPendingUi(); syncSearchQuery(); state.shown = PAGE; render();
     return;
   }
-  if (ev.key === "Escape" && SEARCH_PENDING !== null) {
+  if (ev.key === "Escape" && (SEARCH_PENDING !== null || SEARCH_TEXT_OPEN || SEARCH_EDIT_AT !== null)) {
     // Hat die Vorschlagsliste das Escape schon verbraucht, bleibt der Badge.
     if (ev.defaultPrevented) return;
-    // Badge loesen: sein Inhalt bleibt als normaler Text stehen. Ohne
-    // preventDefault leerte das Suchfeld (type=search) sich selbst.
+    // Ohne preventDefault leerte das Suchfeld (type=search) sich selbst.
     ev.preventDefault();
-    releaseSearchPending();
+    // Namensstufe: Badge loesen, der Inhalt bleibt als normaler Text stehen
+    // (z. B. ein eingefuegter Pfad "/Users/..."). Sonst wie Enter: der Badge
+    // wird so fest, wie er ist; ein leerer verschwindet.
+    if (searchPendingStage() === "name") releaseSearchPending();
+    else if (searchPendingStage() === "value" && !el.value.trim()) cancelSearchPending();
+    else commitSearchInput();
     syncSearchPendingUi(); syncSearchQuery(); state.shown = PAGE; render();
     return;
   }
-  if (ev.key === "Backspace" && atStart && SEARCH_PENDING === null && SEARCH_CHIP_TEXTS.length) {
+  if (ev.key === "Backspace" && atStart && !el.value && SEARCH_PENDING === null && SEARCH_CHIP_TEXTS.length
+      && SEARCH_EDIT_AT !== 0) {
     // Letzten Badge wieder oeffnen: Wert im Feld, Parameter im Badge.
     ev.preventDefault();
     reopenLastSearchChip();
@@ -8717,23 +8995,231 @@ function chipLabel(f, orig) {
 // Suchtext heraus. Ein Standardfilter-Chip hat keine Position im Suchtext --
 // sein × traegt die Filter-ID stattdessen in state.disabledDefaults ein
 // (nur fuer die laufende Sitzung, siehe dort).
+// Getippte Badges: vor dem Feld (#searchChips) bzw. -- waehrend ein Badge an
+// seinem Platz bearbeitet wird (SEARCH_EDIT_AT) -- ab dort dahinter
+// (#searchChipsAfter). Klick auf einen Badge oeffnet ihn dort zum Bearbeiten
+// (Mausdruck in initSearchBox(), openSearchChip()); data-vstart = Laenge der
+// Beschriftung vor dem Wert ("Dauer: "), fuer die Schreibmarke.
+function searchChipLabel(text) {
+  const parsed = parseSearchQuery(lowerWithMap(text).lower);
+  const f = parsed.filters[0];
+  if (f) {
+    const label = chipLabel(f, text);
+    const cut = f.kind === "flag" ? label.length : label.indexOf(": ") + 2;
+    return {label, vstart: cut > 1 ? cut : 0, name: f.kind !== "exclude"};
+  }
+  const prefix = t("search.chip.contains") + ": ";
+  return {label: prefix + parsed.free.map(el => valuesLabel(el.values)).join(" "), vstart: prefix.length, name: false};
+}
 function renderSearchChips() {
   const box = document.getElementById("searchChips");
   if (!box) return;
+  const after = document.getElementById("searchChipsAfter");
   const sel = k => SEARCH_CHIP_SEL.has(k) ? " sel" : "";
-  const defaultChips = ACTIVE_DEFAULT_FILTERS.map(f =>
-    `<span class="chip searchchip defaultchip${sel("d:" + f.defaultId)}" data-defaultchip="${f.defaultId}" title="${esc(t("search.chip.default_title"))}">${esc(chipLabel(f))}<span class="rm">×</span></span>`).join("");
+  // Speichern-Knopf nur mit Server (die Standard-Suchfilter liegen in config.local.yaml).
+  const unsaveBtn = apiMode ? `<span class="sv" data-tip-plain="1" title="${esc(t("search.chip.unsave_title"))}">${ICONS.saveOff}</span>` : "";
+  const saveBtn = apiMode ? `<span class="sv" data-tip-plain="1" title="${esc(t("search.chip.save_title"))}">${ICONS.save}</span>` : "";
+  // Standardfilter lassen sich wie getippte Badges per Klick bearbeiten (je
+  // Zeile, openDefaultLine()); data-vstart nur bei einem Ausdruck je Zeile,
+  // sonst passt die Klickstelle nicht zum Feldtext.
+  const lineCount = {};
+  for (const f of ACTIVE_DEFAULT_FILTERS) lineCount[f.defaultLine] = (lineCount[f.defaultLine] || 0) + 1;
+  const defaultChip = f => {
+    const label = chipLabel(f);
+    const cut = f.kind === "flag" ? label.length : label.indexOf(": ") + 2;
+    const pos = lineCount[f.defaultLine] === 1
+      ? ` data-vstart="${cut > 1 ? cut : 0}"${f.kind !== "exclude" && f.kind !== "contains" ? ' data-hasname="1"' : ""}` : "";
+    return `<span class="chip searchchip defaultchip editable${sel("d:" + f.defaultId)}" data-defaultchip="${f.defaultId}" data-defline="${f.defaultLine}"${pos} title="${esc(t("search.chip.default_title"))}" data-tip-hint="${esc(t("search.chip.edit_hint"))}">${esc(label)}${unsaveBtn}<span class="rm">×</span></span>`;
+  };
+  const edLine = editDefaultIndex();
+  const defaultChips = ACTIVE_DEFAULT_FILTERS.filter(f => edLine === null || f.defaultLine < edLine).map(defaultChip).join("");
+  const defaultAfter = edLine === null ? "" : ACTIVE_DEFAULT_FILTERS.filter(f => f.defaultLine > edLine).map(defaultChip).join("");
   const queryChips = SEARCH_CHIP_TEXTS.map((text, i) => {
-    const f = parseSearchQuery(lowerWithMap(text).lower).filters[0];
-    return `<span class="chip searchchip${sel("q:" + i)}" data-qchip="${i}" title="${esc(text)}">${esc(f ? chipLabel(f, text) : text)}<span class="rm">×</span></span>`;
-  }).join("");
-  box.innerHTML = defaultChips + queryChips;
+    const {label, vstart, name} = searchChipLabel(text);
+    return `<span class="chip searchchip editable${sel("q:" + i)}" data-qchip="${i}" data-vstart="${vstart}"${name ? ' data-hasname="1"' : ""} title="${esc(text)}" data-tip-hint="${esc(t("search.chip.edit_hint"))}">${esc(label)}${saveBtn}<span class="rm">×</span></span>`;
+  });
+  const split = SEARCH_EDIT_AT === null || !after ? queryChips.length : Math.min(SEARCH_EDIT_AT, queryChips.length);
+  box.innerHTML = defaultChips + queryChips.slice(0, split).join("");
+  if (after) after.innerHTML = defaultAfter + queryChips.slice(split).join("");
   syncSearchPendingUi();
   syncAdvSearch();
-  box.querySelectorAll("[data-qchip]").forEach(el => el.querySelector(".rm").onclick = () =>
-    removeSearchChips(["q:" + el.dataset.qchip]));
-  box.querySelectorAll("[data-defaultchip]").forEach(el => el.querySelector(".rm").onclick = () =>
-    removeSearchChips(["d:" + el.dataset.defaultchip]));
+  for (const host of [box, after]) {
+    if (!host) continue;
+    host.querySelectorAll("[data-qchip]").forEach(el => {
+      el.querySelector(".rm").onclick = () => removeSearchChips(["q:" + el.dataset.qchip]);
+      const sv = el.querySelector(".sv");
+      if (sv) sv.onclick = () => saveSearchChip(+el.dataset.qchip);
+    });
+  }
+  [box, after].filter(Boolean).flatMap(h => [...h.querySelectorAll("[data-defaultchip]")]).forEach(el => {
+    el.querySelector(".rm").onclick = () => removeSearchChips(["d:" + el.dataset.defaultchip]);
+    const sv = el.querySelector(".sv");
+    if (sv) sv.onclick = () => unsaveDefaultChip(+el.dataset.defaultchip);
+  });
+}
+// Speichern-Knopf am Badge: der Ausdruck wird ein Standard-Suchfilter (wie in
+// den Einstellungen, Zeile in default_search_filters) und gilt nach dem
+// Neuladen weiter; der Badge wechselt in die Farbe der Standardfilter.
+// Durchgestrichen am Standardfilter: Zeile entfernen, der Ausdruck bleibt als
+// normaler Badge in der laufenden Suche stehen (die Treffer aendern sich nicht).
+async function postDefaultSearchFilter(body) {
+  const res = await fetch("/api/default-search-filter", {method: "POST",
+    headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const data = await res.json().catch(() => ({}));
+  // Inzwischen anderswo geaendert (zweites Fenster): Server schickt den
+  // aktuellen Stand mit, der wird uebernommen, die eigene Aenderung verworfen.
+  if (data.stale && Array.isArray(data.filters)) {
+    DEFAULT_SEARCH_FILTERS = data.filters;
+    refreshDefaultFilters();
+    const err = new Error(t("search.chip.stale"));
+    err.stale = true;
+    throw err;
+  }
+  if (!res.ok || !data.ok) throw new Error(data.error || res.statusText);
+  DEFAULT_SEARCH_FILTERS = Array.isArray(data.filters) ? data.filters : [];
+  // Sitzungs-Ausblendungen haengen am Zeilentext (hideKey) und bleiben stehen.
+  refreshDefaultFilters();
+}
+async function saveSearchChip(i) {
+  const text = SEARCH_CHIP_TEXTS[i];
+  if (text === undefined) return;
+  try {
+    await postDefaultSearchFilter({add: text});
+  } catch (err) { note(t("error.generic", {error: err.message}), true); return; }
+  const at = SEARCH_CHIP_TEXTS.indexOf(text);
+  if (at >= 0) {
+    if (SEARCH_EDIT_AT !== null && at < SEARCH_EDIT_AT) SEARCH_EDIT_AT--;
+    SEARCH_CHIP_TEXTS = SEARCH_CHIP_TEXTS.filter((_, k) => k !== at);
+  }
+  SEARCH_CHIP_SEL.clear();
+  syncSearchQuery(); state.shown = PAGE; render();
+  note(t("search.chip.saved"));
+}
+async function unsaveDefaultChip(defaultId) {
+  const f = ACTIVE_DEFAULT_FILTERS.find(x => x.defaultId === defaultId);
+  const line = f ? DEFAULT_SEARCH_FILTERS[f.defaultLine] : undefined;
+  if (line === undefined) return;
+  try {
+    await postDefaultSearchFilter({remove: line});
+  } catch (err) { note(t("error.generic", {error: err.message}), true); return; }
+  const {chips, rest} = splitSearchText(line);
+  const pos = SEARCH_EDIT_AT;
+  SEARCH_CHIP_TEXTS = [...SEARCH_CHIP_TEXTS, ...chips, ...freeChipsOf(rest)];
+  SEARCH_EDIT_AT = pos;
+  SEARCH_CHIP_SEL.clear();
+  syncSearchQuery(); state.shown = PAGE; render();
+  note(t("search.chip.unsaved"));
+}
+// Schreibmarke aus einem Klick in die Beschriftung eines Badges: Zeichen-
+// position im Text des Badges (ohne ×), null, wenn der Browser es nicht sagt.
+function chipCaretOffset(chip, x, y) {
+  const node = chip.firstChild;
+  if (!node || node.nodeType !== 3) return null;
+  let hit = null;
+  if (document.caretPositionFromPoint) {
+    const p = document.caretPositionFromPoint(x, y);
+    if (p) hit = {node: p.offsetNode, offset: p.offset};
+  } else if (document.caretRangeFromPoint) {
+    const r = document.caretRangeFromPoint(x, y);
+    if (r) hit = {node: r.startContainer, offset: r.startOffset};
+  }
+  return hit && hit.node === node ? hit.offset : null;
+}
+// Badge per Klick oeffnen. Ein offener Badge wird vorher bestaetigt; dabei
+// koennen Badges davor dazukommen, der Index wird nachgezogen.
+function editSearchChipFromClick(chip, ev) {
+  let i = +chip.dataset.qchip;
+  // Ohne data-vstart (Standardfilter-Zeile mit mehreren Ausdruecken) passt die
+  // Klickstelle nicht zum Feldtext: Schreibmarke ans Ende.
+  const off = chip.dataset.vstart === undefined ? null : chipCaretOffset(chip, ev.clientX, ev.clientY);
+  const vstart = +chip.dataset.vstart || 0;
+  const opts = {};
+  if (off !== null && off < vstart && chip.dataset.hasname) opts.name = true;
+  else if (off !== null) opts.caret = off - vstart;
+  if (chip.dataset.defline !== undefined) {
+    // Gespeicherter Badge: Zeilennummern aendern sich beim Bestaetigen des
+    // offenen Badges nicht (ersetzt wird am selben Platz).
+    closeOpenSearchBadge();
+    openDefaultLine(+chip.dataset.defline, opts);
+    syncSearchPendingUi(); syncSearchQuery(); state.shown = PAGE; render();
+    return;
+  }
+  const {pos, added} = closeOpenSearchBadge();
+  if (i >= pos) i += added;
+  openSearchChip(i, opts);
+  syncSearchPendingUi(); syncSearchQuery(); state.shown = PAGE; render();
+}
+// Offenen Badge (oder Text im Feld) schliessen, bevor ein anderer Badge
+// geoeffnet wird: bestaetigen wie mit Enter; ein unfertiger Name wird Text und
+// dann Badge, ein Parameter ohne Wert verfaellt. pos = Stelle des Feldes vorher,
+// added = Zahl der dort eingefuegten Badges (Indizes dahinter ruecken auf).
+function closeOpenSearchBadge() {
+  const el = searchInputEl();
+  const n = SEARCH_CHIP_TEXTS.length;
+  const pos = SEARCH_EDIT_AT === null ? n : SEARCH_EDIT_AT;
+  if (SEARCH_TEXT_OPEN || SEARCH_PENDING !== null || el.value.trim() || SEARCH_EDIT_AT !== null) {
+    if (SEARCH_PENDING !== null && searchPendingStage() === "value" && !el.value.trim()) cancelSearchPending();
+    else commitSearchInput();
+    if (SEARCH_PENDING !== null && searchPendingStage() === "name") { releaseSearchPending(); commitSearchInput(); }
+    if (SEARCH_PENDING !== null) cancelSearchPending();
+    endSearchEdit();
+  }
+  return {pos, added: SEARCH_CHIP_TEXTS.length - n};
+}
+// Pfeiltasten im Suchfeld. Links am Anfang des Feldes: im Parameter-Badge
+// erst in den Namen (Namensstufe mit Wert, opts.name), sonst in den Badge davor
+// (Schreibmarke am Ende); rechts am Ende in den Badge dahinter (Schreibmarke am
+// Anfang, beim Parameter-Badge im Namen). Cmd/Strg+Pfeil springt je Druck einen
+// ganzen Badge weiter; rechts hinter dem letzten landet es im leeren Feld am
+// Ende. true = Taste verbraucht.
+function searchArrowKey(ev) {
+  const el = searchInputEl();
+  const left = ev.key === "ArrowLeft";
+  const jump = ev.metaKey || ev.ctrlKey;
+  if (ev.shiftKey || ev.altKey) return false;
+  const collapsed = el.selectionStart === el.selectionEnd;
+  const atStart = collapsed && el.selectionStart === 0;
+  const atEnd = collapsed && el.selectionEnd === el.value.length;
+  if (!jump && !(left ? atStart : atEnd)) return false;
+  const pos = SEARCH_EDIT_AT === null ? SEARCH_CHIP_TEXTS.length : SEARCH_EDIT_AT;
+  if (left) {
+    // Wert eines Parameter-Badges -> in dessen Namen (nur Zeichenweise).
+    if (!jump && searchPendingStage() === "value") {
+      if (!el.value.trim()) { stepBackSearchPending(); return true; }
+      const {pos: at} = closeOpenSearchBadge();
+      openSearchChip(at, {name: true});
+      return true;
+    }
+    // Vor dem ersten getippten Badge (bzw. in einem Standardfilter) geht es in
+    // die Standardfilter davor, je Zeile ein Badge.
+    if (pos === 0 || SEARCH_EDIT_DEFAULT) {
+      const lines = defaultFilterLines();
+      const cur = editDefaultIndex();
+      const prev = cur !== null ? lines.filter(n => n < cur).pop() : lines[lines.length - 1];
+      if (prev === undefined) return false;
+      closeOpenSearchBadge();
+      openDefaultLine(prev);
+      return true;
+    }
+    closeOpenSearchBadge();
+    openSearchChip(pos - 1);
+    return true;
+  }
+  const nextOpts = jump ? {} : {name: true, caret: 0};
+  if (SEARCH_EDIT_DEFAULT) {
+    const cur = editDefaultIndex();
+    const next = cur === null ? undefined : defaultFilterLines().find(n => n > cur);
+    closeOpenSearchBadge();
+    if (next !== undefined) openDefaultLine(next, nextOpts);
+    else if (SEARCH_CHIP_TEXTS.length) openSearchChip(0, nextOpts);
+    return true;
+  }
+  // Kein Badge dahinter: normales Verhalten (Enter bestaetigt, nicht der Pfeil).
+  if (pos >= SEARCH_CHIP_TEXTS.length) return false;
+  const {pos: at, added} = closeOpenSearchBadge();
+  const next = at + added;
+  if (next < SEARCH_CHIP_TEXTS.length) openSearchChip(next, nextOpts);
+  return true;
 }
 
 // ── Erweiterte Suche ──────────────────────────────────────────────────────
@@ -8971,7 +9457,18 @@ function syncAdvSearch() {
       q.focus();
       return;
     }
-    if (ev.target === q || ev.target.closest(".chip, .ac-list")) return;
+    // Badges halten den Fokus im Feld (sonst bestaetigte das Verlassen den
+    // offenen Badge, waehrend der Klick schon einen anderen oeffnet). Klick auf
+    // einen getippten Badge (nicht sein ×) oeffnet ihn an seinem Platz.
+    const chip = ev.target.closest(".chip");
+    if (chip) {
+      ev.preventDefault();
+      if (ev.button === 0 && (chip.dataset.qchip !== undefined || chip.dataset.defline !== undefined)
+          && !ev.target.closest(".rm, .sv")
+          && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey) editSearchChipFromClick(chip, ev);
+      return;
+    }
+    if (ev.target === q || ev.target.closest(".ac-list")) return;
     ev.preventDefault();
     q.focus();
   });
@@ -9702,23 +10199,14 @@ function filtered() {
     // die bewusst Schreibvarianten zusammenwirft) -- sonst wuerden "Bootleg"
     // und "BOOTLEG" hier zu einer Gruppe verschmelzen, obwohl Bubble-Leiste,
     // Zusammenfuehrungs-Vorschlaege und die Umbenennen-Aktion sie exakt
-    // auseinanderhalten. Reihenfolge bleibt wie gehabt (Tracknummer, Titel).
+    // auseinanderhalten. Reihenfolge im Album: albumTrackCmp().
     const fallback = r => "￿" + (r.a||"") + " " + (r.t||"");
     const gk = sortKeys(rows, r => albumGroupKeyExact(r) ?? fallback(r));
-    const tk = sortKeys(rows, r => r.t || "");
-    rows.sort((a,b) => {
-      const c = cmpText(gk.get(a), gk.get(b));
-      if (c !== 0) return c;
-      if ((a.tn || 0) !== (b.tn || 0)) {
-        if (!a.tn) return 1;
-        if (!b.tn) return -1;
-        return a.tn - b.tn;
-      }
-      return cmpText(tk.get(a), tk.get(b));
-    });
+    const within = albumTrackCmp(rows, gk);
+    rows.sort((a,b) => cmpText(gk.get(a), gk.get(b)) || within(a, b));
   } else if (state.groupAlbums || albumCoverGrouping(view)) {
     // Gruppe (albumGroupKey(), Discs/Sampler zusammen), darin Disc (exakter Albumname), dann
-    // Tracknummer (0/fehlend ans Gruppenende), dann Titel. Zeilen ohne Album-Tag bekommen einen
+    // albumTrackCmp() (Tracknummer, sonst Jahr, dann Titel). Zeilen ohne Album-Tag bekommen einen
     // eindeutigen Rueckfall-Schluessel ans Ende ("\uffff" sortiert nach jedem Album-Schluessel).
     // Schluessel einmal je Zeile (sortKeys()), nicht je Vergleich.
     // Ist eine Reihenfolge aktiv (Spaltensortierung, Playlist, Fremdliste; sortTrackOrder()),
@@ -9728,9 +10216,9 @@ function filtered() {
     const fallback = r => "\uffff" + (r.a||"").toLowerCase() + " " + (r.t||"").toLowerCase();
     const gk = sortKeys(rows, r => albumGroupKey(r) ?? fallback(r));
     const dk = sortKeys(rows, r => r.al || "");
-    const tk = sortKeys(rows, r => r.t || "");
-    const within = (a, b) =>
-      cmpText(dk.get(a), dk.get(b)) || (a.tn || 1e6) - (b.tn || 1e6) || cmpText(tk.get(a), tk.get(b));
+    // Tracknummer-Regel je Disc (Gruppe + exakter Albumname), siehe albumTrackCmp().
+    const trackCmp = albumTrackCmp(rows, sortKeys(rows, r => gk.get(r) + "\u0001" + dk.get(r)));
+    const within = (a, b) => cmpText(dk.get(a), dk.get(b)) || trackCmp(a, b);
     if (ordered) {
       // Rang je Gruppe = Position ihres ersten Tracks. Verschiedene Gruppen haben dadurch nie
       // denselben Rang, ihre Zeilen koennen sich nicht mischen (auch bei gleichem Zeitstempel
@@ -9763,25 +10251,15 @@ function filtered() {
       cmpText(gk.get(a), gk.get(b)) || cmpText(ak.get(a), ak.get(b)) || cmpText(tk.get(a), tk.get(b)));
   } else if (view.id === "grp:artist") {
     // "Aufraeumen"-Liste Interpret: Gruppierung nach Interpret EXAKT (siehe
-    // grp:genre oben), innerhalb der Gruppe nach Album dann Tracknummer dann
-    // Titel (Diskografie-Ansicht, analog zur Album-Sortierung).
+    // grp:genre oben), innerhalb der Gruppe nach Album, darin albumTrackCmp()
+    // (Diskografie-Ansicht, analog zur Album-Sortierung).
     // Kein trim() -- siehe grp:genre oben.
     const fallback = r => "￿" + (r.t||"").toLowerCase();
     const gk = sortKeys(rows, r => r.a || fallback(r));
     const alk = sortKeys(rows, r => (r.al||"").toLowerCase());
-    const tk = sortKeys(rows, r => r.t || "");
-    rows.sort((a,b) => {
-      const c = cmpText(gk.get(a), gk.get(b));
-      if (c !== 0) return c;
-      const c2 = cmpText(alk.get(a), alk.get(b));
-      if (c2 !== 0) return c2;
-      if ((a.tn || 0) !== (b.tn || 0)) {
-        if (!a.tn) return 1;
-        if (!b.tn) return -1;
-        return a.tn - b.tn;
-      }
-      return cmpText(tk.get(a), tk.get(b));
-    });
+    const within = albumTrackCmp(rows, sortKeys(rows, r => gk.get(r) + "\u0001" + alk.get(r)));
+    rows.sort((a,b) =>
+      cmpText(gk.get(a), gk.get(b)) || cmpText(alk.get(a), alk.get(b)) || within(a, b));
   } else if (!state.sort && view.id === "tag_issues" && state.tagIssueFilter === "duplicate_cover") {
     // "Doppeltes Cover": gleiche Bilder nebeneinander, dann nach Album.
     const ck = sortKeys(rows, r => r.ch || "");
@@ -9830,9 +10308,11 @@ function sortTrackOrder(rows, view) {
     const keys = sortKeys(rows, val);
     const textual = rows.length > 0 && typeof keys.get(rows[0]) === "string";
     const dir = state.dir;
+    // Spalte Album: innerhalb eines Albums immer albumTrackCmp() (unabhaengig von der Richtung).
+    const tie = k === "al" ? albumTrackCmp(rows, keys) : () => 0;
     rows.sort(textual
-      ? ((a,b) => cmpText(keys.get(a), keys.get(b)) * dir)
-      : ((a,b) => (keys.get(a) - keys.get(b)) * dir));
+      ? ((a,b) => cmpText(keys.get(a), keys.get(b)) * dir || tie(a, b))
+      : ((a,b) => (keys.get(a) - keys.get(b)) * dir || tie(a, b)));
   } else if (view.ext) {
     // Reihenfolge, wie Music.app bzw. Rekordbox sie fuehren.
     const entry = EXT_CONTENTS.get(view.extKey);
@@ -15530,13 +16010,25 @@ function refreshDefaultFilters() {
   // parseSearchQuery() erwartet bereits kleingeschriebenen Text (siehe
   // Kommentar dort) -- anders als state.q (schon per oninput lowercased)
   // kommt der Einstellungen-Text roh vom Textarea, deshalb hier explizit.
-  const {free, filters} = parseSearchQuery(DEFAULT_SEARCH_FILTERS.join(" ").toLowerCase());
-  // Elemente ohne "/Parameter" (reiner Freitext) verlangen wie im Suchfeld
-  // selbst einfach, dass Kuenstler+Titel+Pfad sie enthalten -- je Element ein
-  // eigener Chip, damit sich einzelne per × abschalten lassen.
-  for (const el of free) filters.push({kind: "contains", values: el.values, raw: valuesLabel(el.values)});
+  // Je Zeile einzeln geparst: jeder Chip kennt seine Zeile (defaultLine), der
+  // durchgestrichene Speichern-Knopf entfernt genau diese Zeile wieder.
+  const filters = [];
+  DEFAULT_SEARCH_FILTERS.forEach((line, n) => {
+    const parsed = parseSearchQuery(String(line).toLowerCase());
+    const own = parsed.filters.map(f => ({...f}));
+    // Elemente ohne "/Parameter" (reiner Freitext) verlangen wie im Suchfeld
+    // selbst einfach, dass Kuenstler+Titel+Pfad sie enthalten -- je Element ein
+    // eigener Chip, damit sich einzelne per × abschalten lassen.
+    for (const el of parsed.free) own.push({kind: "contains", values: el.values, raw: valuesLabel(el.values)});
+    own.forEach((f, k) => {
+      f.defaultLine = n;
+      f.hideKey = `${String(line).trim().replace(/\s+/g, " ").toLowerCase()}\u0000${k}`;
+      filters.push(f);
+    });
+  });
   filters.forEach((f, i) => { f.defaultId = i; });
-  ACTIVE_DEFAULT_FILTERS = filters.filter(f => !state.disabledDefaults.has(f.defaultId));
+  ACTIVE_DEFAULT_FILTERS = filters.filter(f => !state.disabledDefaults.has(f.hideKey)
+    && !(SEARCH_EDIT_DEFAULT && DEFAULT_SEARCH_FILTERS[f.defaultLine] === SEARCH_EDIT_DEFAULT.old));
 }
 
 async function openInApp(url, path, btn) {
@@ -18788,10 +19280,8 @@ async function postSettings(url, body) {
       ? data.values.search_autocomplete_min_chars : 3;
     DEFAULT_SEARCH_FILTERS = Array.isArray(data.values.default_search_filters)
       ? data.values.default_search_filters : [];
-    // Eine Aenderung hier macht Sitzungs-Deaktivierungen (state.disabledDefaults)
-    // wertlos -- die Filterliste wird komplett neu gebaut und vergibt neue
-    // defaultId's, siehe refreshDefaultFilters().
-    state.disabledDefaults = new Set();
+    // Sitzungs-Deaktivierungen (state.disabledDefaults) haengen am Zeilentext:
+    // unveraenderte Zeilen bleiben ausgeblendet, geaenderte erscheinen wieder.
     refreshDefaultFilters();
     renderSettings();
     render();
@@ -22143,6 +22633,9 @@ var NEW_FILES = {count: 0, paths: [], waiting: 0, reconciling: false};
 var NEW_FILES_TIMER = null;
 var NEW_FILES_BUSY = false;
 var NEW_FILES_HIDDEN = "";              // Hinweis weggeklickt fuer diesen Stand
+// Letzte gesehene Nummer der Hintergrund-Zuordnung (server._NewFilesRelinker):
+// verschobene/umbenannte Dateien ordnet der Server zu, BEVOR sie als neu gelten.
+var NEW_FILES_RELINK_SEQ = null;
 const NEW_FILES_POLL_MS = 15000;        // nichts in Arbeit
 const NEW_FILES_POLL_FAST_MS = 3000;    // Datei wird noch geschrieben / Abgleich laeuft
 const NEW_FILES_BATCH = 4;              // Dateien je Anfrage (Fortschritt "x von y")
@@ -22152,9 +22645,15 @@ async function pollNewFiles() {
   NEW_FILES_TIMER = null;
   if (!apiMode) return;
   try {
-    const d = await fetch("/api/new-files", {cache: "no-store"}).then(r => r.json());
+    const url = NEW_FILES_RELINK_SEQ == null ? "/api/new-files"
+      : `/api/new-files?since=${NEW_FILES_RELINK_SEQ}`;
+    const d = await fetch(url, {cache: "no-store"}).then(r => r.json());
     // Auch bei abgeschaltetem Beobachter: der Scan merkt neue Dateien vor.
-    if (d.ok) NEW_FILES = d;
+    if (d.ok) {
+      NEW_FILES = d;
+      if (typeof d.relinked_seq === "number") NEW_FILES_RELINK_SEQ = d.relinked_seq;
+      if (d.relinked && d.relinked.length) adoptRelinkedNewFiles(d.relinked);
+    }
   } catch { /* Stand bleibt */ }
   renderNewFiles();
   // Im Hintergrund-Tab nicht weiter fragen, visibilitychange holt es nach.
@@ -22165,6 +22664,15 @@ async function pollNewFiles() {
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && apiMode && !NEW_FILES_TIMER) pollNewFiles();
 });
+
+// Vom Server im Hintergrund wieder zugeordnete Dateien (umbenannt/verschoben):
+// Zeilen auf den neuen Pfad ziehen, gruener Hinweis mit eigener Zahl.
+function adoptRelinkedNewFiles(moved) {
+  if (!applyMovedPaths(moved)) return;
+  clearUndoStacks();
+  updateCards(); render();
+  note(t(moved.length === 1 ? "newfiles.relinked_one" : "newfiles.relinked", {count: moved.length}));
+}
 
 function newFilesKey() { return `${NEW_FILES.count}|${NEW_FILES.paths[0] || ""}`; }
 
@@ -22305,11 +22813,14 @@ async function ingestNewFiles(paths, steps) {
   // Abschluss nur als gruener Toast (Nutzervorgabe), keine Zusammenfassung unter dem Titel.
   if (idx.length || relinked) {
     renderTree();
-    const n = idx.length + relinked;
+    // Aufgenommen und wieder zugeordnet getrennt melden: eine umbenannte Datei
+    // ist kein neuer Track.
+    const n = idx.length;
+    if (relinked) note(t(relinked === 1 ? "newfiles.relinked_one" : "newfiles.relinked", {count: relinked}));
     // Vorzeitig beendet (Abbruch, Fehler, Scan gestartet): nie "fertig" melden.
     if (stopped === "cancel") note(t("ingest.done_cancelled", {count: n, rest: total - done}), "soft");
     else if (stopped) note(t("ingest.done_partial", {count: n, rest: total - done}), "soft");
-    else note(t(n === 1 ? "ingest.done_toast_one" : "ingest.done_toast", {count: n}));
+    else if (n || !relinked) note(t(n === 1 ? "ingest.done_toast_one" : "ingest.done_toast", {count: n}));
     // Grid/Phrasen der Tracks, die Rekordbox schon kennt, uebernehmen (wie nach
     // dem Rekordbox-Abgleich, gridstore.SeedJob). Liest nur.
     if (inRb > 0) runGridSeed();

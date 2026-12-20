@@ -160,6 +160,9 @@
              den Badge, solange #searchBox.pending gesetzt ist (syncSearchPendingUi());
              sonst display:contents, das Feld verhaelt sich wie ohne Huelle. -->
         <span id="searchPend" class="searchpend"><span class="pendlabel" hidden></span><input type="search" id="q" data-i18n-placeholder="filter.search_placeholder" placeholder="Suche in Artist, Titel, Dateiname, Pfad … (z. B. /Künstler SGT — siehe Suchhilfe)"><span class="pendrm" aria-hidden="true">×</span></span>
+        <!-- Badges hinter dem Feld, solange ein Badge an seinem Platz bearbeitet wird
+             (SEARCH_EDIT_AT, renderSearchChips()); sonst leer. -->
+        <div id="searchChipsAfter" class="chipsrow searchchips"></div>
         <span id="searchResultCount" class="searchcount"></span>
         <ul id="searchAcList" class="ac-list" style="display:none"></ul>
       </div>
@@ -239,6 +242,7 @@
       „/NO“ verneint immer nur das direkt folgende Element — ein Wort, eine Phrase, eine
       Klammergruppe oder einen ganzen Parameter („/NO /GENRE Acapella“). Ein Parameter ohne
       folgenden Wert wird ignoriert.</p>
+    <p class="confirmnote" data-i18n="search.help.badges"></p>
     <div id="searchHelpBody" class="searchhelplist"></div>
     <div class="confirmbtns">
       <button class="act" id="searchHelpClose" data-i18n="action.close">Schließen</button>

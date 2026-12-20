@@ -179,7 +179,9 @@ GROUPS = [
                      "angewendet (UND-verknüpft) und als eigene, andersfarbige "
                      "Chips unter der Suchleiste angezeigt. Ein Klick auf × "
                      "dort blendet einen Filter nur für die aktuelle Sitzung "
-                     "aus — dauerhaft entfernen geht nur hier."},
+                     "aus. Das Speichern-Symbol an einem Such-Badge trägt ihn "
+                     "hier ein, das durchgestrichene an einem Standardfilter "
+                     "entfernt ihn."},
         ],
     },
     {
@@ -1382,6 +1384,59 @@ def validate_replace_rules(items: list) -> list[dict]:
         if len(clean) > MAX_REPLACE_RULES:
             raise ValueError(f"Höchstens {MAX_REPLACE_RULES} Regeln.")
     return clean
+
+
+class StaleSearchFilterError(ValueError):
+    """Die zu ersetzende Zeile gibt es nicht mehr (inzwischen anderswo
+    geaendert). lines = aktueller Stand, den der Client uebernimmt."""
+
+    def __init__(self, lines: list[str]):
+        super().__init__("Standard-Suchfilter wurde inzwischen geändert")
+        self.lines = lines
+
+
+def save_default_search_filter(add=None, remove=None, replace=None) -> list[str]:
+    """Einen Standard-Suchfilter (eine Zeile, Syntax wie das Suchfeld) aus dem
+    Suchfeld heraus speichern bzw. entfernen (Speichern-Knopf an einem Badge).
+    Einzelne Aenderung statt der ganzen Liste: ein zweites Fenster mit altem
+    Stand ueberschreibt so keine Eintraege. Doppelte Zeilen werden nicht
+    angelegt; Vergleich ohne Gross/Klein (die Suche kennt keinen).
+    replace = {old, new}: Zeile an ihrem Platz ersetzen (Bearbeiten eines
+    gespeicherten Badges); gibt es die neue schon, faellt die alte nur weg.
+    Fehlt die alte Zeile inzwischen (zweites Fenster mit altem Stand), wird
+    nichts geschrieben: StaleSearchFilterError mit dem aktuellen Stand --
+    sonst entstuende aus einer Bearbeitung ein zusaetzlicher Filter."""
+    with _LOCAL_LOCK:
+        lines = [str(x).strip() for x in (cfgmod.load().get("default_search_filters") or [])
+                 if str(x).strip()]
+        key = lambda s: " ".join(s.split()).casefold()
+        if isinstance(replace, dict):
+            old = key(str(replace.get("old") or ""))
+            text = " ".join(str(replace.get("new") or "").split())
+            if not text:
+                raise ValueError("Leerer Suchfilter")
+            if len(text) > 2000:
+                raise ValueError("Suchfilter zu lang")
+            at = next((n for n, x in enumerate(lines) if key(x) == old), None)
+            if at is None:
+                raise StaleSearchFilterError(lines)
+            if any(key(x) == key(text) for n, x in enumerate(lines) if n != at):
+                lines = [x for n, x in enumerate(lines) if n != at]
+            else:
+                lines[at] = text
+        if remove is not None:
+            gone = key(str(remove))
+            lines = [x for x in lines if key(x) != gone]
+        if add is not None:
+            text = " ".join(str(add).split())
+            if not text:
+                raise ValueError("Leerer Suchfilter")
+            if len(text) > 2000:
+                raise ValueError("Suchfilter zu lang")
+            if all(key(x) != key(text) for x in lines):
+                lines.append(text)
+        _write_local({"default_search_filters": lines})
+    return lines
 
 
 def save_replace_rules(items: list) -> list[dict]:

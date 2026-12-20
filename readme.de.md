@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <b>Das Tool analysiert und korrigiert Bitraten, bearbeitet ID3-Tags und bietet eine Rekordbox-Anbindung inklusive Auto-Relocate sowie Hot-Cue-Anzeige.  Zudem umfasst es eine DJ-Ansicht mit Beatgrid-, Phrasen- und Cue-Editor samt Auto Cue und Rekordbox-Abgleich, eine lokale Stem-Trennung, einen Playlist-Generator, eine Duplikatsuche, einen MP3-, AAC- und AIFF-Konverter, Merk-, Play- und Smart-Playlists, Statistiken, ein Genre-, Album- und Künstler-Clean-up sowie einen Mediaplayer.</b>
+  <b>Das Tool analysiert und korrigiert Bitraten, bearbeitet ID3-Tags, erkennt neue Dateien in deinen Musikordnern von selbst und bietet eine Anbindung an Music.app und Rekordbox inklusive Auto-Relocate. Zudem umfasst es eine DJ-Ansicht mit Beatgrid-, Phrasen- und Cue-Editor samt Auto Cue und Rekordbox-Abgleich, eine lokale Stem-Trennung, einen Playlist-Generator, eine Duplikatsuche, einen MP3-, AAC- und AIFF-Konverter, Merk-, Play- und Smart-Playlists, Statistiken, ein Genre-, Album- und Künstler-Clean-up sowie einen Mediaplayer.</b>
 </p>
 
 > **Hinweis zur Sprache:** Die Dokumentation wird zweisprachig gepflegt. Diese Datei und das [Handbuch](manual.de.md) sind die deutschen Fassungen; [readme.md](readme.md) und [manual.md](manual.md) sind die englischen (Standard online).
@@ -29,13 +29,13 @@
 ## Warum TrackTab?
 Apple Music, ID3-Tag-Editor, Mixed In Key und Rekordbox – die Pflege meiner Musiksammlung glich einem ständigen App-Wechsel. Das Ergebnis: Fehler, verlorene Dateipfade und keine Transparenz darüber, was eigentlich schon in Rekordbox gelandet war.
 
-Deshalb habe ich mit Claude.ai TrackTab entwickelt. TrackTab hat zahlreichen Features um neue Tracks zu analysieren, die Qualität zu prüfen, sauber umzubenennen und die Bibliothek aktuell und ordentlich zu halten.
+Deshalb habe ich mit Claude.ai TrackTab entwickelt. TrackTab hat zahlreiche Features, um neue Tracks zu analysieren, die Qualität zu prüfen, sauber umzubenennen und die Bibliothek aktuell und ordentlich zu halten.
 
-TrackTab ist flexibel – ob mit oder ohne Apple-Music.app, Rekordbox oder Mixed in Key - kann es jeden Unterstützen der seine Musiksammlung verwalten möchte. 
+TrackTab ist flexibel – ob mit oder ohne Apple Music.app, Rekordbox oder Mixed In Key – es unterstützt jeden, der seine Musiksammlung verwalten möchte.
 
 
 ## Wie funktioniert TrackTab?
-TrackTab läuft vollständig auf deinem Rechner im Browser deiner Wahl (vorzugsweise Safari) und benötigt keine Internetverbindung. Es kann sowohl mit als auch ohne die Apple Music App, Rekordbox oder Mixed In Key verwendet werden.
+TrackTab läuft vollständig auf deinem Rechner im Browser deiner Wahl (vorzugsweise Safari) und benötigt keine Internetverbindung.
 ___
 
 ## Screenshot
@@ -67,9 +67,29 @@ Weitere Screenshots zu allen Funktionen im [Handbuch](manual.de.md).
 ## Funktionen
 
 <details>
+<summary><b>Neue Dateien & Bibliothek scannen</b> — neue Tracks erkennen, aufnehmen, Verschobenes wiederfinden</summary>
+
+TrackTab bemerkt neue Audiodateien in deinen Musikordnern von selbst (Käufe aus iTunes, von Hand hineingelegte Tracks), auch solche, die dazukamen, während TrackTab geschlossen war. Ein Hinweis nennt die Anzahl; **Aufnehmen** misst nur diese Dateien (Cutoff, Lautheit, BPM & Tonart, Genre), fügt fehlende zu Music.app hinzu, sieht in Rekordbox nach und übernimmt fehlende Cover aus Music.app.
+
+„Bibliothek scannen“ hat drei Reiter: **Neue Dateien**, **Update** (Geändertes messen, fehlende Messungen nachholen) und **Vollständig** (alles neu messen). Verschobene oder umbenannte Dateien werden dabei wiedergefunden, statt als neuer Track plus „Datei fehlt“ aufzutauchen — Playlisten, Cues, Messungen und Rekordbox-Zuordnung ziehen mit.
+
+→ [Details im Handbuch](manual.de.md#bibliothek-scannen) · [Screenshot](docs/008-scan-bibliothek.png)
+
+</details>
+
+<details>
+<summary><b>Einzelprüfung neuer Dateien</b> — Dateien prüfen, bevor sie in die Bibliothek kommen</summary>
+
+Dateien außerhalb der Bibliothek lassen sich öffnen, messen, taggen, umbenennen, konvertieren und danach in Music.app importieren. Jede geöffnete Datei wird gleich mit der Bibliothek verglichen: liegt dort schon eine Kopie, trägt die Zeile das Etikett **Bereits in Bibliothek** (gleicher Ton) bzw. **Bereits in Bibliothek?** (Interpret, Titel und Länge passen).
+
+→ [Details im Handbuch](manual.de.md#einzelprüfung-von-neuen-dateien-nicht-in-der-mediathek) · [Screenshot](docs/017-einzelpruefung.png)
+
+</details>
+
+<details>
 <summary><b>DJ-Ansicht</b> — Beatgrid, Rampen, Phrasen, Cues, Rekordbox-Abgleich</summary>
 
-Eigene Ansicht für TrackTab-, Music- und Rekordbox-Listen: Hot Cues, Memory Cues, lückenlose Loops, Beatgrid (inkl. Tempowechsel und Rampen für Transition-Tracks) und Phrasen bearbeiten, ähnlich wie in Rekordbox. Tempo, Takt und Phrasen (Intro, Up/Verse, Down/Bridge, Chorus, Outro) erkennt TrackTab auch selbst, ohne Rekordbox: mit festem Tempo, mit Tempowechseln oder automatisch, mit Rückgängig und Tastenkürzeln. Speichert in der eigenen Datenbank; Abgleich mit Rekordbox in beide Richtungen auf Knopfdruck, vor dem Schreiben mit Rückfrage und Sicherung. Waveform-Quelle, -Farbe und Metronom-Klang sind einstellbar. Die eigene Erkennung läuft nur auf Apple-Silicon-Macs ab macOS 14; vorhandene Rekordbox-Daten haben auf Wunsch Vorrang.
+Eigene Ansicht für TrackTab-, Music- und Rekordbox-Listen: Hot Cues, Memory Cues, lückenlose Loops, Beatgrid (inkl. Tempowechsel und Rampen für Transition-Tracks) und Phrasen bearbeiten, ähnlich wie in Rekordbox. Tempo, Takt und Phrasen (Intro, Up/Verse, Down/Bridge, Chorus, Outro) erkennt TrackTab auch selbst, ohne Rekordbox: mit festem Tempo, mit Tempowechseln oder automatisch, mit Rückgängig und Tastenkürzeln. Eine Vocal-Leiste zeigt, wo im Track gesungen wird (aus Rekordbox oder per eigener Acapella-Analyse). Speichert in der eigenen Datenbank; Abgleich mit Rekordbox in beide Richtungen auf Knopfdruck, bei Abweichungen mit Vorschau beider Stände, vor dem Schreiben mit Rückfrage und Sicherung. Waveform-Quelle, -Farbe und Metronom-Klang sind einstellbar. Die eigene Erkennung läuft nur auf Apple-Silicon-Macs ab macOS 14; vorhandene Rekordbox-Daten haben auf Wunsch Vorrang.
 
 → [Details im Handbuch](manual.de.md#dj-ansicht) · [Beatgrid & Phrasen](manual.de.md#beatgrid-und-phrasen) · [Screenshot](docs/031-dj-ansicht.png) · [Screenshot: Rampe](docs/030-dj-ansicht-ramp.png) · [Screenshot: Rekordbox schreiben](docs/034-rekordbox-schreiben.png) · [Screenshot: Einstellungen](docs/040-dj-ansicht-settings.png)
 
@@ -91,18 +111,9 @@ Titel, Interpret, Album, Albumkünstler, Komponist, Genre, Jahr, BPM, Tonart, Ko
 
 Über einen Klick können anhand des Dateinamens passende Online-Vorschläge von iTunes, Deezer und MusicBrainz abgerufen und übernommen werden. Alternativ ist auch eine manuelle Suche möglich.
 
-Die Änderungen werden direkt in die Datei geschrieben und anschließend mit der Music.app-Mediathek synchronisiert.
+Die Änderungen werden direkt in die Datei geschrieben und anschließend mit der Music.app-Mediathek synchronisiert. Mehrere Tracks lassen sich auf einmal taggen (wie in Music.app). **Suchen & Ersetzen** ändert Begriffe in vielen Tags gleichzeitig mit Vorschau; als Ersetzungsregel gespeichert, meldet TrackTab künftige Treffer selbst.
 
-→ [Details im Handbuch](manual.de.md#tags-bearbeiten) · [Screenshot](docs/006-metadaten-edit.png) · [Screenshot: Genre-Vorschläge](docs/027-genre-vorschlag.png)
-
-</details>
-
-<details>
-<summary><b>Metadaten-Mehrfachbearbeitung</b> — viele Tracks auf einmal taggen</summary>
-
-Mehrere Tracks auf einmal taggen (analog zur Funktionsweise der Music.app).
-
-→ [Details im Handbuch](manual.de.md#tags-bearbeiten)
+→ [Details im Handbuch](manual.de.md#tags-bearbeiten) · [Suchen & Ersetzen](manual.de.md#suchen--ersetzen) · [Screenshot](docs/006-metadaten-edit.png) · [Screenshot: Genre-Vorschläge](docs/027-genre-vorschlag.png)
 
 </details>
 
@@ -127,7 +138,7 @@ Misst Tempo und Tonart direkt aus dem Audio (lokal, ohne Mixed In Key) und schre
 <details>
 <summary><b>Genre, Stimmung & Energie</b> — Stil, Stimmung und Energie lokal erkennen</summary>
 
-Erkennt den Stil eines Tracks (400 Discogs-Stile, z. B. „Electro House 69 %“), seine Stimmung (aggressiv, fröhlich, Party, entspannt, traurig plus DJ-Stimmungen wie energiegeladen, deep, düster, melodisch) und eine Energie von 1–10 — lokal mit den [Essentia-Modellen](https://essentia.upf.edu/models.html) der MTG, ohne Upload. Genre-Vorschläge erscheinen im Tags-Dialog zum Übernehmen per Klick, Energie und Stimmung als eigene Spalten. Auf Wunsch landen Energie (im Kommentar) und Stimmung (Mood-Tag) auch in der Datei. Nur auf Apple-Silicon-Macs ab macOS 14; Modelle unter CC BY-NC-SA 4.0 (nicht-kommerziell).
+Erkennt den Stil eines Tracks (400 Discogs-Stile, z. B. „Electro House 69 %“), seine Stimmung (aggressiv, fröhlich, Party, entspannt, traurig plus DJ-Stimmungen wie energiegeladen, deep, düster, melodisch) und eine Energie von 1–10 — lokal mit den [Essentia-Modellen](https://essentia.upf.edu/models.html) der MTG, ohne Upload. Genre-Vorschläge erscheinen im Tags-Dialog zum Übernehmen per Klick, Energie und Stimmung als eigene Spalten; dazu kommen eigene Tags, im selben Feld wie die Stimmungen. Auf Wunsch landen Energie (im Kommentar) sowie Stimmung und eigene Tags (Mood-Feld) auch in der Datei. Nur auf Apple-Silicon-Macs ab macOS 14; Modelle unter CC BY-NC-SA 4.0 (nicht-kommerziell).
 
 → [Details im Handbuch](manual.de.md#genre-stimmung-und-energie) · [Screenshot: Genre-Vorschläge](docs/027-genre-vorschlag.png)
 
@@ -143,9 +154,9 @@ Setzt Hot und Memory Cues eines Tracks selbst (Break 1, Build, Drop, Intro, Outr
 </details>
 
 <details>
-<summary><b>Duplikate finden</b> — doppelte Tracks per Hash oder Interpret + Titel + Dauer</summary>
+<summary><b>Duplikate finden</b> — doppelte Tracks per Audio-Abgleich oder Interpret + Titel + Dauer</summary>
 
-Identifiziert doppelte Tracks anhand des gleichen Datei-Hashes oder der Kombination aus *Interpret + Titel + Dauer* (z. B. derselbe Song einmal als MP3 und einmal als FLAC).
+Identifiziert doppelte Tracks am gleichen Ton (auch wenn sich die Tags unterscheiden) oder an der Kombination aus *Interpret + Titel + Dauer* (z. B. derselbe Song einmal als MP3 und einmal als FLAC). Die beste Kopie ist zum Behalten vorgewählt.
 
 → [Details im Handbuch](manual.de.md#die-seitenleiste) · [Screenshot](docs/014-duplikate.png)
 
@@ -154,7 +165,7 @@ Identifiziert doppelte Tracks anhand des gleichen Datei-Hashes oder der Kombinat
 <details>
 <summary><b>Playlist-Generator</b> — Sets entlang einer Energiekurve bauen</summary>
 
-Baut ein Set entlang einer ziehbaren Energiekurve. Dazu kommen Stimmungsregler (Düster, Deep, Groovy, Melodisch …), Übergangsregeln für BPM (±0/±3, halbes/doppeltes Tempo) und Tonart (Camelot locker/streng) sowie ein Liederpool, der wie die Suche funktioniert (z. B. `/Genre House /BPM 120-128 /Add 30d`, auch als Eingabefelder über „Erweitert“), plus Quell-Playlist. Gesperrte Slots bleiben beim Neu-Würfeln stehen. Das Ergebnis ist eine echte Playlist (M3U-Export, Ziehen auf andere Listen). Braucht die Genre-/Stimmungsanalyse.
+Baut ein Set entlang einer ziehbaren Energiekurve. Dazu kommen Stimmungsregler (Düster, Deep, Groovy, Melodisch …), Übergangsregeln für BPM (±0/±3, halbes/doppeltes Tempo) und Tonart (Camelot locker/streng) sowie ein Liederpool, der wie die Suche funktioniert (z. B. `/Genre House /BPM 120-128 /Add 30d`, auch als Eingabefelder über „Erweitert“), plus Quell-Playlist. Gesperrte Slots bleiben beim Neu-Würfeln stehen; die geschätzte Set-Spielzeit steht dabei. Das Ergebnis ist eine echte Playlist (M3U-Export, Ziehen auf andere Listen). Braucht die Genre-/Stimmungsanalyse.
 
 → [Details im Handbuch](manual.de.md#playlist-generator) · [Screenshot: Einstellungen](docs/036-playlist-builder.png) · [Screenshot: Ergebnis](docs/037-playlist-builder-output.png)
 
@@ -172,7 +183,7 @@ Durchsucht die gesamte Bibliothek mit gezielter Eingrenzung über Kategorien und
 <details>
 <summary><b>Smart Playlists</b> — regelbasierte Listen wie in Apple Music</summary>
 
-Regelbasierte Listen nach dem Vorbild von Apple Music: „entspricht allen/beliebigen" Regeln über Status, Format, Cutoff, BPM, Tonart, Jahr, Lautheit, Dateigröße, Music.app- und Rekordbox-Präsenz und mehr, mit Begrenzung auf Anzahl, Spielzeit oder Speichergröße. Berechnet beim Start und beim Anklicken der Liste, mit Live-Vorschau im Regel-Editor.
+Regelbasierte Listen nach dem Vorbild von Apple Music: „entspricht allen/beliebigen" Regeln über Status, Format, Cutoff, BPM, Tonart, Jahr, Lautheit, Dateigröße, Anzahl Hot/Memory Cues, Music.app- und Rekordbox-Präsenz und mehr, mit Begrenzung auf Anzahl, Spielzeit oder Speichergröße. Berechnet beim Start und beim Anklicken der Liste, mit Live-Vorschau im Regel-Editor.
 
 → [Details im Handbuch](manual.de.md#smart-playlists) · [Screenshot](docs/007-playlist-smart-regeln.png)
 
@@ -192,18 +203,11 @@ Direktes Umkodieren auf die gemessene Bitrate oder manuelles eingeben der gewün
 </details>
 
 <details>
-<summary><b>Apple Music / iTunes</b> — zeigt, was schon in Music.app liegt</summary>
+<summary><b>Music.app & Rekordbox abgleichen</b> — was wo liegt, Pfade und Tags im Gleichschritt</summary>
 
-Zeigt pro Track an, ob er bereits in der Music.app-Bibliothek geführt wird.
+Zeigt pro Track, ob er schon in Music.app bzw. [Rekordbox](https://rekordbox.com/de/) liegt. Abgeglichen wird über das „…“-Menü des jeweiligen Asts im Seitenbaum: „Mit Music.app abgleichen“ räumt Einträge ohne Datei und doppelte Einträge auf, „Mit Rekordbox abgleichen“ liest Sammlung, Beatgrid, Phrasen und Cues (nur lesend). Benennt Music.app eine Datei nach einer Tag-Änderung um, zieht TrackTab den Pfad in TrackTab und Rekordbox nach. Geschrieben wird gesammelt über „Nach Rekordbox schreiben …“: vorgemerkte Änderungen, abweichende Metadaten und verschobene Dateien.
 
-</details>
-
-<details>
-<summary><b>Rekordbox</b> — zeigt, was schon in Rekordbox liegt</summary>
-
-Zeigt pro Track an, ob er bereits in der [Rekordbox](https://rekordbox.com/de/)-Bibliothek vorhanden ist. Ein eigener Abgleich („Mit Rekordbox abgleichen“ im Menü des Rekordbox-Asts) aktualisiert dieses Zeichen und findet verschobene Dateien wieder.
-
-→ [Details im Handbuch](manual.de.md#bibliothek-scannen) · [Screenshot](docs/010-rekordbox-scan.png)
+→ [Rekordbox abgleichen](manual.de.md#rekordbox-abgleichen) · [Music.app abgleichen](manual.de.md#musicapp-abgleichen) · [Screenshot](docs/010-rekordbox-scan.png)
 
 </details>
 
@@ -245,7 +249,7 @@ Schnellaktionen lassen sich in den Einstellungen individuell festlegen. Die hint
 
 - In [Mixed In Key](https://mixedinkey.com/) öffnen
 - Im [Audio-Editor öffnen](technical_functions.de.md#im-audio-editor-öffnen) (z. B. [iZotope RX](https://www.izotope.com/products/rx-advanced), [Audacity](https://www.audacityteam.org/) )
-- In der eingestellten DAW öffnen (z. B. [Logic](https://www.apple.com/de/logic-pro/), [Abelton](https://www.ableton.com/de/) – nur sichtbar, wenn konfiguriert)
+- In der eingestellten DAW öffnen (z. B. [Logic](https://www.apple.com/de/logic-pro/), [Ableton](https://www.ableton.com/de/) – nur sichtbar, wenn konfiguriert)
 - Der ausgewählte Track wird direkt auf den hinterlegten Plattformen gesucht, jede Suchseite mit ihrem Favicon als Icon. Standardmäßig stehen Beatport, SoundCloud, DJ City und Zip DJ zur Verfügung. Weitere Plattformen können jederzeit in den Einstellungen hinzugefügt werden.
 
 → [Details im Handbuch](manual.de.md#die-buttonleiste)
@@ -255,7 +259,7 @@ Schnellaktionen lassen sich in den Einstellungen individuell festlegen. Die hint
 <details>
 <summary><b>Playlisten & Ordner</b> — eigene Playlisten und verschachtelte Ordner</summary>
 
-Seitenleiste mit Listen-Baum, in der Breite verstellbar und in beiden Ansichten gleich. Eigene Playlisten und verschachtelte Ordner, Tracks per Drag & Drop oder über einen Auswahldialog hinein, freie Reihenfolge per Ziehen, Rückgängig/Wiederherstellen je Playlist (auch Cmd+Z), Duplizieren, Warteschlange und M3U8-Export je Liste.
+Seitenleiste mit Listen-Baum, in der Breite verstellbar und in beiden Ansichten gleich. Eigene Playlisten und verschachtelte Ordner, Tracks per Drag & Drop oder über einen Auswahldialog hinein, freie Reihenfolge per Ziehen, Rückgängig/Wiederherstellen je Playlist (auch Cmd+Z), Duplizieren und Warteschlange. Export als **CSV** und **M3U8** aus ganzen Listen, Filterungen oder einzelnen Tracks.
 
 → [Details im Handbuch](manual.de.md#playlisten-und-ordner) · [Screenshot](docs/015-neue-plalist.png)
 
@@ -271,9 +275,9 @@ Für jeden Status (Korrekt, Verdächtig, Fake, Unklar, Manuell korrigiert) bring
 </details>
 
 <details>
-<summary><b>Fremde Playlisten lesen</b> — Music.app- und Rekordbox-Playlisten im selben Baum</summary>
+<summary><b>Music.app- & Rekordbox-Playlisten</b> — im selben Baum anzeigen, bearbeiten und verknüpfen</summary>
 
-Playlisten-Bäume aus Music.app und Rekordbox werden im selben Baum angezeigt (schreibgeschützt, Ordner und Smart Playlists inklusive). Tracks, zu denen TrackTab keine Datei hat — Apple-Music-Cloud-Titel oder Dateien außerhalb der gescannten Ordner — stehen an ihrer Stelle in der Liste und sind als solche gekennzeichnet.
+Playlisten-Bäume aus Music.app und Rekordbox stehen im selben Baum (Ordner und Smart Playlists inklusive). Playlisten lassen sich dort anlegen, umbenennen, verschieben und löschen, Tracks per Drag & Drop hineinziehen — neue Rekordbox-Tracks bringen TrackTabs Beatgrid, Phrasen und Cues gleich mit. **Verknüpfte Playlisten** halten eine TrackTab-Liste mit je einer Playlist in Music.app und Rekordbox auf demselben Stand. Tracks ohne Datei in TrackTab (z. B. Apple-Music-Cloud-Titel) stehen an ihrer Stelle und sind gekennzeichnet.
 
 → [Details im Handbuch](manual.de.md#fremde-playlisten) · [Screenshot](docs/021-playlisten-baum.png)
 
@@ -289,9 +293,9 @@ Bis zu 4 eigene Playlisten lassen sich als Merkliste markieren (z. B. „Neu kau
 </details>
 
 <details>
-<summary><b>Ansichten: Bearbeiten & Player</b> — Bearbeiten, Player und Mediaplayer</summary>
+<summary><b>Ansichten: Bearbeiten, Player & DJ</b> — drei Ansichten und ein Mediaplayer</summary>
 
-Umschaltbar zwischen der vollständigen Bearbeiten-Ansicht und einer reduzierten Player-Ansicht fürs reine Anhören. Der Listen-Baum bleibt in beiden Ansichten vollständig bedienbar und behält seine Auswahl. Ein fixer Mediaplayer (Play/Pause, Vor/Zurück, Zufallswiedergabe, Titel-/Listen-Wiederholung, Warteschlange per Drag & Drop) läuft ansichtsübergreifend weiter, inklusive Wellenform-Anzeige mit Hot-Cue-Sprüngen in der Bearbeiten-Ansicht. Spalteneinstellungen werden je Ansicht getrennt gespeichert.
+Umschaltbar zwischen der vollständigen Bearbeiten-Ansicht, einer reduzierten Player-Ansicht fürs reine Anhören und der DJ-Ansicht. Der Listen-Baum bleibt in beiden Ansichten vollständig bedienbar und behält seine Auswahl. Ein fixer Mediaplayer (Play/Pause, Vor/Zurück, Zufallswiedergabe, Titel-/Listen-Wiederholung, Warteschlange per Drag & Drop) läuft ansichtsübergreifend weiter, inklusive Wellenform-Anzeige mit Hot-Cue-Sprüngen in der Bearbeiten-Ansicht.
 
 → [Details im Handbuch](manual.de.md#ansichten-bearbeiten-player-und-dj) · [Screenshot: Player-Ansicht](docs/001-player-view.png) · [Screenshot: Warteschlange](docs/012-warteschlange.png)
 
@@ -300,7 +304,7 @@ Umschaltbar zwischen der vollständigen Bearbeiten-Ansicht und einer reduzierten
 <details>
 <summary><b>Spaltenansichten</b> — Spalten unter eigenen Namen speichern</summary>
 
-Sichtbare Spalten, ihre Reihenfolge und ihre Breite lassen sich unter eigenen Namen speichern und einzelnen Listen zuordnen — jeder Playlist, aber auch „Alle", „Ausgeblendet", den Prüflisten oder den Merklisten. Alle übrigen Listen nutzen den Standard der jeweiligen Ansicht („Standard – Bearbeiten“ bzw. „Standard – Player“).
+Sichtbare Spalten, ihre Reihenfolge und ihre Breite lassen sich unter eigenen Namen speichern und Listen, Ordnern und ganzen Ästen zuordnen — eine Liste übernimmt die Ansicht ihres Ordners, solange sie keine eigene hat. Alle übrigen nutzen den Standard ihrer Ansicht („Bearbeiten“ bzw. „Player“); eigene Standards gibt es für Prüflisten, Auffälligkeiten und Einzelprüfung.
 
 → [Details im Handbuch](manual.de.md#spalten-anpassen)
 
@@ -316,18 +320,9 @@ Die Oberfläche ist auf Deutsch und Englisch verfügbar. Die Sprache lässt sich
 </details>
 
 <details>
-<summary><b>Playlists exportieren</b> — CSV und M3U8</summary>
-
-Export in den Formaten **CSV** und **M3U8** aus ganzen Listen, Filterungen oder einzelnen Tracks — sowie je Playlist über deren Menü.
-
-→ [Details im Handbuch](manual.de.md#playlisten-und-ordner)
-
-</details>
-
-<details>
 <summary><b>Verwaiste Ordner finden & löschen</b> — leere Verzeichnisse aufräumen</summary>
 
-Durchsucht die konfigurierte Bibliotheksordner nach leeren Verzeichnissen (zählt auch als leer, wenn nur eine `.DS_Store`-Datei vorhanden ist) und verschiebt diese nach Rückfrage in den Papierkorb.
+Durchsucht die konfigurierten Bibliotheksordner nach leeren Verzeichnissen (zählt auch als leer, wenn nur eine `.DS_Store`-Datei vorhanden ist) und verschiebt diese nach Rückfrage in den Papierkorb.
 
 → [Details im Handbuch](manual.de.md#verwaiste-ordner)
 
@@ -336,9 +331,9 @@ Durchsucht die konfigurierte Bibliotheksordner nach leeren Verzeichnissen (zähl
 <details>
 <summary><b>Backup</b> — automatische Sicherungen</summary>
 
-Nach jedem Beenden des Tools wird automatisch ein Backup der Bibliothek in einem separaten Ordner erstellt. Aufbewahrt werden die letzten 10 Backups und zusätzlich je eines pro Tag für 7 Tage; ältere werden automatisch entfernt.
+Nach jedem Beenden des Tools wird automatisch ein gepacktes Backup der TrackTab-Datenbank erstellt. Aufbewahrt werden die letzten 10 Backups und zusätzlich je eines pro Tag für 7 Tage; ältere werden automatisch entfernt.
 
-Vor jedem Schreibvorgang in die Rekordbox-Bibliothek wird zusätzlich geprüft, ob Rekordbox geöffnet ist. Ist die Anwendung geschlossen, wird vor dem Schreibvorgang automatisch ein weiteres Backup erstellt. Auch hierbei wird die Anzahl der Backups auf 10 Dateien begrenzt.
+In die Rekordbox-Bibliothek schreibt TrackTab nur, wenn Rekordbox geschlossen ist — und erst nach einem vollständigen Backup der Rekordbox-Datenbank, einmal je Aktion.
 
 → [Details im Handbuch](manual.de.md#backup)
 
@@ -354,7 +349,7 @@ Protokolliert jede durchgeführte Bearbeitung lückenlos in einer Log-Datei pro 
 <details>
 <summary><b>Statistik</b> — Nutzung und Bibliothek in Zahlen</summary>
 
-Jahres-/Monats-Auswertung aus dem Log und der tatsächlichen Hörzeit: Aktionen pro Monat, Gesamt-Wiedergabezeit sowie meistgehörte Titel, Interpreten und Genres. Aus den meistgehörten Titeln lässt sich direkt eine Playlist mit den Top 50 eines Jahres erstellen.
+Zwei Reiter mit Karten und Ring-Diagrammen. **Nutzung:** Auswertung aus dem Log und der tatsächlichen Hörzeit — Aktionen pro Monat, Gesamt-Wiedergabezeit sowie meistgehörte Titel, Interpreten und Genres. **Bibliothek:** Bestand, Verteilung, Zugänge und wie viele Tracks auch in Music.app und Rekordbox liegen. Aus den meistgehörten Titeln lässt sich direkt eine Playlist mit den Top 50 eines Jahres erstellen.
 
 → [Details im Handbuch](manual.de.md#statistik) · [Screenshot: Nutzung](docs/013-statistik.png) · [Screenshot: Bibliothek](docs/013-1-statistik-bib.png) · [Screenshot: Rekordbox](docs/020-statistik-rekordbox.png)
 

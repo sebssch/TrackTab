@@ -19,23 +19,23 @@ Wähle einen der drei Wege — die fertige App ist der einfachste Einstieg, ganz
 Beim ersten Start ist die Bibliothek noch leer. Öffne unter dem Zahnrad-Symbol die [Einstellungen](manual.de.md#einstellungen) und lege mindestens fest:
 
 - **Bibliothek** — deine Musikordner (Gruppe „Bibliothek").
-![Statistik-Dashboard](docs/quickstart/02-1-quick-start-bibliothek-ordner.png)
+![Musikordner](docs/quickstart/02-1-quick-start-bibliothek-ordner.png)
 
 
-- **Externe Programme** — falls du Music.app und/oder Rekordbox nutzt: hier auswählen, damit TrackTab beide abgleichen und Buttons dafür anzeigen kann. Nutzt du Music.app, aktiviere dort zusätzlich „Medienordner automatisch verwalten" und „Beim Hinzufügen zur Mediathek Dateien in den Medienordner kopieren" (Details im [Handbuch](manual.de.md#einstellungen)).
-![Statistik-Dashboard](docs/quickstart/02-2-quick-start-externe-programme.png)
+- **Externe Programme** — falls du Music.app und/oder Rekordbox nutzt: hier auswählen, damit TrackTab beide abgleichen und Buttons dafür anzeigen kann. Nutzt du Music.app, aktiviere dort zusätzlich „Medienordner automatisch verwalten" und „Beim Hinzufügen zur Mediathek Dateien in den Medienordner kopieren". Kopiert Music.app eine neue Datei dorthin, führt TrackTab den Track unter der Kopie und legt das Original in den Papierkorb (Details im [Handbuch](manual.de.md#einstellungen)).
+![Externe Programme](docs/quickstart/02-2-quick-start-externe-programme.png)
 
 ## 3. Verdikt, Lautheit etc. anpassen oder Standard belassen
 
-Die Analyse-Schwellwerte (Cutoff-/Klassengrenzen, LUFS-Referenzbereich) sind ab Werk sinnvoll kalibriert — für den Einstieg reicht es, sie unangetastet zu lassen. Wer will, passt sie in den Gruppen **Analyse** und **Lautheit** an; siehe [Ist die Bitrate korrekt?](manual.de.md#ist-die-bitrate-korrekt) und [Lautheit der Tracks](manual.de.md#lautheit-der-tracks). Änderungen hier wirken erst nach einem erneuten Scan.
+Die Analyse-Schwellwerte (Cutoff-/Klassengrenzen, LUFS-Referenzbereich) sind ab Werk sinnvoll kalibriert — für den Einstieg reicht es, sie unangetastet zu lassen. Wer will, passt sie in den Gruppen **Analyse** und **Lautheit** an; siehe [Ist die Bitrate korrekt?](manual.de.md#ist-die-bitrate-korrekt) und [Lautheit der Tracks](manual.de.md#lautheit-der-tracks). Änderungen hier wirken erst nach einem vollständigen Scan (Tab „Vollständig“).
 
-![Statistik-Dashboard](docs/quickstart/03-quick-start-analyse.png)
+![Analyse-Einstellungen](docs/quickstart/03-quick-start-analyse.png)
 
 ## 4. Bibliothek scannen
 
-Das Datenbank-Symbol oben rechts öffnet „Bibliothek scannen“; der Tab „Update“ analysiert alle noch nicht bekannten oder seither geänderten Dateien in den konfigurierten Musikordnern. Details zu den Scan-Optionen: [Bibliothek scannen](manual.de.md#bibliothek-scannen).
+Sobald die Musikordner eingetragen sind, findet TrackTab die Dateien darin von selbst: Unter dem Titel erscheint „… neue Dateien gefunden“, am Datenbank-Symbol oben rechts ein roter Punkt. **Aufnehmen** (oder ein Klick auf das Datenbank-Symbol) öffnet „Bibliothek scannen“ auf dem Tab **Neue Dateien**, der sie misst und in die Bibliothek aufnimmt. Bei einer großen Bibliothek lohnt es sich, beim ersten Mal nur „Cutoff & Qualität“ zu messen und den Rest später mit dem Tab **Update** nachzuholen — der misst ab dann geänderte Dateien und holt fehlende Messungen nach. Details: [Bibliothek scannen](manual.de.md#bibliothek-scannen).
 
-![Statistik-Dashboard](docs/quickstart/04-quick-start-scan.png)
+![Bibliothek scannen](docs/008-scan-bibliothek.png)
 
 
 ## 5. Loslegen

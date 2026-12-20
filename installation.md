@@ -16,7 +16,11 @@ The easiest variant: a ready-packaged app, no terminal needed. The requirement i
 
 ffmpeg/ffprobe are already included in this variant — unlike section 2, nothing additional has to be installed.
 
-The BPM/key analysis is included in the app (libsonare), as is the genre/mood analysis including models (onnxruntime, Essentia models; requires macOS 14), while the stem separation model (Demucs, ~170 MB) is not included for licensing reasons: it is loaded once in the settings under “Stems”; until then the stem functions are hidden.
+The BPM/key analysis is included in the app (libsonare), as is the genre/mood analysis including models (onnxruntime, Essentia models; requires macOS 14), as are the phrase model for beat grid & phrases and Auto Cue training. The stem separation model (Demucs, ~170 MB) is not included for licensing reasons: it is loaded once in the settings under “Stems”; until then the stem functions are hidden.
+
+Your data (database, settings, backups) lives in `~/Library/Application Support/TrackTab/`, not inside the app. What to do after installing is shown in the [quick start](quickstart.md).
+
+**Updating:** TrackTab reports a new version on GitHub at start-up (can be switched off under Settings → Library and appearance → “Check for updates at startup”). To update, quit TrackTab, open the new `.dmg` and drag `TrackTab.app` into “Applications” as above, replacing the existing app. Your data is kept.
 
 ---
 
@@ -64,6 +68,7 @@ After a new version of the source code, simply run `./build_app.sh` again — th
 - Optional: the Demucs model for stem separation (acapella/instrumental, ~170 MB, uses the same `onnxruntime`). It is loaded in the settings under “Stems” (stored in `models/demucs/` in the data folder, not in the bundle); an existing `vendor/models/demucs/` continues to be used in development mode. Without the model the stem functions are hidden.
 - Auto Cue brings no model with it: every installation trains its own from its own hand-set cues (in the app or with `./run.command autocue-train`, see “Retraining Auto Cue”) or imports one as a ZIP. TrackTab no longer reads a formerly used `vendor/models/autocue/`; if it is still there, it should go, otherwise `build_app.sh` needlessly packs it into the app.
 - Optional: the phrase model `vendor/models/phrases/phrases.onnx` for “Beat grid & phrases” (uses the same `onnxruntime`). It comes from GlideMix (GPL) and is not in the repository (`vendor/` is excluded); `./fetch_models.sh` fetches it once from the GlideMix source archive (download about 70 MB, the model itself 1.2 MB), `./build_app.sh` does this itself. If the file is there, it is packed into the app when building. Without the model the function is hidden.
+- Optional: `libomp` (OpenMP) for Auto Cue training via LightGBM: `brew install libomp`. Without it there is no training; Auto Cue itself still runs.
 - `osascript` (already included in macOS; used for Trash, Finder integration, external programs and dialogs)
 
 ### Setup
@@ -92,10 +97,11 @@ All commands run via `./run.command <command>`:
 | Command | Purpose |
 |---|---|
 | *(none)* | Complete run: analysis, report, browser |
-| `scan` | Analyse the library (incremental — only new/changed files are measured) |
+| `scan` | Analyse the library (incremental — only new/changed files are measured; unlike the “Update” tab in the app, the command adds new files directly) |
 | `scan --limit 200` | Test run over only 200 files |
 | `scan --force` | Ignore the cache, re-measure all files |
 | `scan --prune` | Remove database entries for files that have since been deleted |
+| `scan --genremood` | Afterwards analyse genre, mood and energy for all files without a result and fill in missing BPM/key |
 | `scan --covers` | Cover sync with Music.app only, for all known files without a cover, no re-scan of the audio files |
 | `scan "/path/to/folder"` | Check only a specific folder |
 | `check "/path/file.mp3"` | Check a single file in detail directly in the terminal |
@@ -104,6 +110,7 @@ All commands run via `./run.command <command>`:
 | `serve --port 9000` | Open the web interface on a different port if 8756 is taken |
 | `serve --no-open` | Start the web interface without automatically opening the browser |
 | `reclassify` | Re-derive verdicts from changed settings without measuring the files again |
+| `recheck-tags` | Re-read tags and re-evaluate issues without measuring the files again |
 | `stats` | Show a summary of the verdicts |
 | `calibrate` | Regression check: creates test files from your own library and checks whether the detection recognises them correctly |
 | `backup create` | Create a backup of the analysis data now |

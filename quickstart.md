@@ -22,20 +22,20 @@ On first start the library is still empty. Under the gear icon, open the [settin
 ![Library folders](docs/quickstart/02-1-quick-start-bibliothek-ordner.png)
 
 
-- **External programs** — if you use Music.app and/or Rekordbox: choose them here so that TrackTab can sync with both and show buttons for them. If you use Music.app, additionally enable there “Keep Music Media folder organized” and “Copy files to Music Media folder when adding to library” (details in the [manual](manual.md#settings)).
+- **External programs** — if you use Music.app and/or Rekordbox: choose them here so that TrackTab can sync with both and show buttons for them. If you use Music.app, additionally enable there “Keep Music Media folder organized” and “Copy files to Music Media folder when adding to library”. If Music.app copies a new file there, TrackTab keeps the track under the copy and moves the original to the Trash (details in the [manual](manual.md#settings)).
 ![External programs](docs/quickstart/02-2-quick-start-externe-programme.png)
 
 ## 3. Adjust verdict, loudness etc. or keep the defaults
 
-The analysis thresholds (cutoff/class limits, LUFS reference range) are sensibly calibrated out of the box — to get started it is enough to leave them untouched. If you like, adjust them in the groups **Analysis** and **Loudness**; see [Is the bitrate correct?](manual.md#is-the-bitrate-correct) and [Loudness of tracks](manual.md#loudness-of-tracks). Changes here only take effect after another scan.
+The analysis thresholds (cutoff/class limits, LUFS reference range) are sensibly calibrated out of the box — to get started it is enough to leave them untouched. If you like, adjust them in the groups **Analysis** and **Loudness**; see [Is the bitrate correct?](manual.md#is-the-bitrate-correct) and [Loudness of tracks](manual.md#loudness-of-tracks). Changes here only take effect after a full scan (tab “Full”).
 
 ![Analysis settings](docs/quickstart/03-quick-start-analyse.png)
 
 ## 4. Scan the library
 
-The database icon at the top right opens “Scan library”; its “Update” tab analyses all files in the configured music folders that are not yet known or have changed since. Details on the scan options: [Scanning the library](manual.md#scanning-the-library).
+As soon as the music folders are set, TrackTab finds the files in them by itself: below the title it shows “… new files found”, and a red dot appears on the database icon at the top right. **Add** (or a click on the database icon) opens “Scan library” on the **New files** tab, which measures them and adds them to the library. With a large library it pays to measure only “Cutoff & quality” the first time and catch up on the rest later with the **Update** tab — from then on it measures changed files and fills in missing measurements. Details: [Scanning the library](manual.md#scanning-the-library).
 
-![Scan](docs/quickstart/04-quick-start-scan.png)
+![Scan](docs/008-scan-bibliothek.png)
 
 
 ## 5. Get going

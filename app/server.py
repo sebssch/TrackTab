@@ -144,7 +144,11 @@ def _start_fswatch(cfg: dict) -> None:
     """Eigener Thread: der erste Start gleicht die Bibliotheksordner einmal ab
     (newfiles), das darf den Serverstart nicht aufhalten."""
     try:
+        NEW_FILES.relink_gate = True
+        NEW_FILES.on_change = NEW_FILES_RELINK.kick
         NEW_FILES.attach(FSWATCH, cfg)
+        # Aus newfiles.json uebernommene, noch nicht gepruefte Eintraege.
+        NEW_FILES_RELINK.kick()
         FSWATCH.start(cfg)
     except Exception as exc:                         # noqa: BLE001
         errlog.log("Datei-Beobachter starten", exc)
@@ -1554,6 +1558,125 @@ class _MusicLateMoves:
 
 
 MUSIC_LATE = _MusicLateMoves()
+
+
+# Ein Wiederfinden-Lauf ueber neue Dateien zur Zeit (Hintergrund und Aufnehmen):
+# beide lesen ohne Lock und schreiben danach -- nacheinander sieht der zweite
+# die Zuordnung des ersten.
+_NEW_RELINK_LOCK = threading.Lock()
+
+
+class _NewFilesRelinker:
+    """
+    Verschoben/umbenannt statt neu -- BEVOR eine Datei unter "Neue Dateien"
+    erscheint (Nutzervorgabe). Frueher lief die Zuordnung erst beim Klick auf
+    "Aufnehmen": eine in Finder umbenannte Datei stand vorher als neu da und
+    verschwand dann wieder.
+
+    NEW_FILES meldet jede Aenderung der Liste (kick()); nach QUIET_S Ruhe prueft
+    ein Thread alle fertigen Dateien auf einmal gegen Zeilen mit fehlender Datei
+    (_Handler._ingest_relink() = jobs.find_relinks() + apply_relinks() +
+    _relink_followup(), derselbe Weg wie beim Aufnehmen). Pool = alle fertigen
+    Dateien, sonst waere "eindeutig" wertlos; noch nicht stabile werden bis
+    MAX_WAIT_S abgewartet. Gepruefte markiert NEW_FILES.mark_checked(), erst
+    dann zaehlt snapshot() sie als neu. Waehrend eines Scans wird gewartet (der
+    ordnet selbst zu). Ergebnisse holt der Client ueber /api/new-files?since=.
+    """
+    QUIET_S = 1.0
+    POLL_S = 2.0
+    MAX_WAIT_S = 30.0
+    IDLE_EXIT_S = 300.0
+    _KEEP = 500
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._results: list[tuple[int, dict]] = []
+        self._seq = 0
+
+    def kick(self) -> None:
+        self._event.set()
+        with self._lock:
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, daemon=True,
+                                                name="newfiles-relink")
+                self._thread.start()
+
+    def since(self, seq: int | None) -> dict:
+        with self._lock:
+            out = {"relinked_seq": self._seq}
+            if seq is not None:
+                out["relinked"] = [r for s, r in self._results if s > seq]
+            return out
+
+    def _publish(self, moved: list[dict]) -> None:
+        with self._lock:
+            for m in moved:
+                self._seq += 1
+                self._results.append((self._seq, m))
+            del self._results[:-self._KEEP]
+
+    def _run(self) -> None:
+        try:
+            while True:
+                # Ruhe abwarten: ein Kopiervorgang meldet viele Dateien nacheinander.
+                while True:
+                    self._event.clear()
+                    if not self._event.wait(self.QUIET_S):
+                        break
+                started = time.monotonic()
+                while True:
+                    try:
+                        done = self._pass(time.monotonic() - started >= self.MAX_WAIT_S)
+                    except Exception as exc:             # noqa: BLE001
+                        errlog.log("Neue Dateien: verschoben pruefen", exc)
+                        # Nie dauerhaft zurueckhalten: das Aufnehmen prueft ohnehin
+                        # nochmal. Ohne Datenbank (relink_pool() kann am selben
+                        # Fehler scheitern) alle Eintraege freigeben.
+                        try:
+                            NEW_FILES.mark_checked(NEW_FILES.relink_pool()[1])
+                        except Exception as exc2:        # noqa: BLE001
+                            errlog.log("Neue Dateien: verschoben pruefen", exc2)
+                            NEW_FILES.mark_all_checked()
+                        done = True
+                    if done and not NEW_FILES.unchecked():
+                        break
+                    if self._event.is_set():
+                        break
+                    if time.monotonic() - started > self.IDLE_EXIT_S:
+                        break                            # bleibt haengen (leere Datei o. ae.)
+                    time.sleep(self.POLL_S)
+                if not self._event.is_set():
+                    with self._lock:
+                        if not self._event.is_set():
+                            self._thread = None
+                            return
+        except Exception as exc:                         # noqa: BLE001
+            errlog.log("Neue Dateien: Wiederfinden-Thread", exc)
+            with self._lock:
+                self._thread = None
+
+    def _pass(self, waited: bool) -> bool:
+        """Ein Durchgang. True = alles Fertige geprueft."""
+        if SCAN.is_running():
+            return False
+        ready, unchecked, waiting = NEW_FILES.relink_pool()
+        if waiting and not waited:
+            return False
+        if not unchecked:
+            return not waiting
+        cfg = cfgmod.load()
+        pool = [p for p in ready if scanner.is_library_file(cfg, p)]
+        helper = _Handler.__new__(_Handler)    # _ingest_relink() braucht keinen Request
+        moved = helper._ingest_relink(cfg, pool)
+        NEW_FILES.mark_checked(unchecked)
+        if moved:
+            self._publish(moved)
+        return not waiting
+
+
+NEW_FILES_RELINK = _NewFilesRelinker()
 
 
 def _scan_tags_written(cfg: dict, path: str, fields: dict) -> None:
@@ -4913,6 +5036,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._post_tag_replace_finish()
         elif route == "/api/replace-rules":
             self._post_replace_rules()
+        elif route == "/api/default-search-filter":
+            self._post_default_search_filter()
         elif route == "/api/file-writable":
             self._post_file_writable()
         elif route == "/api/wave-phrases-batch":
@@ -10725,8 +10850,15 @@ class _Handler(BaseHTTPRequestHandler):
         # Dateien dort ebenfalls vor (_after_scan()).
         cfg = cfgmod.load()
         on = bool(cfg.get("watch_library", True))
+        # since: Zuordnungen des Hintergrundlaufs seit dieser Nummer mitliefern
+        # (_NewFilesRelinker), ohne since nur die aktuelle Nummer.
+        since = self._query().get("since")
+        try:
+            since_n = int(since) if since is not None else None
+        except ValueError:
+            since_n = None
         self._json({"ok": True, "enabled": on, "watcher": FSWATCH.status(),
-                    **NEW_FILES.snapshot()})
+                    **NEW_FILES.snapshot(), **NEW_FILES_RELINK.since(since_n)})
 
     def _ingest_relink(self, cfg: dict, pool: list[str]) -> list[dict]:
         """Neue Dateien, die in Wahrheit verschoben/umbenannt sind (eine Zeile
@@ -10736,6 +10868,10 @@ class _Handler(BaseHTTPRequestHandler):
         lesen, stat) ohne Lock, Umschreiben unter Lock, Audio-Kennung und
         Neumessung einer anderen Aufnahme wieder ohne. Liefert kompakte
         Zeilen [{old, new, row}] fuer applyMovedPaths()."""
+        with _NEW_RELINK_LOCK:
+            return self._ingest_relink_locked(cfg, pool)
+
+    def _ingest_relink_locked(self, cfg: dict, pool: list[str]) -> list[dict]:
         files = []
         for p in pool:
             try:
@@ -11509,6 +11645,28 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._json({"ok": True, **saved})
 
+    def _post_default_search_filter(self) -> None:
+        """Standard-Suchfilter aus dem Suchfeld speichern/entfernen/ersetzen
+        ({add}, {remove} bzw. {replace: {old, new}}, je eine Zeile). Reine Einstellung, filtert nur im Client
+        -- deshalb kein _rebuild() und kein self.lock (settings._LOCAL_LOCK
+        reicht fuer die Lese-Aendere-Schreibe-Folge)."""
+        try:
+            payload = json.loads(self._body(20_000).decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("Ungültige Anfrage")
+            lines = settings_mod.save_default_search_filter(payload.get("add"), payload.get("remove"),
+                                                            payload.get("replace"))
+        except settings_mod.StaleSearchFilterError as exc:
+            self._json({"ok": False, "stale": True, "error": str(exc), "filters": exc.lines}, 409)
+            return
+        except ValueError as exc:
+            self._fail(str(exc))
+            return
+        except (KeyError, TypeError) as exc:
+            self._fail(f"Ungültige Anfrage: {exc}")
+            return
+        self._json({"ok": True, "filters": lines})
+
     def _post_replace_rules(self) -> None:
         """Gespeicherte Ersetzungsregeln (Suchen & Ersetzen) am Stueck ersetzen.
         Unter self.lock wie _post_generator_curves(). Ignorierungen geloeschter
@@ -11693,6 +11851,10 @@ class _Handler(BaseHTTPRequestHandler):
             NEW_FILES.add_found(result.get("deferred_new") or [])
         except Exception as exc:                     # noqa: BLE001
             errlog.log("scan: neue Dateien vormerken", exc)
+        # Immer neu anstossen: waehrend des Scans wartet der Wiederfinden-Lauf
+        # und gibt nach IDLE_EXIT_S auf; add_found() meldet schon gelistete
+        # Pfade nicht erneut -- sonst blieben sie ungeprueft und unsichtbar.
+        NEW_FILES_RELINK.kick()
         relinked = result.get("relinked") or []
         if relinked:
             try:

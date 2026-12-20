@@ -223,7 +223,15 @@
                       border-color:transparent; font-weight:600; cursor:default;
                       border-radius:4px; padding:4px 10px; font-size:12px; }   /* Ecken wie .moodtag */
   .chip.searchchip .rm { margin-left:8px; cursor:pointer; opacity:.7; }
+  /* Getippte Badges lassen sich per Klick an ihrem Platz bearbeiten. */
+  .chip.searchchip.editable { cursor:text; }
+  /* Leeres Feld zwischen Badges (Bearbeitung an Ort und Stelle): schmal statt Mindestbreite. */
+  .searchwrap input[type=search].midedit { flex:0 0 auto; min-width:2ch; width:2ch; }
   .chip.searchchip .rm:hover { opacity:1; }
+  /* Speichern-Knopf am Badge (Standard-Suchfilter an/aus), Icon in Schriftgroesse. */
+  .chip.searchchip .sv { display:inline-flex; vertical-align:-2px; margin-left:7px; cursor:pointer; opacity:.6; }
+  .chip.searchchip .sv:hover { opacity:1; }
+  .chip.searchchip .sv svg { width:12px; height:12px; }
   /* Standard-Suchfilter (aus den Einstellungen) -- eigene Farbe, damit sie
      sich von den getippten Suchfiltern (accent-Blau) unterscheiden. */
   .chip.searchchip.defaultchip { background:var(--susp-bg); color:var(--susp); }

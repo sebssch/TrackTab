@@ -16,7 +16,11 @@ Die einfachste Variante: eine fertig gepackte App, kein Terminal nötig. Vorauss
 
 ffmpeg/ffprobe sind in dieser Variante bereits enthalten — im Gegensatz zu Abschnitt 2 muss nichts zusätzlich installiert werden.
 
-Die BPM-/Tonart-Analyse ist in der App enthalten (libsonare), ebenso die Genre-/Stimmungs-Analyse samt Modellen (onnxruntime, Essentia-Modelle; benötigt macOS 14) während das Stem-Trennmodell (Demucs, ~170 MB) aus Lizenzgründen nicht enthalten ist: Es wird in den Einstellungen unter „Stems“ einmalig geladen, bis dahin sind die Stem-Funktionen ausgeblendet.
+Die BPM-/Tonart-Analyse ist in der App enthalten (libsonare), ebenso die Genre-/Stimmungs-Analyse samt Modellen (onnxruntime, Essentia-Modelle; benötigt macOS 14) ebenso das Phrasenmodell für Beatgrid & Phrasen und das Auto-Cue-Training. Das Stem-Trennmodell (Demucs, ~170 MB) ist aus Lizenzgründen nicht enthalten: Es wird in den Einstellungen unter „Stems“ einmalig geladen, bis dahin sind die Stem-Funktionen ausgeblendet.
+
+Deine Daten (Datenbank, Einstellungen, Backups) liegen in `~/Library/Application Support/TrackTab/`, nicht in der App. Wie es nach der Installation weitergeht, zeigt der [Schnellstart](quickstart.de.md).
+
+**Aktualisieren:** TrackTab meldet beim Start eine neue Version auf GitHub (abschaltbar unter Einstellungen → Bibliothek und Darstellung → „Beim Start nach Updates suchen“). Zum Aktualisieren TrackTab beenden, die neue `.dmg` öffnen und `TrackTab.app` wie oben in „Programme“ ziehen; die vorhandene App ersetzen. Deine Daten bleiben dabei erhalten.
 
 ---
 
@@ -64,6 +68,7 @@ Nach einer neuen Version des Quellcodes einfach `./build_app.sh` erneut ausführ
 - Optional: das Demucs-Modell für die Stem-Trennung (Acapella/Instrumental, ~170 MB, nutzt dasselbe `onnxruntime`). Es wird in den Einstellungen unter „Stems“ geladen (Ablage in `models/demucs/` im Datenordner, nicht im Bundle); ein vorhandenes `vendor/models/demucs/` wird im Entwicklungsbetrieb weiter genutzt. Ohne das Modell sind die Stem-Funktionen ausgeblendet.
 - Auto Cue bringt kein Modell mit: Jede Installation trainiert ihr eigenes aus den eigenen Hand-Cues (in der App oder mit `./run.command autocue-train`, siehe „Auto Cue neu trainieren“) oder importiert eines als ZIP. Ein früher genutztes `vendor/models/autocue/` liest TrackTab nicht mehr; liegt es noch dort, gehört es weg, sonst packt `build_app.sh` es unnötig mit in die App.
 - Optional: das Phrasenmodell `vendor/models/phrases/phrases.onnx` für „Beatgrid & Phrasen“ (nutzt dasselbe `onnxruntime`). Es stammt aus GlideMix (GPL) und liegt nicht im Repository (`vendor/` ist ausgeschlossen); `./fetch_models.sh` holt es einmalig aus dem GlideMix-Quellarchiv (Download rund 70 MB, das Modell selbst 1,2 MB), `./build_app.sh` erledigt das selbst. Liegt die Datei dort, wird sie beim Bauen mit in die App gepackt. Ohne das Modell ist die Funktion ausgeblendet.
+- Optional: `libomp` (OpenMP) für das Auto-Cue-Training über LightGBM: `brew install libomp`. Ohne gibt es kein Training, Auto Cue selbst läuft trotzdem.
 - `osascript` (in macOS bereits enthalten; wird für Papierkorb, Finder-Integration, externe Programme und Dialoge genutzt)
 
 ### Einrichtung
@@ -92,10 +97,11 @@ Alle Befehle laufen über `./run.command <Befehl>`:
 | Befehl | Zweck |
 |---|---|
 | *(ohne Angabe)* | Kompletter Durchlauf: Analyse, Report, Browser |
-| `scan` | Bibliothek analysieren (inkrementell — nur Neues/Geändertes wird gemessen) |
+| `scan` | Bibliothek analysieren (inkrementell — nur Neues/Geändertes wird gemessen; neue Dateien nimmt der Befehl direkt auf, anders als der Tab „Update“ in der App) |
 | `scan --limit 200` | Testlauf über nur 200 Dateien |
 | `scan --force` | Cache ignorieren, alle Dateien neu messen |
 | `scan --prune` | Einträge zu inzwischen gelöschten Dateien aus der Datenbank entfernen |
+| `scan --genremood` | Danach Genre, Stimmung und Energie für alle Dateien ohne Ergebnis analysieren und fehlende BPM/Tonart ergänzen |
 | `scan --covers` | Nur Cover-Abgleich mit Music.app für alle bekannten Dateien ohne Cover, kein Neu-Scan der Audiodateien |
 | `scan "/Pfad/zum/Ordner"` | Nur einen bestimmten Ordner prüfen |
 | `check "/Pfad/Datei.mp3"` | Eine einzelne Datei im Detail direkt im Terminal prüfen |
@@ -104,6 +110,7 @@ Alle Befehle laufen über `./run.command <Befehl>`:
 | `serve --port 9000` | Weboberfläche auf einem anderen Port öffnen, falls 8756 belegt ist |
 | `serve --no-open` | Weboberfläche starten, ohne automatisch den Browser zu öffnen |
 | `reclassify` | Bewertungen anhand geänderter Einstellungen neu bilden, ohne die Dateien erneut zu messen |
+| `recheck-tags` | Tags neu lesen und Auffälligkeiten neu bewerten, ohne die Dateien erneut zu messen |
 | `stats` | Zusammenfassung der Bewertungen anzeigen |
 | `calibrate` | Regressionsprüfung: erzeugt Testdateien aus der eigenen Bibliothek und prüft, ob die Erkennung sie korrekt wiedererkennt |
 | `backup create` | Backup der Analysedaten jetzt erstellen |
