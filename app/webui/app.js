@@ -4358,7 +4358,10 @@ async function playlistApi(path, payload) {
   if (!res.ok) throw new Error(t("error.server_status", {status: res.status}));
   if (!data || !data.ok) throw new Error(t("error.unknown"));
   // Eigene Aenderung an einer verknuepften Liste: entprellt abgleichen.
-  if (path === "/api/playlist-items" && payload && payload.id) scheduleLinkSync(payload.id);
+  if (path === "/api/playlist-items" && payload && payload.id) {
+    scheduleLinkSync(payload.id);
+    queueContextPlaylistChanged(payload);
+  }
   return data;
 }
 
@@ -4855,7 +4858,6 @@ function nodeMenuItems(node) {
         const rows = playlistRows(node.id);
         if (!rows.length) { note(t("tree.empty_list"), "soft"); return; }
         rows.forEach(r => queueState.tracks.push(r));
-        queueState.manual = true;
         renderPlayerBar(); renderQueuePopup();
         note(t("tree.queued", {
           count: rows.length, name: playlistLabel(node),
@@ -4977,7 +4979,6 @@ function sysMenuItems(view) {
         const rows = viewRows(view);
         if (!rows.length) { note(t("tree.empty_list"), "soft"); return; }
         rows.forEach(r => queueState.tracks.push(r));
-        queueState.manual = true;
         renderPlayerBar(); renderQueuePopup();
         note(t("tree.queued", {
           count: rows.length, name: view.label,
@@ -10813,10 +10814,11 @@ function currentListNode() {
     const n = EXT_TREES[source].nodes.find(x => String(x.id) === key);
     // Symbol/Farbe aus state.extStyles; ohne beides zeigt die Kopfzeile das
     // Programmsymbol (renderPlaylistHeader()).
+    if (!n) return null;
     const style = extNodeStyle(source, n.id);
-    return n ? {id: id, name: n.name, kind: `ext_${source}`,
+    return {id: id, name: n.name, kind: `ext_${source}`,
                 icon: style.icon || null, color: style.color || null,
-                extKind: n.kind} : null;
+                extKind: n.kind};
   }
   if (id.startsWith("pl:") || id.startsWith("sm:")) {
     return PLAYLISTS.find(n => n.id === id.slice(3)) || null;
@@ -12177,7 +12179,6 @@ function playNextMany(rows, btn) {
   const live = rows.filter(r => !r.gone);
   if (!live.length) return;
   queueState.tracks.unshift(...live);
-  queueState.manual = true;
   renderPlayerBar();
   renderQueuePopup();
   flashDoneBtn(btn);
@@ -20310,7 +20311,12 @@ async function peaksFromFile(file, buckets = 800) {
 // Der Browser meldet jeden Fehler an der Quelle als "The element has no
 // supported sources" — ob die Datei fehlt, unlesbar ist oder die Verbindung
 // abgerissen ist. Also einmal selbst nachsehen und Klartext melden.
+//
+// AbortError = ein play() wurde absichtlich unterbrochen (neue Quelle, pause()
+// oder load() vor dem Start -- z. B. schnelles Weiterspringen). Kein Fehler,
+// der naechste Track spielt ohnehin.
 async function playFailed(audio, err) {
+  if (err && err.name === "AbortError") return;
   const src = audio.currentSrc || audio.src || "";
   const report = (msg) => note(msg, true);
   const plain = () => report(t("player.playback_failed", {msg: err.message}));
@@ -20328,8 +20334,10 @@ async function playFailed(audio, err) {
     }
     // Die Quelle liest sich sauber — der erste Versuch lief also in eine
     // abgerissene Verbindung. Neu laden und ein zweites Mal versuchen.
+    // Inzwischen weitergesprungen? Dann nicht den neuen Track neu laden.
+    if ((audio.currentSrc || audio.src || "") !== src) return;
     audio.load();
-    audio.play().catch(e => report(t("player.playback_failed", {msg: e.message})));
+    audio.play().catch(e => { if (e.name !== "AbortError") report(t("player.playback_failed", {msg: e.message})); });
   } catch (e) {
     plain();
   }
@@ -20480,26 +20488,32 @@ const queueAudio = new Audio();
 // keine neue Range-Anfrage. Eine Quelle bekommt das Element erst beim
 // Abspielen (loadQueueTrack()), vorher laedt es nichts.
 queueAudio.preload = "auto";
-// tracks = Pool der NOCH NICHT gespielten Tracks (Anzeige-/Drag&Drop-
-// Reihenfolge; bei Shuffle wird daraus zufaellig statt der Reihe nach
-// gezogen). current = gerade geladener Track oder null. history = bereits
-// gespielte Tracks, chronologisch (aeltester zuerst) -- eigenes Array statt
-// nur "abgeblendet in derselben Liste", speist den Tab "Zuletzt gehoert" im
-// Warteschlange-Popup (siehe renderQueuePopup()). Absichtlich unabhaengig
-// von einzelnen Warteschlangen-Sitzungen: startQueueFrom() ersetzt nur den
-// Pool, die Historie waechst ueber mehrere Klicks hinweg weiter, wie ein
-// echter Hoerverlauf.
+// Zwei Teile wie bei Spotify/Apple Music (Nutzervorgabe):
+// tracks = von Hand eingereiht ("Als naechstes", "Zur Warteschlange",
+//   Ziehen auf den Knopf) -- kommt immer zuerst, in dieser Reihenfolge, wird
+//   nie gemischt und ueberlebt den Start einer neuen Quelle.
+// ctx = die Quelle, aus der abgespielt wurde: die GANZE Liste (Playlist,
+//   Ansicht, Generator), siehe setQueueContext(). Kein Deckel mehr -- die
+//   fruehere 25er-Grenze betrifft nur noch die Anzeige (QUEUE_VIEW_STEP).
+// current = gerade geladener Track oder null, currentSrc = woher er kam
+//   ("ctx"/"manual"/"hist"), damit "Zurueck" ihn an die richtige Stelle legt.
+// history = bereits gespielte Tracks, chronologisch (aeltester zuerst), speist
+//   "Zuletzt gehoert"; waechst ueber Quellen hinweg wie ein Hoerverlauf.
 let queueState = {
   tracks: [],
+  ctx: null,
   current: null,
+  currentSrc: null,
   history: [],
-  manual: false,         // true nach manuellem Hinzufuegen/Umsortieren -> 25er-Deckel entfaellt
   shuffle: false, repeatTrack: false, repeatList: false,
 };
-// Aus Performance-Gruenden gedeckelt (Absprache mit Nutzer) -- gilt nur fuer
-// den automatisch erzeugten Pool, nicht fuer einen manuell bearbeiteten
-// (addToQueue()/playNext()/Drag&Drop setzen queueState.manual).
-const QUEUE_AUTO_LIMIT = 25;
+// Warteschlangen-Fenster: so viele Eintraege je Schritt, Nachladen beim
+// Scrollen (renderQueueUpcomingTab()). Reine Anzeige.
+const QUEUE_VIEW_STEP = 25;
+// Beim Ziehen im Shuffle-Modus so weit im gemischten Rest nach einem Track
+// suchen, der weder eine Fassung eines zuletzt gespielten ist noch vom selben
+// Interpreten wie der laufende -- begrenzt die Kosten je Trackwechsel.
+const QUEUE_SPREAD_LOOKAHEAD = 60;
 
 // Die Historie waechst ueber Sitzungen hinweg weiter (siehe Kommentar an
 // queueState) und wird bei JEDEM Trackwechsel komplett nach localStorage
@@ -20544,15 +20558,51 @@ function syncRowPlayButtons() {
   });
 }
 
+// Neue Quelle: rows = die ganze Liste in Anzeige-Reihenfolge, start = der
+// angeklickte Track (wird sofort gespielt). Von Hand Eingereihtes bleibt
+// stehen und kommt danach zuerst (Spotify-Verhalten, Nutzervorgabe). Kosten:
+// eine Index-Map und ggf. ein Fisher-Yates ueber die Liste, bei ~11.000
+// Zeilen unter 2 ms.
+function setQueueContext(rows, start, key, label) {
+  const all = rows.slice();
+  const ctx = {key: key || null, label: label || "", all, idx: new Map(), done: new Set(),
+               rest: [], posRow: start};
+  all.forEach((x, k) => ctx.idx.set(x.i, k));
+  ctx.done.add(start.i);
+  queueState.ctx = ctx;
+  rebuildContextRest();
+  saveQueueContext();
+  if (queueState.current) pushQueueHistory(queueState.current);
+  queueState.currentSrc = "ctx";
+  loadQueueTrack(start);
+}
+
+// Offener Rest der Quelle neu aus Modus + bereits Gespieltem (ctx.done):
+// Shuffle = alles noch nicht Gespielte gemischt (auch Tracks VOR dem
+// Startpunkt, wie Spotify), sonst die Listenreihenfolge ab dem zuletzt
+// gespielten Quell-Track. Laeuft beim Start und beim Umschalten von Shuffle.
+function rebuildContextRest() {
+  const ctx = queueState.ctx;
+  if (!ctx) return;
+  if (queueState.shuffle) {
+    ctx.rest = shuffleRows(ctx.all.filter(x => !ctx.done.has(x.i)));
+  } else {
+    const pos = ctx.posRow && ctx.idx.has(ctx.posRow.i) ? ctx.idx.get(ctx.posRow.i) : -1;
+    ctx.rest = ctx.all.slice(pos + 1).filter(x => !ctx.done.has(x.i));
+  }
+}
+
+function currentQueueLabel() {
+  let node = null;
+  try { node = currentListNode(); } catch (e) { node = null; }
+  return node && node.name ? node.name : t("queue.source_view");
+}
+
 function startQueueFrom(r) {
   if (!apiMode) { note(t("player.bar.needs_server"), "soft"); return; }
   const rows = filtered().filter(x => !x.gone);
-  const idx = rows.findIndex(x => x.i === r.i);
-  if (idx === -1) return;
-  if (queueState.current) pushQueueHistory(queueState.current);
-  queueState.tracks = pickDistinct(rows.slice(idx + 1), QUEUE_AUTO_LIMIT - 1, [r, ...recentQueueTracks()]);
-  queueState.manual = false;
-  loadQueueTrack(r);
+  if (!rows.some(x => x.i === r.i)) return;
+  setQueueContext(rows, r, state.view, currentQueueLabel());
   // Rahmen (.kbcursor, Nutzervorgabe):
   // - Player-Ansicht: ein Klick oeffnet nichts, er spielt ab -- der
   //   angeklickte/abgespielte Track bekommt den Rahmen. Automatisches
@@ -20580,7 +20630,6 @@ function addToQueue(r, btn) {
   if (!apiMode) { note(t("player.bar.needs_server"), "soft"); return; }
   if (r.gone) return;
   queueState.tracks.push(r);
-  queueState.manual = true;
   renderPlayerBar();
   renderQueuePopup();
   flashDoneBtn(btn);
@@ -20609,7 +20658,9 @@ function wireQueueDrop(btn) {
     const byPath = new Map(DATA.filter(r => want.has(r.p) && !r.ext && !r.gone).map(r => [r.p, r]));
     const rows = paths.map(p => byPath.get(p)).filter(Boolean);
     if (!rows.length) return;
-    rows.forEach(r => addToQueue(r));
+    queueState.tracks.push(...rows);
+    renderPlayerBar();
+    renderQueuePopup();
     flashDoneBtn(btn);
     note(t("queue.dropped", {count: rows.length}));
   });
@@ -20624,7 +20675,6 @@ function playNext(r, btn) {
   if (!apiMode) { note(t("player.bar.needs_server"), "soft"); return; }
   if (r.gone) return;
   queueState.tracks.unshift(r);
-  queueState.manual = true;
   renderPlayerBar();
   renderQueuePopup();
   flashDoneBtn(btn);
@@ -20640,7 +20690,7 @@ function flashDoneBtn(btn) {
 // Zuweisung, OHNE die Historie/den Pool selbst anzufassen. Aufrufer
 // entscheiden bewusst selbst, wohin der bisherige queueState.current wandert
 // (History bei normalem Vorruecken, zurueck in den Pool bei "Vorheriger" --
-// siehe advanceFromPool()/queuePrev()), deshalb kein impliziter Seiteneffekt
+// siehe playQueueNext()/queuePrev()), deshalb kein impliziter Seiteneffekt
 // hier.
 // ── Speicherkopie fuer schnelle Spruenge (Safari) ─────────────────────────
 // Safari (AVFoundation) laedt bei jedem Sprung in einer HTTP-Quelle neu und
@@ -20768,25 +20818,6 @@ function isNearDuplicateTrack(a, b) {
   return baseA === baseB || titleSimilarity(baseA, baseB) >= QUEUE_TITLE_SIMILARITY_THRESHOLD;
 }
 
-// Waehlt aus rows der Reihe nach bis zu limit Tracks, die weder zu einem
-// Eintrag aus avoid noch untereinander quasi identisch sind. Uebersprungene
-// Fassungen werden nicht verworfen, sondern hinten als Reserve angehaengt,
-// falls sonst weniger als limit zusammenkaemen (kleine Ansicht, viele
-// Remixe) -- lieber eine Fassung spaeter als gar kein Nachschub.
-function pickDistinct(rows, limit, avoid) {
-  const picked = [], skipped = [], seen = [...avoid];
-  for (const r of rows) {
-    if (picked.length >= limit) break;
-    if (seen.some(x => isNearDuplicateTrack(x, r))) {
-      if (skipped.length < limit) skipped.push(r);
-      continue;
-    }
-    picked.push(r);
-    seen.push(r);
-  }
-  return picked.concat(skipped.slice(0, limit - picked.length));
-}
-
 // Die letzten QUEUE_ANTI_REPEAT_WINDOW gespielten Tracks (aktueller +
 // Rest aus der Historie), gegen die die Zufallswiedergabe beim naechsten
 // Ziehen auf Naehe prueft.
@@ -20798,104 +20829,163 @@ function recentQueueTracks() {
   return recent;
 }
 
-// Naechsten Track aus dem Pool ziehen (bei Shuffle zufaellig, sonst vorne)
-// und den bisherigen aktuellen Track in die Historie schieben. Im
-// Shuffle-Zweig werden Kandidaten gemieden, die zu einem der letzten QUEUE_ANTI_REPEAT_WINDOW
-// gespielten Tracks "quasi identisch" sind (siehe isNearDuplicateTrack()) --
-// besteht der Pool nur aus solchen Naeherungen, greift der Fallback auf den
-// vollen Pool, damit die Wiedergabe nicht stehen bleibt.
-function advanceFromPool() {
-  const pool = queueState.tracks;
-  let idx = 0;
-  if (queueState.shuffle) {
-    const recent = recentQueueTracks();
-    const ok = pool.map((_, i) => i).filter(i => !recent.some(rt => isNearDuplicateTrack(rt, pool[i])));
-    const candidates = ok.length ? ok : pool.map((_, i) => i);
-    idx = candidates[Math.floor(Math.random() * candidates.length)];
+// Ungewichtete Ziehung ohne Zuruecklegen (Fisher-Yates) -- gleiches Muster wie
+// applySmartLimit()'s "random"-Zweig. Liefert eine gemischte Kopie.
+function shuffleRows(rows) {
+  const out = rows.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
   }
-  const next = pool.splice(idx, 1)[0];
+  return out;
+}
+
+const queueArtistKey = r => (r && r.a || "").trim().toLowerCase();
+
+// Spielbar = weder in den Papierkorb gelegt noch als "Datei fehlt" markiert.
+// Die Quelle haelt ganze Listen ueber die Sitzung -- was seit dem Start
+// verschwunden ist, wird beim Ziehen uebersprungen statt die Wiedergabe mit
+// einem Ladefehler anzuhalten.
+const queuePlayable = r => !!r && !r.removed && !r.gone;
+
+// Naechsten Track aus der Quelle nehmen. Ohne Shuffle der vorderste (genau
+// die Listenreihenfolge). Mit Shuffle ist ctx.rest schon gemischt; verteilt
+// wird erst HIER, beim Ziehen, und nur gegen die letzten gespielten (Spotify-
+// Idee): bevorzugt ein Track, der weder eine Fassung eines zuletzt gespielten
+// ist (isNearDuplicateTrack()) noch vom selben Interpreten wie der laufende,
+// dann einer, der wenigstens keine Fassung ist, sonst der vorderste. Gesucht
+// wird nur in den naechsten QUEUE_SPREAD_LOOKAHEAD Eintraegen -- ein paar
+// hundert Vergleiche je Trackwechsel statt alle gegen alle (die fruehere
+// pickDistinct()-Pruefung waere bei 11.000 Tracks quadratisch).
+function takeFromContext() {
+  const ctx = queueState.ctx;
+  if (!ctx) return null;
+  if (ctx.rest.some(r => !queuePlayable(r))) {
+    ctx.rest = ctx.rest.filter(r => {
+      if (queuePlayable(r)) return true;
+      ctx.done.add(r.i);
+      return false;
+    });
+  }
+  if (!ctx.rest.length) return null;
+  let k = 0;
+  if (queueState.shuffle && ctx.rest.length > 1) {
+    const recent = recentQueueTracks();
+    const artist = queueArtistKey(queueState.current);
+    const n = Math.min(ctx.rest.length, QUEUE_SPREAD_LOOKAHEAD);
+    let fallback = -1;
+    k = -1;
+    for (let j = 0; j < n; j++) {
+      const r = ctx.rest[j];
+      if (recent.some(x => isNearDuplicateTrack(x, r))) continue;
+      if (artist && queueArtistKey(r) === artist) { if (fallback < 0) fallback = j; continue; }
+      k = j;
+      break;
+    }
+    if (k < 0) k = fallback >= 0 ? fallback : 0;
+  }
+  const next = ctx.rest.splice(k, 1)[0];
+  ctx.done.add(next.i);
+  ctx.posRow = next;
+  return next;
+}
+
+// Neue Runde bei "Liste wiederholen": alles wieder offen, bei Shuffle neu
+// gemischt -- ohne dass der gerade zu Ende gespielte Track gleich wieder der
+// erste ist.
+function restartContextRound() {
+  const ctx = queueState.ctx;
+  if (!ctx || !ctx.all.length) return false;
+  ctx.done = new Set();
+  ctx.posRow = null;
+  rebuildContextRest();
+  const cur = queueState.current;
+  if (queueState.shuffle && cur && ctx.rest.length > 1 && ctx.rest[0].i === cur.i) {
+    const j = 1 + Math.floor(Math.random() * (ctx.rest.length - 1));
+    [ctx.rest[0], ctx.rest[j]] = [ctx.rest[j], ctx.rest[0]];
+  }
+  return true;
+}
+
+// Bisher laufenden Track beiseitelegen und next spielen.
+function playQueueNext(next, src) {
   if (queueState.current) pushQueueHistory(queueState.current);
+  queueState.currentSrc = src;
   loadQueueTrack(next);
 }
 
-// Ungewichtete Ziehung ohne Zuruecklegen -- gleiches Fisher-Yates-Muster wie
-// applySmartLimit()'s "random"-Zweig, hier als eigene Funktion, weil
-// extendQueueAutomatically() sie zusaetzlich braucht.
-function pickRandom(rows, n) {
-  const shuffled = [...rows];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
-  return shuffled.slice(0, n);
-}
-
-// Haengt QUEUE_AUTO_LIMIT frische, zufaellig gezogene Tracks aus der
-// aktuellen Filteransicht an den (gerade leer gewordenen) Pool -- Aufrufer
-// ist ausschliesslich queueNext(), wenn die Warteschlange natuerlich zu Ende
-// gespielt wurde und NICHT auf Listen-Wiederholung steht (siehe dort).
-// Bereits Gehoertes (Historie + aktueller Track) wird nach Moeglichkeit
-// gemieden, damit sich das "Radio" nicht sofort wiederholt -- ist der
-// Filter dafuer zu klein, gilt lieber Wiederholung als gar kein Nachschub.
-// Setzt bewusst manual=false wie startQueueFrom(): ein automatisch gezogener
-// Pool ist nicht "manuell kuratiert".
-function extendQueueAutomatically() {
-  const candidates = filtered().filter(x => !x.gone);
-  if (!candidates.length) return false;
-  const recent = new Set(queueState.history.map(x => x.i));
-  if (queueState.current) recent.add(queueState.current.i);
-  const fresh = candidates.filter(x => !recent.has(x.i));
-  // Keine zwei Fassungen desselben Liedes im Pool und keine, die zu einem der
-  // zuletzt gespielten Tracks quasi identisch ist (siehe pickDistinct()).
-  const source = fresh.length ? fresh : candidates;
-  queueState.tracks = pickDistinct(pickRandom(source, source.length), QUEUE_AUTO_LIMIT, recentQueueTracks());
-  queueState.manual = false;
-  return true;
-}
+// Anzahl noch offener Tracks (Knopf im Player-Balken).
+const queueUpcomingCount = () =>
+  queueState.tracks.length + (queueState.ctx ? queueState.ctx.rest.length : 0);
 
 // manual=true: Knopf/Pfeiltaste -- rueckt immer vor, auch bei aktivem
 // Titel-Wiederholen (Konvention wie bei den meisten Playern: "Naechster"
 // ueberspringt Repeat-Track bewusst). manual=false: natuerliches Ende
 // (queueAudio.onended) -- wiederholt bei repeatTrack denselben Track.
+// Reihenfolge: von Hand Eingereihtes, dann die Quelle, am Ende der Quelle
+// mit "Liste wiederholen" eine neue Runde, sonst ANHALTEN (Nutzervorgabe:
+// wie Spotify/Apple Music ohne Autoplay; das fruehere Radio-Weiterlaufen mit
+// zufaelligen Tracks aus der Ansicht gibt es nicht mehr).
 function queueNext(manual) {
   if (!manual && queueState.repeatTrack) {
     queueAudio.currentTime = 0;
     queueAudio.play().catch(err => playFailed(queueAudio, err));
     return;
   }
-  if (queueState.tracks.length) { advanceFromPool(); return; }
-  if (queueState.repeatList && (queueState.history.length || queueState.current)) {
-    // Liste von vorn: komplette Historie (+ aktueller Track) wird wieder
-    // zum Pool, in derselben Reihenfolge wie urspruenglich gespielt.
-    queueState.tracks = queueState.current
-      ? [...queueState.history, queueState.current] : [...queueState.history];
-    queueState.history = [];
-    queueState.current = null;
-    advanceFromPool();
-    return;
-  }
-  // Ende der Warteschlange ohne Listen-Wiederholung: automatisch neue
-  // Zufallsauswahl aus der aktuellen Filteransicht nachlegen, damit die
-  // Wiedergabe wie ein Radiosender weiterlaeuft (siehe extendQueueAutomatically()).
-  if (extendQueueAutomatically()) { advanceFromPool(); return; }
-  // Kein Nachschub moeglich (Filter liefert nichts/nur "gone"-Zeilen):
-  // stehen bleiben, nicht stumm den letzten Track erneut laden.
+  while (queueState.tracks.length && !queuePlayable(queueState.tracks[0])) queueState.tracks.shift();
+  if (queueState.tracks.length) { playQueueNext(queueState.tracks.shift(), "manual"); return; }
+  let next = takeFromContext();
+  if (!next && queueState.repeatList && restartContextRound()) next = takeFromContext();
+  if (next) { playQueueNext(next, "ctx"); return; }
+  // Ende der Liste: stehen bleiben. Beim Knopf "Naechster" anhalten und an
+  // den Anfang des letzten Tracks, damit die Wiedergabe sichtbar endet.
+  if (manual && queueState.current) { queueAudio.pause(); queueAudio.currentTime = 0; }
   renderPlayerBar();
+}
+
+// Laufenden Track zurueck an seinen Platz VOR allem anderen: Quell-Tracks an
+// den Anfang des Rests (wieder offen), alles andere an den Anfang der von
+// Hand eingereihten.
+function requeueCurrent() {
+  const cur = queueState.current;
+  if (!cur) return;
+  const ctx = queueState.ctx;
+  if (queueState.currentSrc === "ctx" && ctx && ctx.idx.has(cur.i)) {
+    ctx.done.delete(cur.i);
+    ctx.rest.unshift(cur);
+    // posRow darf nicht auf dem zurueckgelegten Track stehen bleiben, sonst
+    // liesse ein Umschalten von Shuffle ihn aus (Rest beginnt NACH posRow).
+    if (ctx.posRow === cur) {
+      const pos = ctx.idx.get(cur.i);
+      ctx.posRow = pos > 0 ? ctx.all[pos - 1] : null;
+    }
+  } else {
+    queueState.tracks.unshift(cur);
+  }
+}
+
+// Herkunft eines Tracks, der aus der Historie zurueckkommt: in dieser Runde
+// schon gespielter Quell-Track = wieder Teil der Quelle.
+function historySrc(r) {
+  const ctx = queueState.ctx;
+  return ctx && ctx.idx.has(r.i) && ctx.done.has(r.i) ? "ctx" : "hist";
 }
 
 function queuePrev() {
   if (!queueState.history.length) return;
   const prev = queueState.history.pop();
-  if (queueState.current) queueState.tracks.unshift(queueState.current);
-  loadQueueTrack(prev);
+  requeueCurrent();
+  playFromHistoryRow(prev);
 }
 
 // Laeuft noch nichts (queueState.current === null), soll ein Klick auf
 // "Zufallswiedergabe" nicht nur den Modus umschalten, sondern gleich
 // losspielen -- sonst wirkt der Knopf ohne bereits geladenen Track wie ein
 // totes Steuerelement. Startpunkt ist ein zufaelliger Track aus der aktuell
-// gefilterten Ansicht (dieselbe Quelle wie startQueueFrom()), der Rest der
-// Warteschlange fuellt sich von dort aus wie gewohnt per advanceFromPool().
+// gefilterten Ansicht (dieselbe Quelle wie startQueueFrom()).
+// Waehrend der Wiedergabe: Einschalten mischt alles noch nicht Gespielte der
+// Quelle, Ausschalten macht in Listenreihenfolge nach dem zuletzt gespielten
+// Quell-Track weiter (rebuildContextRest()). Von Hand Eingereihtes bleibt.
 function toggleShuffle() {
   if (!queueState.current) {
     if (!apiMode) { note(t("player.bar.needs_server"), "soft"); return; }
@@ -20908,46 +20998,97 @@ function toggleShuffle() {
   }
   queueState.shuffle = !queueState.shuffle;
   saveFilters();
+  rebuildContextRest();
   renderPlayerBar();
+  renderQueuePopup();
 }
 function toggleRepeatTrack() { queueState.repeatTrack = !queueState.repeatTrack; saveFilters(); renderPlayerBar(); }
-function toggleRepeatList()  { queueState.repeatList  = !queueState.repeatList;  saveFilters(); renderPlayerBar(); }
+function toggleRepeatList()  { queueState.repeatList  = !queueState.repeatList;  saveFilters(); renderPlayerBar(); renderQueuePopup(); }
 
-// Klick auf einen POOL-Eintrag im Warteschlange-Tab: spielt ihn sofort,
-// die uebrigen Pool-Eintraege behalten ihre relative Reihenfolge (sie waren
-// ja nie "dran", bleiben also regulaer "als naechstes").
-function playFromPool(idx) {
-  const r = queueState.tracks[idx];
+// Liste eines Abschnitts im Warteschlangen-Fenster: "m" = von Hand
+// eingereiht, "c" = Rest der Quelle.
+const queueSection = sec => sec === "c" ? (queueState.ctx ? queueState.ctx.rest : []) : queueState.tracks;
+
+// Klick auf einen Eintrag der Warteschlange: spielt ihn sofort, die uebrigen
+// behalten ihre Reihenfolge (sie waren ja nie "dran").
+function playFromQueue(sec, idx) {
+  const list = queueSection(sec);
+  const r = list[idx];
   if (!r) return;
-  queueState.tracks.splice(idx, 1);
-  if (queueState.current) pushQueueHistory(queueState.current);
-  loadQueueTrack(r);
+  list.splice(idx, 1);
+  if (sec === "c") { queueState.ctx.done.add(r.i); queueState.ctx.posRow = r; }
+  playQueueNext(r, sec === "c" ? "ctx" : "manual");
 }
 
 // Klick auf einen HISTORIE-Eintrag im Tab "Zuletzt gehoert": spielt ihn
-// erneut, der bisherige aktuelle Track wandert dafuer zurueck an den Pool-
-// Anfang (er war ja noch nicht zu Ende) statt in die Historie.
+// erneut, der bisherige aktuelle Track wandert dafuer zurueck an seinen
+// Platz (er war ja noch nicht zu Ende) statt in die Historie.
 function playFromHistory(idx) {
   const r = queueState.history[idx];
   if (!r) return;
   queueState.history.splice(idx, 1);
-  if (queueState.current) queueState.tracks.unshift(queueState.current);
+  requeueCurrent();
+  playFromHistoryRow(r);
+}
+
+// Track aus der Historie laden; ein Quell-Track wird wieder zum Bezugspunkt
+// der Listenreihenfolge (posRow).
+function playFromHistoryRow(r) {
+  queueState.currentSrc = historySrc(r);
+  if (queueState.currentSrc === "ctx") queueState.ctx.posRow = r;
   loadQueueTrack(r);
 }
 
-function removeQueuePoolItem(idx) {
-  queueState.tracks.splice(idx, 1);
-  queueState.manual = true;
+// Entfernen aus der Quelle zaehlt wie gespielt: kommt auch nach einem
+// Umschalten von Shuffle nicht zurueck, erst in der naechsten Runde.
+function removeQueueItem(sec, idx) {
+  const list = queueSection(sec);
+  const [r] = list.splice(idx, 1);
+  if (r && sec === "c") queueState.ctx.done.add(r.i);
   renderPlayerBar();
   renderQueuePopup();
 }
 
-// Drag & Drop im Warteschlange-Popup -- nur der Pool ist umsortierbar
+// Drag & Drop im Warteschlange-Popup -- nur innerhalb eines Abschnitts
 // (die Historie ist chronologisch, der aktuelle Track laeuft schon).
-function reorderQueue(fromIdx, toIdx) {
-  const [moved] = queueState.tracks.splice(fromIdx, 1);
-  queueState.tracks.splice(toIdx, 0, moved);
-  queueState.manual = true;
+// Umsortieren der Quelle haelt nur bis zum naechsten Umschalten von Shuffle.
+function reorderQueue(sec, fromIdx, toIdx) {
+  const list = queueSection(sec);
+  const [moved] = list.splice(fromIdx, 1);
+  if (!moved) return;
+  list.splice(toIdx, 0, moved);
+  renderPlayerBar();
+  renderQueuePopup();
+}
+
+// Laufende Playlist geaendert (playlistApi(), /api/playlist-items): neue
+// Tracks kommen in die Quelle -- bei Shuffle an eine zufaellige Stelle des
+// Rests, sonst ans Ende --, entfernte fallen aus dem Rest. Nur fuer normale
+// Playlisten (Schluessel pl:<id>); Smart-Listen und Ansichten bleiben beim
+// Stand vom Start. "set" (Umsortieren, Ersetzen) aendert die Quelle nicht.
+function queueContextPlaylistChanged(payload) {
+  const ctx = queueState.ctx;
+  if (!ctx || !payload || ctx.key !== "pl:" + payload.id) return;
+  const paths = new Set(payload.paths || []);
+  if (!paths.size || (payload.op !== "add" && payload.op !== "remove")) return;
+  if (payload.op === "add") {
+    const rows = DATA.filter(r => paths.has(r.p) && !r.gone && !r.ext && !ctx.idx.has(r.i));
+    for (const r of rows) {
+      ctx.idx.set(r.i, ctx.all.length);
+      ctx.all.push(r);
+      const at = queueState.shuffle ? Math.floor(Math.random() * (ctx.rest.length + 1)) : ctx.rest.length;
+      ctx.rest.splice(at, 0, r);
+    }
+    if (!rows.length) return;
+  } else {
+    const before = ctx.all.length;
+    ctx.all = ctx.all.filter(r => !paths.has(r.p));
+    if (ctx.all.length === before) return;
+    ctx.rest = ctx.rest.filter(r => !paths.has(r.p));
+    ctx.idx = new Map();
+    ctx.all.forEach((x, k) => ctx.idx.set(x.i, k));
+  }
+  saveQueueContext();
   renderPlayerBar();
   renderQueuePopup();
 }
@@ -21218,7 +21359,7 @@ function renderPlayerBar() {
   document.getElementById("pbarShuffle").classList.toggle("on", queueState.shuffle);
   document.getElementById("pbarRepeatTrack").classList.toggle("on", queueState.repeatTrack);
   document.getElementById("pbarRepeatList").classList.toggle("on", queueState.repeatList);
-  document.getElementById("pbarQueueCount").textContent = queueState.tracks.length;
+  document.getElementById("pbarQueueCount").textContent = queueUpcomingCount();
   // Zeitanzeige einmal erzwingen: der Sekunden-Cache in renderPlayerProgress()
   // wuerde einen Trackwechsel innerhalb derselben Sekunde sonst verschlucken
   // (Gesamtdauer bliebe auf dem alten Wert stehen).
@@ -21357,33 +21498,78 @@ function setupTitleMarquee() {
 }
 
 // ── Warteschlange ueber ein Neuladen hinweg merken ───────────────────────
-// Anders als Shuffle/Repeat (siehe saveFilters()) ueber einen eigenen Key --
+// Anders als Shuffle/Repeat (siehe saveFilters()) ueber eigene Keys --
 // haengt an Pfaden statt Zeilenindizes, weil r.i nur fuer die Lebensdauer
 // des aktuell geladenen Reports gilt. saveQueueState() haengt an
 // renderPlayerBar() (jede Aenderung an queueState ruft das ohnehin auf),
 // nicht an jeder einzelnen Mutation extra.
+// Die Quelle kann die ganze Bibliothek sein (~11.000 Pfade, ~1 MB): ihre
+// Pfade schreibt saveQueueContext() nur, wenn sich die Quelle aendert
+// (LS_QUEUE_CTX); der Zustand je Trackwechsel nennt nur Positionen darin
+// (Rest, Gespieltes) und die Kennung der Quelle (ctx.saveId).
 const LS_QUEUE = "tracktab.queue";
+const LS_QUEUE_CTX = "tracktab.queue.ctx";
+
+function saveQueueContext() {
+  const ctx = queueState.ctx;
+  try {
+    if (!ctx) { localStorage.removeItem(LS_QUEUE_CTX); return; }
+    ctx.saveId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    localStorage.setItem(LS_QUEUE_CTX, JSON.stringify({
+      id: ctx.saveId, key: ctx.key, label: ctx.label, paths: ctx.all.map(r => r.p),
+    }));
+  } catch (e) {
+    // Zu gross fuer den Speicher: Quelle gilt nur fuer diese Sitzung.
+    ctx.saveId = null;
+    try { localStorage.removeItem(LS_QUEUE_CTX); } catch (e2) { /* egal */ }
+  }
+}
 
 function saveQueueState() {
   try {
-    if (!queueState.current && !queueState.tracks.length && !queueState.history.length) {
+    const ctx = queueState.ctx;
+    if (!queueState.current && !queueState.tracks.length && !queueState.history.length && !ctx) {
       localStorage.removeItem(LS_QUEUE);
       return;
     }
+    const pos = r => (r && ctx.idx.has(r.i) ? ctx.idx.get(r.i) : -1);
     localStorage.setItem(LS_QUEUE, JSON.stringify({
       poolPaths: queueState.tracks.map(r => r.p),
       historyPaths: queueState.history.map(r => r.p),
       currentPath: queueState.current ? queueState.current.p : null,
-      manual: queueState.manual,
+      currentSrc: queueState.currentSrc,
+      ctx: ctx && ctx.saveId ? {
+        id: ctx.saveId,
+        rest: ctx.rest.map(pos),
+        done: [...ctx.done].map(i => ctx.idx.has(i) ? ctx.idx.get(i) : -1),
+        pos: pos(ctx.posRow),
+      } : null,
     }));
   } catch (e) { /* Speicher nicht verfuegbar -- dann eben nicht */ }
 }
 
-// Laedt die gemerkte Warteschlange (Pool + Historie + aktueller Track),
-// spielt aber NICHT automatisch ab -- ein Neuladen der Seite soll nicht
-// ungefragt Ton machen. Tracks, deren Pfad es nicht mehr in DATA gibt
-// (Datei entfernt, Bibliothek neu gescannt), fallen dabei einfach raus
-// statt die ganze Warteschlange zu verwerfen.
+// Quelle aus dem Speicher: Pfade, die es nicht mehr gibt, fallen heraus --
+// die gespeicherten Positionen zeigen dabei weiter auf die alte Liste.
+function loadQueueContext(state, byPath) {
+  if (!state) return null;
+  const saved = JSON.parse(localStorage.getItem(LS_QUEUE_CTX) || "null");
+  if (!saved || saved.id !== state.id || !Array.isArray(saved.paths)) return null;
+  const at = saved.paths.map(p => byPath.get(p) || null);
+  const all = at.filter(Boolean);
+  if (!all.length) return null;
+  const ctx = {key: saved.key || null, label: saved.label || "", all, idx: new Map(),
+               done: new Set(), rest: [], posRow: at[state.pos] || null, saveId: saved.id};
+  all.forEach((x, k) => ctx.idx.set(x.i, k));
+  for (const k of state.done || []) if (at[k]) ctx.done.add(at[k].i);
+  ctx.rest = (state.rest || []).map(k => at[k]).filter(Boolean);
+  return ctx;
+}
+
+// Laedt die gemerkte Warteschlange (Eingereihtes + Quelle + Historie +
+// aktueller Track), spielt aber NICHT automatisch ab -- ein Neuladen der
+// Seite soll nicht ungefragt Ton machen. Tracks, deren Pfad es nicht mehr in
+// DATA gibt (Datei entfernt, Bibliothek neu gescannt), fallen dabei einfach
+// raus statt die ganze Warteschlange zu verwerfen.
 function loadQueueState() {
   try {
     const s = JSON.parse(localStorage.getItem(LS_QUEUE) || "null");
@@ -21392,12 +21578,28 @@ function loadQueueState() {
     const pool = (s.poolPaths || []).map(p => byPath.get(p)).filter(Boolean);
     const history = (s.historyPaths || []).map(p => byPath.get(p)).filter(Boolean);
     const current = s.currentPath ? byPath.get(s.currentPath) : null;
-    if (!current && !pool.length && !history.length) return;
-    queueState.tracks = pool;
+    let ctx = null;
+    try { ctx = loadQueueContext(s.ctx, byPath); } catch (e) { ctx = null; }
+    // Stand der frueheren Fassung (ohne Feld "ctx"): ihr automatisch gefuellter
+    // Pool (manual = false) war der Rest der Liste, kein von Hand Eingereihtes
+    // -- als Quelle uebernehmen, sonst kaeme er dauerhaft vor jeder neuen Liste.
+    let manualPool = pool;
+    if (!("ctx" in s) && !s.manual && pool.length) {
+      const all = current && !pool.includes(current) ? [current, ...pool] : pool.slice();
+      ctx = {key: null, label: t("queue.source_view"), all, idx: new Map(), done: new Set(),
+             rest: pool.slice(), posRow: current || null, saveId: null};
+      all.forEach((x, k) => ctx.idx.set(x.i, k));
+      if (current) ctx.done.add(current.i);
+      manualPool = [];
+    }
+    if (!current && !manualPool.length && !history.length && !ctx) return;
+    queueState.tracks = manualPool;
     queueState.history = history;
-    queueState.manual = !!s.manual;
+    queueState.ctx = ctx;
+    if (ctx && !ctx.saveId) saveQueueContext();
     if (current) {
       queueState.current = current;
+      queueState.currentSrc = s.currentSrc || (ctx && ctx.idx.has(current.i) ? "ctx" : "manual");
       queueAudio.src = "/api/audio?path=" + encodeURIComponent(current.p);
     }
   } catch (e) { /* kaputter Eintrag wird ignoriert */ }
@@ -21432,64 +21634,118 @@ function renderQueuePopup() {
   const list = document.getElementById("queueList");
   if (!list) return;
   // Ist das Popup zu, gibt es nichts zu zeichnen. Vorher baute jeder
-  // Trackwechsel den kompletten Inhalt neu auf -- bis zu 25 Eintraege samt
-  // <img>-Cover, unsichtbar, inklusive der zugehoerigen Bildanfragen.
+  // Trackwechsel den kompletten Inhalt neu auf -- samt <img>-Cover,
+  // unsichtbar, inklusive der zugehoerigen Bildanfragen.
   // toggleQueuePopup() ruft beim Oeffnen ohnehin hier durch.
   const popup = document.getElementById("queuePopup");
   if (popup && popup.style.display === "none") return;
+  wireQueueListOnce(list, popup);
   document.querySelectorAll("[data-qptab]").forEach(b =>
     b.classList.toggle("on", b.dataset.qptab === queuePopupTab));
   if (queuePopupTab === "history") renderQueueHistoryTab(list);
   else renderQueueUpcomingTab(list);
 }
 
+// Wie viele kommende Eintraege das Fenster gerade zeigt (Eingereihtes und
+// Quelle zusammen). Die Quelle kann die ganze Bibliothek sein -- gezeigt
+// werden je Schritt QUEUE_VIEW_STEP, beim Scrollen ans Ende bzw. per Klick
+// auf "+ N weitere" kommt der naechste Schritt dazu. Beim Oeffnen zurueck.
+let queueViewLimit = QUEUE_VIEW_STEP;
+
+function queueItemHtml(r, sec, i) {
+  return `<div class="queueitem" data-qsec="${sec}" data-qidx="${i}" draggable="true">${queueRowHTML(r)}
+      <button class="iconbtn plain queueitem-remove" data-qremove="1" title="${esc(t("queue.remove_title"))}">${ICONS.close}</button>
+    </div>`;
+}
+
 function renderQueueUpcomingTab(list) {
   const cur = queueState.current;
-  if (!cur && !queueState.tracks.length) {
+  const ctx = queueState.ctx;
+  const manual = queueState.tracks;
+  const rest = ctx ? ctx.rest : [];
+  if (!cur && !manual.length && !rest.length) {
     list.innerHTML = `<div id="queueEmpty">${esc(t("queue.empty"))}</div>`;
     return;
   }
-  const curHTML = cur
-    ? `<div class="queueitem current" data-qcurrent="1">${queueRowHTML(cur)}</div>` : "";
-  const poolHTML = queueState.tracks.map((r, i) => `
-    <div class="queueitem" data-qidx="${i}" draggable="true">${queueRowHTML(r)}
-      <button class="iconbtn plain queueitem-remove" data-qremove="${i}" title="${esc(t("queue.remove_title"))}">${ICONS.close}</button>
-    </div>`).join("");
-  list.innerHTML = curHTML + poolHTML;
+  const parts = [];
+  if (cur) parts.push(`<div class="queueitem current" data-qcurrent="1">${queueRowHTML(cur)}</div>`);
+  let budget = queueViewLimit;
+  const section = (sec, rows, head) => {
+    if (!rows.length || budget <= 0) return;
+    parts.push(`<div class="queuesec">${esc(head)}</div>`);
+    const n = Math.min(rows.length, budget);
+    for (let i = 0; i < n; i++) parts.push(queueItemHtml(rows[i], sec, i));
+    budget -= n;
+  };
+  section("m", manual, t("queue.section_manual", {count: manual.length}));
+  section("c", rest, t("queue.section_source", {name: (ctx && ctx.label) || t("queue.source_view"), count: rest.length}));
+  const hidden = manual.length + rest.length - (queueViewLimit - budget);
+  if (hidden > 0) parts.push(`<button class="queuemore" data-qmore="1">${esc(t("queue.more", {count: hidden}))}</button>`);
+  else if (cur && !manual.length && !rest.length && !queueState.repeatList) parts.push(`<div id="queueEmpty">${esc(t("queue.end_of_list"))}</div>`);
+  list.innerHTML = parts.join("");
+}
 
-  // Klick auf die laufende Zeile: kein Sprungziel (sie laeuft ja schon) --
-  // schaltet stattdessen Wiedergabe/Pause, wie ein Klick auf den Play-Knopf
-  // im Balken.
-  const curEl = list.querySelector("[data-qcurrent]");
-  if (curEl) curEl.onclick = () => document.getElementById("pbarPlay").click();
+function showMoreQueueItems() {
+  queueViewLimit += QUEUE_VIEW_STEP;
+  renderQueuePopup();
+}
 
-  list.querySelectorAll("[data-qidx]").forEach(el => {
-    el.onclick = ev => {
-      if (ev.target.closest("[data-qremove], .queueitem-grip")) return;
-      playFromPool(+el.dataset.qidx);
-    };
+// EIN Satz Handler fuer das ganze Fenster (wie wireTableOnce() der Tabelle):
+// Klicks und Ziehen finden ihr Ziel ueber data-qsec/data-qidx/data-qhidx.
+// Vorher hingen an jeder Zeile eigene Handler, neu bei jedem Trackwechsel.
+let queueDragFrom = null;
+function wireQueueListOnce(list, popup) {
+  if (list._wired) return;
+  list._wired = true;
+  list.addEventListener("click", ev => {
+    if (ev.target.closest("[data-qmore]")) { showMoreQueueItems(); return; }
+    if (ev.target.closest("[data-qcurrent]")) { document.getElementById("pbarPlay").click(); return; }
+    const hist = ev.target.closest("[data-qhidx]");
+    if (hist) { playFromHistory(+hist.dataset.qhidx); return; }
+    const item = ev.target.closest("[data-qidx]");
+    if (!item) return;
+    if (ev.target.closest("[data-qremove]")) {
+      ev.stopPropagation();
+      removeQueueItem(item.dataset.qsec, +item.dataset.qidx);
+      return;
+    }
+    if (ev.target.closest(".queueitem-grip")) return;
+    playFromQueue(item.dataset.qsec, +item.dataset.qidx);
   });
-  list.querySelectorAll("[data-qremove]").forEach(btn => btn.onclick = ev => {
-    ev.stopPropagation();
-    removeQueuePoolItem(+btn.dataset.qremove);
+  // Umsortieren per Drag & Drop, nur innerhalb eines Abschnitts.
+  list.addEventListener("dragstart", ev => {
+    const item = ev.target.closest && ev.target.closest("[data-qidx]");
+    queueDragFrom = item ? {sec: item.dataset.qsec, idx: +item.dataset.qidx} : null;
   });
-
-  // Umsortieren per Drag & Drop -- dasselbe native HTML5-Muster wie beim
-  // Umsortieren der Spalten-Kopfzeile (attachColumnDrag() weiter oben).
-  // Nur der Pool ist ziehbar, die laufende Zeile traegt kein data-qidx.
-  let dragIdx = null;
-  list.querySelectorAll("[data-qidx]").forEach(el => {
-    el.ondragstart = () => { dragIdx = +el.dataset.qidx; };
-    el.ondragover = e => { e.preventDefault(); el.classList.add("dragover"); };
-    el.ondragleave = () => el.classList.remove("dragover");
-    el.ondrop = e => {
-      e.preventDefault();
-      el.classList.remove("dragover");
-      const targetIdx = +el.dataset.qidx;
-      if (dragIdx === null || dragIdx === targetIdx) return;
-      reorderQueue(dragIdx, targetIdx);
-    };
+  const targetOf = ev => {
+    const item = ev.target.closest && ev.target.closest("[data-qidx]");
+    return item && queueDragFrom && item.dataset.qsec === queueDragFrom.sec ? item : null;
+  };
+  list.addEventListener("dragover", ev => {
+    const item = targetOf(ev);
+    if (!item) return;
+    ev.preventDefault();
+    item.classList.add("dragover");
   });
+  list.addEventListener("dragleave", ev => {
+    const item = ev.target.closest && ev.target.closest("[data-qidx]");
+    if (item) item.classList.remove("dragover");
+  });
+  list.addEventListener("drop", ev => {
+    const item = targetOf(ev);
+    if (!item) return;
+    ev.preventDefault();
+    item.classList.remove("dragover");
+    const from = queueDragFrom;
+    queueDragFrom = null;
+    if (from.idx !== +item.dataset.qidx) reorderQueue(from.sec, from.idx, +item.dataset.qidx);
+  });
+  list.addEventListener("dragend", () => { queueDragFrom = null; });
+  // Nachladen kurz vor dem Ende des Fensters.
+  if (popup) popup.addEventListener("scroll", () => {
+    if (queuePopupTab !== "queue" || !list.querySelector("[data-qmore]")) return;
+    if (popup.scrollTop + popup.clientHeight >= popup.scrollHeight - 120) showMoreQueueItems();
+  }, {passive: true});
 }
 
 function renderQueueHistoryTab(list) {
@@ -21500,16 +21756,12 @@ function renderQueueHistoryTab(list) {
   // Zuletzt gehoert zuerst -- umgekehrt chronologisch, wie man es von einem
   // Verlauf erwartet. queueState.history selbst bleibt aufsteigend
   // chronologisch (aeltester zuerst), das haelt push()/pop() in
-  // advanceFromPool()/queuePrev() einfach. Bewusst KEIN Entfernen-Knopf hier
+  // playQueueNext()/queuePrev() einfach. Bewusst KEIN Entfernen-Knopf hier
   // (anders als im Pool-Tab) -- die Historie ist ein reiner Verlauf, einzelne
   // Eintraege loeschen soll nicht gehen, nur "Leeren" auf einmal.
   const indices = queueState.history.map((_, i) => i).reverse();
   list.innerHTML = indices.map(i => { const r = queueState.history[i]; return `
     <div class="queueitem" data-qhidx="${i}">${queueRowHTML(r)}</div>`; }).join("");
-
-  list.querySelectorAll("[data-qhidx]").forEach(el => {
-    el.onclick = () => playFromHistory(+el.dataset.qhidx);
-  });
 }
 
 // removeAttribute("src") allein laesst duration/currentTime an echtem
@@ -21525,9 +21777,11 @@ function resetQueueAudio() {
 function clearQueue() {
   resetQueueAudio();
   queueState.tracks = [];
+  queueState.ctx = null;
   queueState.current = null;
+  queueState.currentSrc = null;
   queueState.history = [];
-  queueState.manual = false;
+  saveQueueContext();
   renderPlayerBar();
   renderQueuePopup();
 }
@@ -21537,7 +21791,7 @@ function toggleQueuePopup(force) {
   if (!el) return;
   const show = force !== undefined ? force : el.style.display === "none";
   el.style.display = show ? "block" : "none";
-  if (show) renderQueuePopup();
+  if (show) { queueViewLimit = QUEUE_VIEW_STEP; renderQueuePopup(); }
 }
 
 // ── Einzelprüfungen per Drag & Drop ─────────────────────────────────────

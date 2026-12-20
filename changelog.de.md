@@ -3,6 +3,20 @@
 Alle nennenswerten Änderungen an TrackTab werden hier festgehalten.
 Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) (Added/Changed/Fixed).
 
+## [2.5.0] - 2026-12-20
+
+### Changed
+- Warteschlange wie bei Spotify: Ein Klick auf einen Track spielt danach die **ganze** Liste (Playlist, Smart Playlist, Ansicht, Generator) statt höchstens 25 Titel. Von Hand Eingereihtes („Als nächstes“, „Zur Warteschlange“) steht in einem eigenen Abschnitt, kommt immer zuerst, wird nie gemischt und bleibt erhalten, wenn du in einer anderen Liste abspielst.
+- Zufallswiedergabe mischt die ganze Liste, jeder Titel kommt genau einmal dran. Zwei Fassungen desselben Liedes kommen nicht kurz nacheinander, derselbe Interpret möglichst nicht zweimal direkt hintereinander. Einschalten während der Wiedergabe mischt alles noch nicht Gespielte, Ausschalten macht in Listenreihenfolge nach dem laufenden Titel weiter.
+- Am Ende der Liste hält die Wiedergabe an; mit „Liste wiederholen“ beginnt eine neue Runde (mit Zufallswiedergabe neu gemischt). Das zufällige Weiterspielen aus der Ansicht entfällt.
+- Fügst du der laufenden Playlist Titel hinzu oder entfernst welche, zieht die Warteschlange das nach.
+- Warteschlangen-Fenster mit den Abschnitten „Als Nächstes eingereiht“ und „Weiter aus „Liste““; es zeigt zunächst 25 Titel und lädt beim Scrollen nach.
+- Das Phrasenmodell ist auf GlideMix 1.3.0 festgeschrieben und wird nicht mehr bei GlideMix geladen, sondern aus einer eigenen, geprüften Kopie des Quellarchivs.
+
+### Fixed
+- Wiedergabe: Schnelles Weiterspringen meldete fälschlich „Wiedergabe fehlgeschlagen“, und ein Wiederholungsversuch konnte einen schon übersprungenen Track erneut laden.
+- Warteschlange: Tracks, die während der Wiedergabe in den Papierkorb gelegt wurden oder als „Datei fehlt“ gelten, werden übersprungen, statt die Wiedergabe anzuhalten.
+
 ## [2.4.0] - 2026-12-20
 
 ### Added

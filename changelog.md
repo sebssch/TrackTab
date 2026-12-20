@@ -5,6 +5,20 @@
 All notable changes to TrackTab are recorded here.
 Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) (Added/Changed/Fixed).
 
+## [2.5.0] - 2026-12-20
+
+### Changed
+- Queue like Spotify: a click on a track now plays the **whole** list afterwards (playlist, smart playlist, view, generator) instead of at most 25 titles. Titles queued by hand (“Play next”, “Add to queue”) have their own section, always come first, are never shuffled and are kept when you start playing in another list.
+- Shuffle mixes the whole list; every title comes up exactly once. Two versions of the same song don’t come shortly after each other, and the same artist is avoided twice in a row where possible. Turning it on during playback shuffles everything not yet played; turning it off continues in list order after the current title.
+- At the end of the list playback stops; with “Repeat list” a new round starts (reshuffled with Shuffle). Random continuation from the view has been removed.
+- If you add titles to or remove titles from the playing playlist, the queue follows.
+- Queue popup with the sections “Queued next” and “Next from “list””; it shows 25 titles at first and loads more as you scroll.
+- The phrase model is pinned to GlideMix 1.3.0 and no longer downloaded from GlideMix, but from our own verified copy of the source archive.
+
+### Fixed
+- Playback: skipping quickly wrongly reported “Playback failed”, and a retry could reload a track that had already been skipped.
+- Queue: tracks moved to the Trash or marked “File missing” during playback are skipped instead of stopping playback.
+
 ## [2.4.0] - 2026-12-20
 
 ### Added

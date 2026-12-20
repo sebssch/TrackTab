@@ -308,25 +308,25 @@ When you move a track to the Trash in TrackTab, TrackTab also removes it from Mu
 A fixed player is docked at the bottom of the screen — it is always visible in both views, even without playback running. It shows cover, title and artist of the current track as well as:
 
 - **Play/Pause, Previous/Next track** — also controllable via the space bar or the arrow keys ←/→. A long title that is cut off scrolls through calmly on hover.
-- **Shuffle** — plays the queue in random instead of fixed order. If nothing is playing yet, a click on it immediately starts a random track from the currently filtered view. The automatically filled queue takes only one of several versions of the same song (same artist, same title core, e.g. “Replay” and “Replay (Remix)”); further versions are only added if otherwise not enough titles are left. Titles queued by hand stay untouched.
+- **Shuffle** — plays the whole list you started playback from in random order; every title comes up exactly once. If nothing is playing yet, a click on it immediately starts a random track from the currently filtered view. When shuffling, TrackTab makes sure that two versions of the same song (same artist, same title core, e.g. “Replay” and “Replay (Remix)”) don’t come shortly after each other, and avoids the same artist twice in a row where possible. Turning it on during playback shuffles everything not yet played; turning it off continues in list order after the current title. Titles queued by hand stay untouched.
 - **Repeat track** — the current track starts again after it ends instead of jumping to the next.
-- **Repeat list** — after the last track of the queue it starts again from the beginning.
+- **Repeat list** — after the last track of the list it starts again from the beginning (reshuffled when Shuffle is on). Without it, playback stops at the end of the list.
 
-In the **Player view**, a click on a row or its Play button immediately starts a completely new queue from the next (up to 25) tracks of the currently shown list, beginning at this row — later changes to search/filter no longer affect an already running queue.
+In the **Player view**, a click on a row or its Play button immediately plays this track and then the **whole** currently shown list — in order from this row or, with Shuffle, mixed. Later changes to search/filter no longer affect a running playback; if you add titles to or remove titles from the playing playlist, the queue follows. If you play a track in another list, that list replaces the previous one — titles queued by hand are kept and still come first.
 
 In the **Edit view**, a row click only expands the waveform (see “Listening with the waveform” further below) without starting playback — that only happens there with a click on the Play button in the waveform area or on the ▶ icon in the Open column. From then on the same media player runs as in the Player view, including the automatic queue.
 
 Every row has three buttons in a row in both views:
 
-- **Play** (▶) — starts a completely new queue as described above (in the Edit view the waveform expands as well).
+- **Play** (▶) — plays the whole list from this row as described above (in the Edit view the waveform expands as well).
 - **Play next** — queues the track directly behind the one currently playing, so it is guaranteed to be next, without interrupting the running playback.
 - **Add to queue** (lines-plus icon, the same as on the Queue button) — appends the track to the end of the queue.
 
-You can also drag tracks from the table onto the **Queue** button at the bottom right; they then land at the end of the queue (with a multi-selection, the whole selection). Both add buttons can be clicked on the same track as often as you like — every click queues it again, even if it is already playing or has just been played. A queue extended by hand like this is no longer limited to 25 titles. If several rows are selected via checkbox, the same “Add” button appears in the bulk bar for all selected tracks at once, next to your favorite lists.
+You can also drag tracks from the table onto the **Queue** button at the bottom right; they then land at the end of the queue (with a multi-selection, the whole selection). Both add buttons can be clicked on the same track as often as you like — every click queues it again, even if it is already playing or has just been played. Titles queued by hand always come before the rest of the list and are never shuffled. If several rows are selected via checkbox, the same “Add” button appears in the bulk bar for all selected tracks at once, next to your favorite lists.
 
 The “Queue” button opens a popup with two tabs:
 
-- **Queue** — the current track (highlighted) and everything that comes next. Here tracks can be rearranged by drag & drop, removed with the ✕ or played directly with a click.
+- **Queue** — the current track (highlighted), below it **Queued next** (added by hand) and **Next from “list”** (the rest of the playing list). At first 25 titles are shown, more appear as you scroll or via “+ … more”. Tracks can be rearranged within their section by drag & drop, removed with the ✕ or played directly with a click.
 
   ![Queue popup](docs/012-warteschlange.png)
 

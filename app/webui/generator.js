@@ -964,14 +964,13 @@ function genMoveSlot(from, to) {
 
 function genPlay(i) {
   if (!apiMode) { note(t("player.bar.needs_server"), "soft"); return; }
-  const rows = GEN.tracks.filter(Boolean);
+  const rows = GEN.tracks.filter(x => x && !x.gone && !x.removed);
   const r = GEN.tracks[i];
   const idx = rows.indexOf(r);
   if (idx === -1) return;
-  if (queueState.current) pushQueueHistory(queueState.current);
-  queueState.tracks = rows.slice(idx + 1);
-  queueState.manual = true;
-  loadQueueTrack(r);
+  // Ganze Generator-Liste als Quelle (Shuffle/Wiederholen wie ueberall,
+  // von Hand Eingereihtes bleibt davor), siehe setQueueContext() in app.js.
+  setQueueContext(rows, r, GEN && GEN.id != null ? "gen:" + GEN.id : null, currentQueueLabel());
   genSyncPlaying();
 }
 

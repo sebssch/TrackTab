@@ -308,25 +308,25 @@ Legst du einen Track in TrackTab in den Papierkorb, entfernt TrackTab ihn auch a
 Am unteren Bildschirmrand sitzt ein fest angedockter Player — er ist in beiden Ansichten immer sichtbar, auch ohne laufende Wiedergabe. Er zeigt Cover, Titel und Interpret des aktuellen Tracks sowie:
 
 - **Wiedergabe/Pause, Vorheriger/Nächster Titel** — auch über die Leertaste bzw. die Pfeiltasten ←/→ steuerbar. Ein langer Titel läuft beim Hovern in Ruhe durch, wenn er abgeschnitten ist.
-- **Zufallswiedergabe** — spielt die Warteschlange in zufälliger statt fester Reihenfolge. Läuft gerade noch nichts, startet ein Klick darauf sofort einen zufälligen Track aus der aktuell gefilterten Ansicht. Die automatisch gefüllte Warteschlange nimmt von mehreren Fassungen desselben Liedes (gleicher Interpret, gleicher Titelkern, z. B. „Replay“ und „Replay (Remix)“) jeweils nur eine auf; weitere Fassungen rücken nur nach, wenn sonst nicht genug Titel übrig bleiben. Von Hand eingereihte Titel bleiben unberührt.
+- **Zufallswiedergabe** — spielt die ganze Liste, aus der du abgespielt hast, in zufälliger Reihenfolge; jeder Titel kommt genau einmal dran. Läuft gerade noch nichts, startet ein Klick darauf sofort einen zufälligen Track aus der aktuell gefilterten Ansicht. Beim Mischen achtet TrackTab darauf, dass nicht zwei Fassungen desselben Liedes (gleicher Interpret, gleicher Titelkern, z. B. „Replay“ und „Replay (Remix)“) kurz nacheinander kommen und möglichst nicht zweimal derselbe Interpret direkt hintereinander. Schaltest du sie während der Wiedergabe ein, wird alles noch nicht Gespielte gemischt; schaltest du sie aus, geht es in Listenreihenfolge nach dem laufenden Titel weiter. Von Hand eingereihte Titel bleiben unberührt.
 - **Titel wiederholen** — der aktuelle Track startet nach seinem Ende erneut, statt zum nächsten zu springen.
-- **Liste wiederholen** — nach dem letzten Track der Warteschlange geht es wieder von vorn los.
+- **Liste wiederholen** — nach dem letzten Track der Liste geht es wieder von vorn los (mit Zufallswiedergabe neu gemischt). Ohne diesen Schalter hält die Wiedergabe am Ende der Liste an.
 
-In der **Player-Ansicht** startet ein Klick auf eine Zeile oder deren Abspielen-Button sofort eine komplett neue Warteschlange aus den nächsten (bis zu 25) Tracks der aktuell angezeigten Liste, beginnend bei dieser Zeile — spätere Änderungen an Suche/Filter wirken sich nicht mehr auf eine schon laufende Warteschlange aus. 
+In der **Player-Ansicht** spielt ein Klick auf eine Zeile oder deren Abspielen-Button sofort diesen Track und danach die **ganze** aktuell angezeigte Liste — der Reihe nach ab dieser Zeile oder, mit Zufallswiedergabe, gemischt. Spätere Änderungen an Suche/Filter wirken sich nicht mehr auf eine schon laufende Wiedergabe aus; fügst du der laufenden Playlist Titel hinzu oder entfernst welche, zieht die Warteschlange das nach. Spielst du in einer anderen Liste einen Track ab, ersetzt diese Liste die bisherige — von Hand eingereihte Titel bleiben dabei erhalten und kommen weiterhin zuerst.
 
 In der **Bearbeiten-Ansicht** klappt ein Zeilenklick dagegen nur die Wellenform auf (siehe „Anhören mit Wellenform" weiter unten), ohne die Wiedergabe zu starten — das erledigt dort erst ein Klick auf den Abspielen-Button im Wellenform-Bereich oder auf das ▶-Symbol in der Öffnen-Spalte. Ab dann läuft derselbe Mediaplayer wie in der Player-Ansicht, inklusive automatischer Warteschlange.
 
 Jede Zeile hat in beiden Ansichten drei Buttons hintereinander:
 
-- **Abspielen** (▶) — startet wie oben beschrieben eine komplett neue Warteschlange (in der Bearbeiten-Ansicht klappt dabei zusätzlich die Wellenform auf).
+- **Abspielen** (▶) — spielt wie oben beschrieben ab dieser Zeile die ganze Liste (in der Bearbeiten-Ansicht klappt dabei zusätzlich die Wellenform auf).
 - **Als nächstes abspielen** — reiht den Track direkt hinter dem gerade laufenden ein, er ist damit garantiert der nächste, ohne die laufende Wiedergabe zu unterbrechen.
 - **Zur Warteschlange hinzufügen** (Linien-Plus-Symbol, dasselbe wie am Warteschlange-Button) — hängt den Track ans Ende der Warteschlange an.
 
-Du kannst Tracks auch aus der Tabelle auf den Knopf **Warteschlange** unten rechts ziehen, sie landen dann hinten in der Warteschlange (bei einer Mehrfachauswahl die ganze Auswahl). Beide Hinzufügen-Buttons lassen sich beliebig oft auf denselben Track klicken — jeder Klick reiht ihn erneut ein, auch wenn er schon läuft oder gerade erst gespielt wurde. Eine so von Hand ergänzte Warteschlange ist nicht mehr auf 25 Titel begrenzt. Sind mehrere Zeilen per Checkbox ausgewählt, erscheint in der Sammelleiste derselbe „Hinzufügen"-Button für alle Ausgewählten auf einmal, daneben deine Merklisten.
+Du kannst Tracks auch aus der Tabelle auf den Knopf **Warteschlange** unten rechts ziehen, sie landen dann hinten in der Warteschlange (bei einer Mehrfachauswahl die ganze Auswahl). Beide Hinzufügen-Buttons lassen sich beliebig oft auf denselben Track klicken — jeder Klick reiht ihn erneut ein, auch wenn er schon läuft oder gerade erst gespielt wurde. Von Hand eingereihte Titel kommen immer vor dem Rest der Liste dran und werden nie gemischt. Sind mehrere Zeilen per Checkbox ausgewählt, erscheint in der Sammelleiste derselbe „Hinzufügen"-Button für alle Ausgewählten auf einmal, daneben deine Merklisten.
 
 Der Button „Warteschlange" öffnet ein Popup mit zwei Reitern:
 
-- **Warteschlange** — der aktuelle Track (hervorgehoben) und alles, was als Nächstes kommt. Tracks lassen sich hier per Drag & Drop neu anordnen, über das ✕ entfernen oder per Klick direkt anspielen.
+- **Warteschlange** — der aktuelle Track (hervorgehoben), darunter **Als Nächstes eingereiht** (von Hand) und **Weiter aus „Liste“** (der Rest der laufenden Liste). Angezeigt werden zunächst 25 Titel, weitere erscheinen beim Scrollen oder über „+ … weitere“. Tracks lassen sich innerhalb ihres Abschnitts per Drag & Drop neu anordnen, über das ✕ entfernen oder per Klick direkt anspielen.
 
   ![Warteschlange-Popup](docs/012-warteschlange.png)
 
