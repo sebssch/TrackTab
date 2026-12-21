@@ -11338,8 +11338,16 @@ class _Handler(BaseHTTPRequestHandler):
         # "sym:<lucide-name>" (laengster bekannter Name ca. 30 Zeichen) oder
         # "emoji:<zeichen>" -- 4 Zeichen (Stand der fruehren Einzelzeichen-
         # Icons) haette hier "sym:bot" zu "sym:" verstuemmelt und jedes
-        # Lucide-Icon unbemerkt verworfen.
-        return text[:48]
+        # Lucide-Icon unbemerkt verworfen. Nie Markup: die Oberflaeche setzt
+        # einen Wert mit "<" als fertiges HTML ein (eigene Icons), ein
+        # gespeichertes "<img onerror=...>" liefe dort als Skript
+        # (siehe userIconValue() in app.js).
+        text = text[:48]
+        if any(c in text for c in '<>"&'):
+            return None
+        if text.startswith("sym:") and not re.fullmatch(r"sym:[a-z0-9-]{1,44}", text):
+            return None
+        return text
 
     @staticmethod
     def _check_parent_unlocked(conn, parent_id) -> None:

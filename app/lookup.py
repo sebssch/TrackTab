@@ -21,6 +21,8 @@ Quelle einfach eine leere Liste.
 """
 from __future__ import annotations
 
+import functools
+import http.client
 import ipaddress
 import json
 import re
@@ -52,9 +54,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _is_public_host(host: str) -> bool:
+def _public_addr(host: str) -> str | None:
     """
-    Zeigt der Name auf eine oeffentlich erreichbare Adresse?
+    Loest host auf und liefert eine Adresse, mit der verbunden werden darf --
+    None, sobald auch nur EINE der Adressen nicht oeffentlich ist.
 
     Die Cover-URL kommt beim Ziehen eines Bildes aus dem Browser von einer
     beliebigen, nicht vertrauenswuerdigen Seite. Ohne diese Pruefung wuerde
@@ -62,22 +65,102 @@ def _is_public_host(host: str) -> bool:
     Dienste auf localhost, Adressen im eigenen Subnetz. Das Ergebnis liesse
     sich sogar zurueckholen -- es landet als Cover in der Datei und ist
     danach ueber /api/cover wieder lesbar.
+
+    Die Verbindung MUSS danach mit genau dieser Adresse aufgebaut werden
+    (_open_public()), nicht erneut ueber den Namen: ein Angreifer mit eigenem
+    DNS (TTL 0) liefert sonst bei der Pruefung eine oeffentliche Adresse und
+    beim Verbinden 127.0.0.1 (DNS-Rebinding).
     """
     if not host:
-        return False
+        return None
     try:
-        infos = socket.getaddrinfo(host, None)
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError):
-        return False
+        return None
     for info in infos:
         try:
             ip = ipaddress.ip_address(info[4][0])
         except ValueError:
-            return False
+            return None
         if (ip.is_private or ip.is_loopback or ip.is_link_local
                 or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
-            return False
-    return bool(infos)
+            return None
+    return infos[0][4][0] if infos else None
+
+
+def _is_public_host(host: str) -> bool:
+    """Nur fuer Ja/Nein-Fragen. Wer danach verbindet, nimmt _open_public()."""
+    return _public_addr(host) is not None
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """Verbindet mit einer vorab geprueften Adresse statt erneut aufzuloesen.
+    Host-Kopfzeile bleibt der Name."""
+
+    def __init__(self, *args, pinned_ip: str, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        self.sock = socket.create_connection(
+            (self._pinned_ip, self.port), self.timeout, self.source_address)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Wie _PinnedHTTPConnection; Zertifikat und SNI gelten weiter dem Namen."""
+
+    def __init__(self, *args, pinned_ip: str, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        sock = socket.create_connection(
+            (self._pinned_ip, self.port), self.timeout, self.source_address)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, ip: str):
+        super().__init__()
+        self._ip = ip
+
+    def http_open(self, req):
+        return self.do_open(functools.partial(_PinnedHTTPConnection, pinned_ip=self._ip), req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, ip: str):
+        super().__init__()
+        self._ip = ip
+
+    def https_open(self, req):
+        return self.do_open(functools.partial(_PinnedHTTPSConnection, pinned_ip=self._ip),
+                            req, context=self._context)
+
+
+def _open_public(url: str, headers: dict, timeout: float):
+    """
+    Oeffnet url nur, wenn das Ziel oeffentlich ist -- und verbindet dann mit
+    genau der geprueften Adresse (siehe _public_addr()). Folgt keinen
+    Umleitungen (HTTPError mit Location an den Aufrufer, der das Ziel selbst
+    erneut hierueber oeffnet). None = Ziel nicht erlaubt.
+
+    Ohne Proxy (ProxyHandler({})): ueber einen Proxy liefe die Verbindung zu
+    dessen Adresse, die Festlegung waere wirkungslos.
+    """
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        return None
+    try:
+        ip = _public_addr(parts.hostname or "")
+    except ValueError:
+        return None
+    if ip is None:
+        return None
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _NoRedirect,
+        _PinnedHTTPHandler(ip), _PinnedHTTPSHandler(ip))
+    return opener.open(urllib.request.Request(url, headers=headers), timeout=timeout)
 
 
 def _year_from(raw: str) -> int | None:
@@ -109,19 +192,12 @@ def fetch_cover(url: str) -> tuple[bytes, str] | None:
     # geprueft werden kann -- eine oeffentliche Adresse koennte so einen
     # Abruf ins lokale Netz ausloesen (Router, Dienste auf localhost), auch
     # wenn dessen Antwort danach verworfen wird.
-    opener = urllib.request.build_opener(_NoRedirect)
     for _ in range(_COVER_HOPS + 1):
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme not in ("http", "https"):
-            return None
         try:
-            if not _is_public_host(parts.hostname or ""):
+            resp = _open_public(url, {"User-Agent": _USER_AGENT}, _TIMEOUT_S)
+            if resp is None:
                 return None
-        except ValueError:
-            return None
-        req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
-        try:
-            with opener.open(req, timeout=_TIMEOUT_S) as resp:
+            with resp:
                 mime = (resp.headers.get_content_type() or "").strip().lower()
                 if mime not in _COVER_MIMES:
                     return None
@@ -193,7 +269,8 @@ def search_deezer(artist: str, title: str, query: str = "") -> list[dict]:
 
 
 def _deezer_bpm(track_id: int) -> float | None:
-    data = _get_json(f"https://api.deezer.com/track/{track_id}")
+    data = _get_json("https://api.deezer.com/track/"
+                     + urllib.parse.quote(str(track_id), safe=""))
     if not isinstance(data, dict):
         return None
     bpm = data.get("bpm") or 0
@@ -428,14 +505,12 @@ def _favicon_mime(data: bytes) -> str:
 
 def _fetch_public(url: str, hops: int = 3) -> bytes | None:
     """Holt url, folgt Weiterleitungen nur auf oeffentliche Hosts (max. hops)."""
-    opener = urllib.request.build_opener(_NoRedirect)
     for _ in range(hops + 1):
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme not in ("http", "https") or not _is_public_host(parts.hostname or ""):
-            return None
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 TrackTab"})
         try:
-            with opener.open(req, timeout=6) as resp:
+            resp = _open_public(url, {"User-Agent": "Mozilla/5.0 TrackTab"}, 6)
+            if resp is None:
+                return None
+            with resp:
                 return resp.read(_FAVICON_MAX + 1)[:_FAVICON_MAX]
         except urllib.error.HTTPError as exc:
             loc = exc.headers.get("Location") if exc.code in (301, 302, 303, 307, 308) else None

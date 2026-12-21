@@ -316,7 +316,7 @@ function genreMoodToRow(result) {
 // nach -- ein voller Report-Neubau je Umsortierung waere bei ueber 10.000
 // Zeilen und knapp 9 MB unbrauchbar. Gleiche Ausnahme wie bei
 // ignored/favorites/corrected (siehe syncMarks() weiter unten).
-let PLAYLISTS = Array.isArray(META.playlists) ? META.playlists : [];
+let PLAYLISTS = safeUserIcons(Array.isArray(META.playlists) ? META.playlists : []);
 let PLAYLIST_ITEMS = (META.playlistItems && typeof META.playlistItems === "object")
   ? META.playlistItems : {};
 // {id: Set(pfade)} -- Mitgliedschaft in O(1) statt indexOf je Zeile.
@@ -1276,7 +1276,8 @@ function loadFilters() {
     const isObj = o => o && typeof o === "object" && !Array.isArray(o);
     if (isObj(s.viewPlace)) state.viewPlace = s.viewPlace;
     if (isObj(s.viewColors)) state.viewColors = s.viewColors;
-    if (isObj(s.extStyles)) state.extStyles = s.extStyles;
+    if (isObj(s.extStyles)) state.extStyles = Object.fromEntries(Object.entries(s.extStyles)
+      .filter(([, v]) => isObj(v)).map(([k, v]) => [k, {...v, icon: userIconValue(v.icon)}]));
     if (isObj(s.folderOrder)) state.folderOrder = s.folderOrder;
     if (s.view === "recent" && isObj(s.sortBeforeRecent)) state.sortBeforeRecent = s.sortBeforeRecent;
     if (s.columnsByLayout && typeof s.columnsByLayout === "object") {
@@ -1443,9 +1444,9 @@ function coverThumbHtml(url, cls, opts) {
   const o = opts || {};
   const seen = COVER_SEEN.has(url);
   const fade = o.fade ? ` cimg${seen ? " ready" : ""}` : "";
-  const style = o.style ? ` style="${o.style}"` : "";
+  const style = o.style ? ` style="${esc(o.style)}"` : "";
   return `<img class="${cls} cthumb${fade}"${o.lazy && !seen ? ' loading="lazy"' : ""} decoding="async"`
-    + `${style} src="${url}" alt="${o.alt || ""}">`;
+    + `${style} src="${esc(url)}" alt="${esc(o.alt || "")}">`;
 }
 
 document.addEventListener("load", ev => {
@@ -1718,7 +1719,7 @@ const ICONS = {
 // v hochzaehlen, wenn sich die Symbole des Servers aendern: der Browser behaelt sie einen Tag.
 const appIconSrc = which => `/api/appicon?which=${which}&v=2`;
 const appIcon = (which, alt) =>
-  `<img class="appicon" src="${appIconSrc(which)}" alt="${alt}" title="${alt}">`;
+  `<img class="appicon" src="${appIconSrc(which)}" alt="${esc(alt)}" title="${esc(alt)}">`;
 
 // /api/appicon findet Mixed In Key/Rekordbox auch ohne manuell eingetragenen
 // Pfad automatisch (mik_path()/rekordbox_path() in media.py) -- das echte
@@ -2317,6 +2318,20 @@ const LEGACY_GLYPH_TO_SYMBOL = {
 // Zerlegt den gespeicherten icon-String in {type: "sym"|"emoji", value}.
 // null/leer -> null (kein eigenes Icon, Aufrufer nimmt den Kind-Standard).
 // "sym" traegt direkt einen Lucide-Namen (Schluessel in LUCIDE_ICONS).
+// Symbol, das der Nutzer gewaehlt hat (Playlisten aus der DB, Music-/Rekordbox-
+// Knoten aus localStorage): nur "sym:<name>", "emoji:<zeichen>" oder ein altes
+// Einzelzeichen -- nie Markup. treeBadgeHtml()/askPlaylistProps() setzen einen
+// Wert, der mit "<" beginnt, als fertiges HTML ein (das ist fuer die eigenen
+// ICONS/TREE_ICONS gedacht); ein so gespeicherter Nutzerwert waere sonst
+// Skript im Origin der Oberflaeche. Server prueft dasselbe
+// (_clean_playlist_style()), das hier faengt alte Daten und localStorage ab.
+function userIconValue(icon) {
+  return typeof icon === "string" && icon && !/[<>"&]/.test(icon) ? icon : null;
+}
+function safeUserIcons(list) {
+  return list.map(n => n && n.icon != null && userIconValue(n.icon) !== n.icon ? {...n, icon: null} : n);
+}
+
 function parseIcon(icon) {
   if (!icon) return null;
   if (icon.startsWith("emoji:")) return {type: "emoji", value: icon.slice(6)};
@@ -2464,6 +2479,7 @@ function extNodeIcon(source, n) {
 function setExtNodeStyle(source, id, icon, color) {
   const styles = {...state.extStyles};
   const key = `${source}:${id}`;
+  icon = userIconValue(icon);
   if (icon || color) styles[key] = {...(icon ? {icon} : {}), ...(color ? {color} : {})};
   else delete styles[key];
   state.extStyles = styles;
@@ -4370,7 +4386,7 @@ async function reloadPlaylists() {
   const res = await fetch("/api/playlists", {cache: "no-store"});
   if (!res.ok) throw new Error(t("error.server_status", {status: res.status}));
   const data = await res.json();
-  PLAYLISTS = data.playlists || [];
+  PLAYLISTS = safeUserIcons(data.playlists || []);
   adoptPlaylistItems(data.items, mark);
   rebuildPlaylistIndex();
   rebuildPlaylistViews();
@@ -6262,7 +6278,7 @@ async function syncMarks(opts) {
       MERGE_DISMISSED[field] = new Set(
         (mgd.dismissed && mgd.dismissed[field] || []).map(p => mergePairKey(p.a, p.b)));
     }
-    PLAYLISTS = pls.playlists || [];
+    PLAYLISTS = safeUserIcons(pls.playlists || []);
     adoptPlaylistItems(pls.items, plMark);
     rebuildPlaylistIndex();
     rebuildPlaylistViews();
@@ -20571,7 +20587,7 @@ function setQueueContext(rows, start, key, label) {
   ctx.done.add(start.i);
   queueState.ctx = ctx;
   rebuildContextRest();
-  saveQueueContext();
+  scheduleQueueContextSave();
   if (queueState.current) pushQueueHistory(queueState.current);
   queueState.currentSrc = "ctx";
   loadQueueTrack(start);
@@ -20907,6 +20923,19 @@ function restartContextRound() {
   return true;
 }
 
+// Neue Runde ohne Quelle: Historie + laufender Track werden wieder zum von
+// Hand Eingereihten (Historie danach leer, der laufende Track wird nicht noch
+// einmal in die Historie geschoben). false = nichts zu wiederholen.
+function restartManualRound() {
+  const round = queueState.history.concat(queueState.current ? [queueState.current] : [])
+    .filter(queuePlayable);
+  if (!round.length) return false;
+  queueState.history = [];
+  queueState.current = null;
+  queueState.tracks = round;
+  return true;
+}
+
 // Bisher laufenden Track beiseitelegen und next spielen.
 function playQueueNext(next, src) {
   if (queueState.current) pushQueueHistory(queueState.current);
@@ -20937,6 +20966,12 @@ function queueNext(manual) {
   let next = takeFromContext();
   if (!next && queueState.repeatList && restartContextRound()) next = takeFromContext();
   if (next) { playQueueNext(next, "ctx"); return; }
+  // Ohne Quelle (nur von Hand Eingereihtes gespielt): "Liste wiederholen"
+  // spielt das Gehoerte noch einmal in derselben Reihenfolge, wie vor 2.5.0.
+  if (queueState.repeatList && !queueState.ctx && restartManualRound()) {
+    playQueueNext(queueState.tracks.shift(), "manual");
+    return;
+  }
   // Ende der Liste: stehen bleiben. Beim Knopf "Naechster" anhalten und an
   // den Anfang des letzten Tracks, damit die Wiedergabe sichtbar endet.
   if (manual && queueState.current) { queueAudio.pause(); queueAudio.currentTime = 0; }
@@ -20964,11 +20999,13 @@ function requeueCurrent() {
   }
 }
 
-// Herkunft eines Tracks, der aus der Historie zurueckkommt: in dieser Runde
-// schon gespielter Quell-Track = wieder Teil der Quelle.
+// Herkunft eines Tracks, der aus der Historie zurueckkommt: jeder Track der
+// laufenden Quelle zaehlt wieder zu ihr. War er dort noch offen (stammt aus
+// einer frueheren Quelle), wird er aus dem Rest genommen und gilt als
+// gespielt -- sonst kaeme er spaeter aus der Quelle ein zweites Mal.
 function historySrc(r) {
   const ctx = queueState.ctx;
-  return ctx && ctx.idx.has(r.i) && ctx.done.has(r.i) ? "ctx" : "hist";
+  return ctx && ctx.idx.has(r.i) ? "ctx" : "hist";
 }
 
 function queuePrev() {
@@ -21035,7 +21072,17 @@ function playFromHistory(idx) {
 // der Listenreihenfolge (posRow).
 function playFromHistoryRow(r) {
   queueState.currentSrc = historySrc(r);
-  if (queueState.currentSrc === "ctx") queueState.ctx.posRow = r;
+  if (queueState.currentSrc === "ctx") {
+    const ctx = queueState.ctx;
+    if (ctx.done.has(r.i)) {
+      ctx.posRow = r;
+    } else {
+      // Noch offen: nur herausnehmen, die Listenposition bleibt, wo sie war.
+      const k = ctx.rest.findIndex(x => x.i === r.i);
+      if (k >= 0) ctx.rest.splice(k, 1);
+      ctx.done.add(r.i);
+    }
+  }
   loadQueueTrack(r);
 }
 
@@ -21088,7 +21135,7 @@ function queueContextPlaylistChanged(payload) {
     ctx.idx = new Map();
     ctx.all.forEach((x, k) => ctx.idx.set(x.i, k));
   }
-  saveQueueContext();
+  scheduleQueueContextSave();
   renderPlayerBar();
   renderQueuePopup();
 }
@@ -21510,13 +21557,57 @@ function setupTitleMarquee() {
 const LS_QUEUE = "tracktab.queue";
 const LS_QUEUE_CTX = "tracktab.queue.ctx";
 
+// Pfade der Quelle mit Vorderkodierung: je Eintrag "<Laenge des mit dem
+// Vorgaenger gemeinsamen Anfangs>|<Rest>". Aufeinanderfolgende Tracks einer
+// Liste liegen meist im selben Ordner -- spart den Grossteil der ~1 MB.
+function encodeQueuePaths(paths) {
+  let prev = "";
+  return paths.map(p => {
+    let n = 0;
+    const max = Math.min(prev.length, p.length);
+    while (n < max && prev.charCodeAt(n) === p.charCodeAt(n)) n++;
+    prev = p;
+    return n + "|" + p.slice(n);
+  });
+}
+function decodeQueuePaths(list) {
+  let prev = "";
+  return list.map(e => {
+    const bar = typeof e === "string" ? e.indexOf("|") : -1;
+    if (bar < 0) return null;
+    prev = prev.slice(0, +e.slice(0, bar)) + e.slice(bar + 1);
+    return prev;
+  });
+}
+
+// Eine neue Quelle wird nicht im Klick gespeichert (bei der ganzen Bibliothek
+// ein synchrones JSON von rund 1 MB je Klick), sondern gebuendelt kurz danach;
+// schnelle Klicks hintereinander speichern nur einmal. Bis dahin schreibt
+// saveQueueState() keine Positionen (saveId = null). pagehide holt einen
+// offenen Stand nach.
+var queueCtxSaveTimer;
+function scheduleQueueContextSave() {
+  if (queueState.ctx) queueState.ctx.saveId = null;
+  clearTimeout(queueCtxSaveTimer);
+  queueCtxSaveTimer = setTimeout(flushQueueContextSave, 1500);
+}
+function flushQueueContextSave() {
+  if (queueCtxSaveTimer == null) return;
+  clearTimeout(queueCtxSaveTimer);
+  queueCtxSaveTimer = null;
+  saveQueueContext();
+  saveQueueState();
+}
+window.addEventListener("pagehide", flushQueueContextSave);
+
 function saveQueueContext() {
+  if (queueCtxSaveTimer != null) { clearTimeout(queueCtxSaveTimer); queueCtxSaveTimer = null; }
   const ctx = queueState.ctx;
   try {
     if (!ctx) { localStorage.removeItem(LS_QUEUE_CTX); return; }
     ctx.saveId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     localStorage.setItem(LS_QUEUE_CTX, JSON.stringify({
-      id: ctx.saveId, key: ctx.key, label: ctx.label, paths: ctx.all.map(r => r.p),
+      id: ctx.saveId, key: ctx.key, label: ctx.label, fpaths: encodeQueuePaths(ctx.all.map(r => r.p)),
     }));
   } catch (e) {
     // Zu gross fuer den Speicher: Quelle gilt nur fuer diese Sitzung.
@@ -21553,8 +21644,11 @@ function saveQueueState() {
 function loadQueueContext(state, byPath) {
   if (!state) return null;
   const saved = JSON.parse(localStorage.getItem(LS_QUEUE_CTX) || "null");
-  if (!saved || saved.id !== state.id || !Array.isArray(saved.paths)) return null;
-  const at = saved.paths.map(p => byPath.get(p) || null);
+  if (!saved || saved.id !== state.id) return null;
+  const paths = Array.isArray(saved.fpaths) ? decodeQueuePaths(saved.fpaths)
+    : Array.isArray(saved.paths) ? saved.paths : null;
+  if (!paths) return null;
+  const at = paths.map(p => (p != null && byPath.get(p)) || null);
   const all = at.filter(Boolean);
   if (!all.length) return null;
   const ctx = {key: saved.key || null, label: saved.label || "", all, idx: new Map(),
