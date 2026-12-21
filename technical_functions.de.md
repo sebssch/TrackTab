@@ -1423,7 +1423,7 @@ Die Herkunftsprüfung hält fremde Webseiten ab, nicht aber andere Programme und
 - **Einmal-Kennung:** Öffnet TrackTab den Browser selbst, hängt `with_key(url)` ein `?k=` an (60 s, einmal gültig). Der Server tauscht es gegen das Cookie und leitet auf die Adresse ohne Kennung um.
 - **Anfrage:** Die Sperrseite (`LOCKED_HTML`) ruft `POST /api/access-request` auf, der Server zeigt per `osascript` einen macOS-Dialog mit vierstelliger Vergleichszahl. Nach einer Ablehnung 30 s Pause.
 
-Ohne Cookie antworten API-Routen mit 401, die Seite mit der Sperrseite; frei sind nur `OPEN_ROUTES`. Aufrufe per `curl` brauchen `-b "tracktab_<port>=…"`.
+Ohne Cookie antworten API-Routen mit 401, die Seite mit der Sperrseite; frei sind nur `OPEN_ROUTES`. Aufrufe per `curl` brauchen `-b "tracktab_<port>=…"`. Das Cookie gilt 400 Tage. `/api/ping` nennt `instance_id()` (aus demselben Schlüssel abgeleitet): `desktop._existing_instance()` erkennt daran die eigene Instanz, denn `127.0.0.1` teilen sich alle Benutzerkonten. Zurücknehmen lässt sich nur alles auf einmal: `access.key` löschen und neu starten (der Schlüssel wird je Prozess einmal gelesen).
 
 #### Zwei Riegel vor dem Dateizugriff
 

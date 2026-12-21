@@ -3,13 +3,16 @@ import http.client
 import json
 import os
 import stat
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import unittest
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
-from app import access, server
+from app import access, desktop, server
 
 
 class Access(unittest.TestCase):
@@ -49,6 +52,23 @@ class Access(unittest.TestCase):
 
     def cookie(self):
         return access.cookie_header(self.port).split(";")[0]
+
+    def test_second_start_finds_only_its_own_instance(self):
+        with mock.patch.object(desktop, "_PORT_TRIES", 1):
+            self.assertEqual(desktop._existing_instance(self.port), self.port)
+        # Anderes Benutzerkonto = anderer Datenordner = eigener Prozess.
+        code = ("import sys; from app import config; config.use_base_dir(sys.argv[1]); from app import desktop; "
+                "desktop._PORT_TRIES = 1; print(desktop._existing_instance(int(sys.argv[2])))")
+        with tempfile.TemporaryDirectory() as other:
+            res = subprocess.run([sys.executable, "-c", code, other, str(self.port)],
+                                 capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.stdout.strip(), "None", res.stderr)
+
+    def test_older_version_counts_as_own(self):
+        answer = mock.MagicMock()
+        answer.__enter__.return_value.read.return_value = b'{"ok": true, "version": "2.0"}'
+        with mock.patch.object(desktop.urllib.request, "urlopen", return_value=answer):
+            self.assertEqual(desktop._existing_instance(self.port), self.port)
 
     def test_locked_without_cookie(self):
         code, _, body = self.call("/tracktab.html")

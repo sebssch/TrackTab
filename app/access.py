@@ -78,6 +78,14 @@ def _sign(text: str) -> str:
     return hmac.new(_read_key(str(key_path())), text.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def instance_id() -> str:
+    """Kennzeichen dieses Datenordners, steht offen in /api/ping. Daran erkennt
+    ein zweiter Start seine eigene Instanz: 127.0.0.1 teilen sich alle
+    Benutzerkonten des Mac, dort kann auch das TrackTab eines anderen laufen.
+    Der Schluessel laesst sich daraus nicht ablesen."""
+    return _sign("instanz")[:16]
+
+
 # ── Einmal-Kennung in der Adresse ─────────────────────────────────────────
 _used: dict[str, float] = {}
 _LOCK = threading.Lock()

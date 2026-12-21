@@ -25,6 +25,7 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 ### Fixed
 - Wiedergabe: Schnelles Weiterspringen meldete fälschlich „Wiedergabe fehlgeschlagen“, und ein Wiederholungsversuch konnte einen schon übersprungenen Track erneut laden.
 - Warteschlange: Tracks, die während der Wiedergabe in den Papierkorb gelegt wurden oder als „Datei fehlt“ gelten, werden übersprungen, statt die Wiedergabe anzuhalten.
+- Zwei Benutzerkonten auf einem Mac: Lief TrackTab schon in einem Konto, öffnete ein Start im anderen dessen Bibliothek statt der eigenen. Jetzt bekommt jedes Konto sein eigenes TrackTab.
 - Die App nennt jetzt die macOS-Version, die sie wirklich braucht. Bisher stand dort immer „ab macOS 13“, auch wenn enthaltene Bibliotheken ein neueres System verlangten.
 
 ## [2.4.0] - 2026-12-20

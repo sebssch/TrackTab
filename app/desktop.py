@@ -125,6 +125,11 @@ def _existing_instance(first: int = _FIRST_PORT) -> int | None:
     wird ganz abgesucht, weil frueher gestartete Instanzen tatsaechlich auf
     einem der hoeheren Ports haengen koennen.
 
+    Es zaehlt nur eine Instanz auf dem eigenen Datenordner. Laeuft dort das
+    TrackTab eines anderen Benutzerkontos, bekommt dieses hier den naechsten
+    freien Port. Fassungen bis 2.4.0 nennen kein Kennzeichen und gelten weiter
+    als eigene, sonst liefen nach einem Update zwei Server auf einer Datenbank.
+
     Auf 127.0.0.1 antwortet ein geschlossener Port sofort mit "refused" --
     die Schleife kostet daher praktisch keine Zeit.
     """
@@ -136,7 +141,9 @@ def _existing_instance(first: int = _FIRST_PORT) -> int | None:
         except (OSError, urllib.error.URLError, ValueError):
             continue
         if isinstance(data, dict) and data.get("ok"):
-            return port
+            from . import access
+            if data.get("instance") in (None, access.instance_id()):
+                return port
     return None
 
 

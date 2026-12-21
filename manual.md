@@ -102,7 +102,11 @@ Installing is a one-time step. After that you open TrackTab via the new Dock ico
 
 TrackTab opens its interface in your browser and approves that browser automatically. Other browsers, programs and user accounts on the same Mac cannot reach your library; they see a locked page.
 
-To use TrackTab in another browser or as a Dock app, open the address there and click **Request access**. macOS shows a dialog with a number. If it matches the number on the page, click **Allow**. The approval stays valid for this browser. If the dialog appears without you having requested anything, deny it.
+To use TrackTab in another browser or as a Dock app, open the address there and click **Request access**. macOS shows a dialog with a number. If it matches the number on the page, click **Allow**. The approval is valid for this browser for just over a year. If the dialog appears without you having requested anything, deny it.
+
+**Several user accounts on one Mac:** every account has its own TrackTab with its own library and settings, and both can run at the same time. The Dock app is tied to a fixed address: if it shows the locked page because the other account’s TrackTab is running there, open TrackTab via its app icon. Anyone who opens the address of your TrackTab only sees the number on the locked page. The dialog for allowing it appears in your account. Without a click it closes after 80 seconds and the request counts as denied.
+
+**Revoking approvals:** quit TrackTab, delete the file `access.key` in the `data` folder of your [data folder](#operating-modes) and start TrackTab again. All browsers then lose their approval. The browser that TrackTab opens itself is approved again right away; all others have to request access again. Individual browsers cannot be blocked.
 
 ---
 

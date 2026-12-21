@@ -27,6 +27,7 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 ### Fixed
 - Playback: skipping quickly wrongly reported “Playback failed”, and a retry could reload a track that had already been skipped.
 - Queue: tracks moved to the Trash or marked “File missing” during playback are skipped instead of stopping playback.
+- Two user accounts on one Mac: if TrackTab was already running in one account, starting it in the other opened that account’s library instead of its own. Now every account gets its own TrackTab.
 - The app now states the macOS version it really needs. So far it always said “macOS 13 or newer”, even if included libraries required a newer system.
 
 ## [2.4.0] - 2026-12-20

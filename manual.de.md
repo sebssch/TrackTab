@@ -102,7 +102,11 @@ Die Installation ist ein einmaliger Schritt. Danach öffnest du TrackTab künfti
 
 TrackTab öffnet seine Oberfläche in deinem Browser und gibt ihn dabei automatisch frei. Andere Browser, Programme und Benutzerkonten auf demselben Mac kommen nicht an deine Bibliothek, sie sehen eine Sperrseite.
 
-Möchtest du TrackTab in einem weiteren Browser oder als Dock-App nutzen, öffne dort die Adresse und klicke auf **Zugriff anfragen**. macOS zeigt ein Fenster mit einer Zahl. Stimmt sie mit der Zahl auf der Seite überein, klicke auf **Erlauben**. Die Freigabe gilt für diesen Browser dauerhaft. Erscheint das Fenster, ohne dass du etwas angefragt hast, lehne ab.
+Möchtest du TrackTab in einem weiteren Browser oder als Dock-App nutzen, öffne dort die Adresse und klicke auf **Zugriff anfragen**. macOS zeigt ein Fenster mit einer Zahl. Stimmt sie mit der Zahl auf der Seite überein, klicke auf **Erlauben**. Die Freigabe gilt für diesen Browser gut ein Jahr. Erscheint das Fenster, ohne dass du etwas angefragt hast, lehne ab.
+
+**Mehrere Benutzerkonten auf einem Mac:** Jedes Konto hat sein eigenes TrackTab mit eigener Bibliothek und eigenen Einstellungen, beide können gleichzeitig laufen. Die Dock-App ist an eine feste Adresse gebunden: Zeigt sie die Sperrseite, weil dort gerade das TrackTab des anderen Kontos läuft, öffne TrackTab über das App-Symbol. Ruft jemand die Adresse deines TrackTab auf, sieht er auf der Sperrseite nur die Zahl. Das Fenster zum Erlauben erscheint in deinem Konto. Ohne Klick schließt es sich nach 80 Sekunden, die Anfrage gilt dann als abgelehnt.
+
+**Freigaben zurücknehmen:** Beende TrackTab, lösche die Datei `access.key` im Ordner `data` deines [Datenordners](#betriebsarten) und starte TrackTab neu. Damit verlieren alle Browser ihre Freigabe. Den Browser, den TrackTab selbst öffnet, gibt es gleich wieder frei, alle anderen müssen neu anfragen. Einzelne Browser lassen sich nicht sperren.
 
 ---
 

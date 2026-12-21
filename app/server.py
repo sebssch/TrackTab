@@ -3580,7 +3580,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, pwa_mod.ICON_APPLE_TOUCH_PNG, "image/png")
         elif route == "/api/ping":
             tools_ok, tools_msg = media.available()
-            self._json({"ok": True, "version": "2.0",
+            self._json({"ok": True, "version": "2.0", "instance": access_mod.instance_id(),
                         "tools_ok": tools_ok, "tools_message": tools_msg})
         elif route == "/api/access-status":
             self._get_access_status()
