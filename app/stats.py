@@ -27,6 +27,7 @@ from typing import Iterator
 
 from . import audit_log
 from . import config as cfgmod
+from . import errlog
 from . import rekordbox as rekordbox_mod
 from . import taganomaly as taganomaly_mod
 
@@ -253,7 +254,8 @@ def _iter_rekordbox_plays(cfg: dict) -> list[dict]:
         return []
     try:
         return rekordbox_mod.read_history_plays()
-    except Exception:                                  # noqa: BLE001
+    except Exception as exc:                                  # noqa: BLE001
+        errlog.quiet("stats.iter_rekordbox_plays", exc)
         return []
 
 

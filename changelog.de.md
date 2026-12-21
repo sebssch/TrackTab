@@ -5,6 +5,11 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 
 ## [2.5.0] - 2026-12-20
 
+### Added
+- Startbildschirm: Beim Öffnen der App erscheint das animierte TrackTab-Logo. Die Animation läuft immer einmal ganz durch; dauert das Laden länger, wechseln die Reiter und die Wellenform pegelt, bis die Bibliothek bereit ist. Beim Neuladen der Seite erscheint er nicht, mit „Bewegung reduzieren“ (macOS) steht das Logo still.
+- Zugriffsschutz: Nur noch Browser, die TrackTab selbst öffnet oder die du freigibst, kommen an deine Bibliothek. Andere Programme und Benutzerkonten auf demselben Mac sehen eine Sperrseite. Dort lässt sich mit „Zugriff anfragen“ eine Freigabe holen, bestätigt wird sie in einem macOS-Fenster mit Vergleichszahl. **Nach dem Update braucht ein bereits offener Browser oder die Dock-App einmalig diese Freigabe.**
+- Schutz beim Tag-Schreiben: Vor jeder Änderung an Tags oder Cover hält TrackTab den alten Stand der Datei fest. Bricht das Schreiben ab (voller Speicher, Absturz, Stromausfall), wird er zurückgespielt, notfalls beim nächsten Start. Ohne zusätzlichen Platzbedarf auf APFS-Laufwerken.
+
 ### Changed
 - Warteschlange wie bei Spotify: Ein Klick auf einen Track spielt danach die **ganze** Liste (Playlist, Smart Playlist, Ansicht, Generator) statt höchstens 25 Titel. Von Hand Eingereihtes („Als nächstes“, „Zur Warteschlange“) steht in einem eigenen Abschnitt, kommt immer zuerst, wird nie gemischt und bleibt erhalten, wenn du in einer anderen Liste abspielst.
 - Zufallswiedergabe mischt die ganze Liste, jeder Titel kommt genau einmal dran. Zwei Fassungen desselben Liedes kommen nicht kurz nacheinander, derselbe Interpret möglichst nicht zweimal direkt hintereinander. Einschalten während der Wiedergabe mischt alles noch nicht Gespielte, Ausschalten macht in Listenreihenfolge nach dem laufenden Titel weiter.
@@ -12,10 +17,15 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 - Fügst du der laufenden Playlist Titel hinzu oder entfernst welche, zieht die Warteschlange das nach.
 - Warteschlangen-Fenster mit den Abschnitten „Als Nächstes eingereiht“ und „Weiter aus „Liste““; es zeigt zunächst 25 Titel und lädt beim Scrollen nach.
 - Das Phrasenmodell ist auf GlideMix 1.3.0 festgeschrieben und wird nicht mehr bei GlideMix geladen, sondern aus einer eigenen, geprüften Kopie des Quellarchivs.
+- Die Seite ist bei großen Bibliotheken rund 40 % kleiner und wird nach Änderungen schneller neu gebaut (gemessen an 11.104 Tracks: 18,2 → 11,0 MB, 0,8 → 0,3 s).
+- Die Datenbank braucht weniger Platz: Beatgrids liegen gepackt vor (gemessen 246 → 188 MB). Vorhandene werden beim ersten Start im Hintergrund umgewandelt. Ältere TrackTab-Fassungen lesen gepackte Beatgrids nicht und behandeln diese Tracks wie ohne Grid.
+- Backups: Von mehreren Backups in derselben Stunde zählt nur das letzte, ältere Stände bleiben dadurch länger erhalten. Der Stand vor einer Wiederherstellung wird eigens gesichert.
+- Mehr Fehler landen im Fehlerprotokoll, statt still übergangen zu werden; derselbe Fehler höchstens alle zehn Minuten.
 
 ### Fixed
 - Wiedergabe: Schnelles Weiterspringen meldete fälschlich „Wiedergabe fehlgeschlagen“, und ein Wiederholungsversuch konnte einen schon übersprungenen Track erneut laden.
 - Warteschlange: Tracks, die während der Wiedergabe in den Papierkorb gelegt wurden oder als „Datei fehlt“ gelten, werden übersprungen, statt die Wiedergabe anzuhalten.
+- Die App nennt jetzt die macOS-Version, die sie wirklich braucht. Bisher stand dort immer „ab macOS 13“, auch wenn enthaltene Bibliotheken ein neueres System verlangten.
 
 ## [2.4.0] - 2026-12-20
 

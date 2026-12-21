@@ -14,7 +14,12 @@ if [ ! -x ".venv/bin/python" ]; then
   echo "Richte die Python-Umgebung ein …"
   python3 -m venv .venv || exit 1
   ./.venv/bin/pip install --quiet --upgrade pip
-  ./.venv/bin/pip install --quiet -r requirements.txt || exit 1
+  # Geprüfte Fassungen aus requirements.lock. Gibt es eine davon für diese
+  # Python-Version nicht, gelten die Mindestversionen.
+  ./.venv/bin/pip install --quiet -r requirements.txt -c requirements.lock || {
+    echo "Die festgehaltenen Versionen passen nicht zu diesem Python — installiere die aktuellen."
+    ./.venv/bin/pip install --quiet -r requirements.txt || exit 1
+  }
 fi
 
 if ! command -v ffmpeg >/dev/null 2>&1; then

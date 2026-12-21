@@ -490,6 +490,7 @@ const I18N_EN = {
 
   // ── Reused actions (rows, bulk actions, dialogs) ───────────────────────
   "action.close": "Close",
+  "boot.loading": "Loading library",
   "app.home_title": "Back to start view",
   "spec.open": "Show spectrogram",
   "spec.loading": "Calculating spectrogram…",
@@ -1484,6 +1485,7 @@ const I18N_EN = {
   "queue.clear_title": "Clear queue",
 
   // ── Detail view ─────────────────────────────────────────────────────────
+  "detail.loudness": "Loudness {lufs} LUFS · True peak {peak} dBTP · LRA {lra} LU",
   "detail.clip_risk": " · clipping risk",
   "detail.hint_note": "(hint, not a verdict)",
   "detail.encoder_prefix": "Encoder: {name} · ",

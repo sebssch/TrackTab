@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import unicodedata
 from pathlib import Path
 
+from . import errlog
 from . import tags as tags_mod
 
 # Stand der Erkennung. Hoeher setzen, wenn sich die Regeln in detect() aendern
@@ -197,9 +198,13 @@ def enabled_issues(issues: list[dict], cfg: dict) -> list[dict]:
     """Gespeicherte Auffaelligkeiten ohne die Codes, deren Regel in den Einstellungen aus ist.
     In der DB steht der Stand der letzten Pruefung; wer eine Regel danach abschaltet, soll die
     Meldung sofort loswerden, ohne neu zu pruefen (Anzeige, nicht Speicherung)."""
-    off = {code for key, code in _RULE_CODES.items()
-           if not bool(cfg.get(key, _RULE_DEFAULTS[key]))} | _RETIRED_CODES
+    off = disabled_codes(cfg)
     return [i for i in issues if i.get("code") not in off]
+
+
+def disabled_codes(cfg: dict) -> set[str]:
+    return {code for key, code in _RULE_CODES.items()
+            if not bool(cfg.get(key, _RULE_DEFAULTS[key]))} | _RETIRED_CODES
 
 
 def _rules() -> dict:
@@ -758,7 +763,8 @@ def detect(path: str, codec_family: str = "") -> list[dict]:
             issues = _detect_mp4(path)
         elif suffix in _FLAC_SUFFIXES:
             issues = _detect_flac(path)
-    except Exception:                                  # noqa: BLE001
+    except Exception as exc:                                  # noqa: BLE001
+        errlog.quiet("taganomaly.detect", exc)
         return []
     issues.extend(_check_ext_codec(path, codec_family))
     return issues

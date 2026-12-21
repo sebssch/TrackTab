@@ -48,7 +48,7 @@ Wer gar kein Terminal will, baut sich die App (siehe [Als App](#als-app)) und st
 
 ## Backup
 
-Jeder `./run.command`-Aufruf prüft beim Start, ob für den heutigen Tag schon ein Backup existiert — falls nicht, wird `data/quality.db` per SQLite `VACUUM INTO` in `backup/` gesichert und gepackt (`quality-<zeit>.db.zst`, siehe Glossar „Backup“), höchstens eins pro Kalendertag. Zusätzlich wird beim Beenden von `./run.command serve` bzw. der App (Strg+C, „Beenden" in der Oberfläche, Cmd+Q/Dock) **immer** ein Backup erstellt, unabhängig vom Kalendertag — so bleibt auch bei mehreren Sitzungen am selben Tag jeweils der aktuelle Stand gesichert. Aufbewahrt wird in zwei Stufen (`backup._to_keep()`): die jüngsten `backup_keep` (Vorgabe: 10) und zusätzlich je das letzte Backup der jüngsten `backup_keep_days` (Vorgabe: 7) Tage, an denen es eines gibt; `0` schaltet die zweite Stufe ab. Ohne sie belegten zehn Sitzungen am selben Tag alle Plätze, ein älterer Stand war dann nicht mehr da. Gezählt werden Tage mit Backup, nicht Kalendertage.
+Jeder `./run.command`-Aufruf prüft beim Start, ob für den heutigen Tag schon ein Backup existiert — falls nicht, wird `data/quality.db` per SQLite `VACUUM INTO` in `backup/` gesichert und gepackt (`quality-<zeit>.db.zst`, siehe Glossar „Backup“), höchstens eins pro Kalendertag. Zusätzlich wird beim Beenden von `./run.command serve` bzw. der App (Strg+C, „Beenden" in der Oberfläche, Cmd+Q/Dock) **immer** ein Backup erstellt, unabhängig vom Kalendertag — so bleibt auch bei mehreren Sitzungen am selben Tag jeweils der aktuelle Stand gesichert. Aufbewahrt wird in zwei Stufen (`backup._to_keep()`): die jüngsten `backup_keep` (Vorgabe: 10) und zusätzlich je das letzte Backup der jüngsten `backup_keep_days` (Vorgabe: 7) Tage, an denen es eines gibt; `0` schaltet die zweite Stufe ab. Für `quality.db` zählt je Stunde nur das letzte Backup (`hourly=True`), der Stand vor einer Wiederherstellung trägt `-vor-wiederherstellung` im Namen und zählt eigens. Ohne sie belegten zehn Sitzungen am selben Tag alle Plätze, ein älterer Stand war dann nicht mehr da. Gezählt werden Tage mit Backup, nicht Kalendertage.
 
 **Aufräumschutz beim Scan (`jobs._safe_prune()`):** `scanner.iter_files()` überspringt einen fehlenden Bibliotheksordner still. Damit daraus kein Massenlöschen wird, bleiben Zeilen stehen, deren Datei unter einem Bibliotheksordner liegt, der nicht da ist oder in dem der Scan keine einzige Datei gefunden hat. Fehlen außerhalb davon mehr als max(25, 25 %) der bekannten Dateien wirklich auf der Platte, bleiben auch diese stehen. Das Ergebnis trägt `prune_kept`; abgeräumt wird dann nur ausdrücklich über `/api/prune` (Knopf der Hinweisleiste). Zeilen, deren Datei existiert, aber nicht mehr zum Scan gehört, fallen wie bisher heraus.
 
@@ -516,7 +516,11 @@ Erzeugt `dist/TrackTab.app` — doppelklickbar, ohne Python, venv oder Homebrew 
 
 Liegt ein statisch gelinktes `ffmpeg`/`ffprobe` in `vendor/`, wandert es mit ins Bundle und die App ist vollständig eigenständig. Sonst greift sie auf ein installiertes ffmpeg zurück und weist per Dialog darauf hin, falls keines da ist.
 
-Das Bundle ist nicht signiert. Auf deinem Mac startet es ohne Meldung; auf einem fremden Mac hilft beim ersten Mal Rechtsklick → Öffnen.
+Das Bundle ist nur ad hoc signiert. Auf deinem Mac startet es ohne Meldung; auf einem fremden Mac muss es seit macOS 15 unter Systemeinstellungen → Datenschutz & Sicherheit freigegeben werden („Dennoch öffnen“).
+
+**Mindest-macOS (`min_macos.py`):** `tracktab.spec` liest `minos` aus jeder Mach-O-Datei und trägt den höchsten Wert als `LSMinimumSystemVersion` ein. Nicht mitgezählt werden Bibliotheken, ohne die die App weiterläuft (`OPTIONAL`: onnxruntime, libsonare, LightGBM, libomp, scipy). `TRACKTAB_MIN_MACOS` übersteuert.
+
+**Reproduzierbarer Build:** `requirements.lock` hält jede Paketversion fest (`lock_requirements.py`, `--check` im Build), `model_checksums.txt` die SHA-256 der Essentia-Modelle; `fetch_models.sh` verwirft Abweichendes.
 
 `build_app.sh` legt zusätzlich eine Verknüpfung `TrackTab` in `/Applications` an. Sie zeigt auf `dist/` und ist damit nach jedem Build automatisch aktuell — sie muss nie erneuert werden.
 
@@ -1412,6 +1416,15 @@ Die Bindung an `127.0.0.1` hält das Netz draußen, aber nicht den Browser: **je
 
 Erlaubt sind `127.0.0.1`, `localhost` und `::1` (`_LOCAL_HOSTS`). Ein fehlender `Origin` bedeutet „kommt nicht aus einem Browser" (curl, eigenes Skript) und ist nur lesend erlaubt — **ein POST per `curl` braucht deshalb `-H "Origin: http://127.0.0.1:<port>"`.** Die Ping-Probe aus `desktop._existing_instance()` ist ein GET und davon unberührt.
 
+#### Zugriffsschutz (`access.py`, `_access_ok()`)
+
+Die Herkunftsprüfung hält fremde Webseiten ab, nicht aber andere Programme und Benutzerkonten auf demselben Mac. `_access_ok(route)` verlangt deshalb direkt danach ein Cookie `tracktab_<port>` (HttpOnly, SameSite=Lax), abgeleitet per HMAC aus `<data>/access.key` (Rechte 0600). Es entsteht auf zwei Wegen:
+
+- **Einmal-Kennung:** Öffnet TrackTab den Browser selbst, hängt `with_key(url)` ein `?k=` an (60 s, einmal gültig). Der Server tauscht es gegen das Cookie und leitet auf die Adresse ohne Kennung um.
+- **Anfrage:** Die Sperrseite (`LOCKED_HTML`) ruft `POST /api/access-request` auf, der Server zeigt per `osascript` einen macOS-Dialog mit vierstelliger Vergleichszahl. Nach einer Ablehnung 30 s Pause.
+
+Ohne Cookie antworten API-Routen mit 401, die Seite mit der Sperrseite; frei sind nur `OPEN_ROUTES`. Aufrufe per `curl` brauchen `-b "tracktab_<port>=…"`.
+
 #### Zwei Riegel vor dem Dateizugriff
 
 Die Freigabe eines Pfades hängt daran, dass er als Zeile in der Datenbank steht (`_known_file`/`_authorize_path`/`_authorize_fast`). Das trägt aber nur, solange die Menge dieser Zeilen nicht selbst über die API bestimmbar ist — sonst ließe sich per `extensions` plus einem Scan jede beliebige Datei des Benutzerkontos einlesbar machen. Deshalb gilt zusätzlich:
@@ -1421,7 +1434,7 @@ Die Freigabe eines Pfades hängt daran, dass er als Zeile in der Datenbank steht
 
 #### Antwort-Header (`_security_headers()`)
 
-Hängt an jeder Antwort, auch an den von Hand gebauten (Audio-Range-Streaming, ZIP-Bündel): `X-Content-Type-Options: nosniff` (der MIME-Typ eines Covers ist freier Text aus der Datei), `X-Frame-Options: DENY` und `frame-ancestors 'none'` (die Oberfläche hat Knöpfe, die Dateien in den Papierkorb legen — eingebettet wären die per Clickjacking bedienbar), `Referrer-Policy: no-referrer` sowie eine CSP mit `default-src 'none'`. `'unsafe-inline'` für Skript und Stil bleibt nötig, weil CSS und JS bewusst in die eine Report-Datei eingebettet sind; `img-src` erlaubt zusätzlich `https:` für die Cover-Vorschauen der Online-Suche und `blob:` für die Vorschau eines noch nicht gespeicherten Covers. `manifest-src 'self'` und `worker-src 'self'` sind fuer die PWA-Installierbarkeit noetig (siehe [PWA / Installierbarkeit — Interna](#pwa--installierbarkeit--interna)) — ohne eigene Angabe fallen beide Ressourcentypen auf `default-src 'none'` zurueck und der Browser verweigert Manifest-Fetch bzw. Service-Worker-Registrierung, ohne dass das im UI sichtbar würde.
+Hängt an jeder Antwort, auch an den von Hand gebauten (Audio-Range-Streaming, ZIP-Bündel): `X-Content-Type-Options: nosniff` (der MIME-Typ eines Covers ist freier Text aus der Datei), `X-Frame-Options: DENY` und `frame-ancestors 'none'` (die Oberfläche hat Knöpfe, die Dateien in den Papierkorb legen — eingebettet wären die per Clickjacking bedienbar), `Referrer-Policy: no-referrer` sowie eine CSP mit `default-src 'none'`. Für Skripte ergänzt der Report selbst eine zweite, strengere CSP als `<meta>` (`report._script_policy()`): nur die eingebetteten `<script>`-Blöcke mit ihrer SHA-256 laufen, eingeschleuste Skripte und `on…`-Attribute nicht. Beide Richtlinien gelten zusammen, `'unsafe-inline'` im Header lässt also nichts durch; für Stile bleibt es nötig, weil CSS in die eine Report-Datei eingebettet ist; `img-src` erlaubt zusätzlich `https:` für die Cover-Vorschauen der Online-Suche und `blob:` für die Vorschau eines noch nicht gespeicherten Covers. `manifest-src 'self'` und `worker-src 'self'` sind fuer die PWA-Installierbarkeit noetig (siehe [PWA / Installierbarkeit — Interna](#pwa--installierbarkeit--interna)) — ohne eigene Angabe fallen beide Ressourcentypen auf `default-src 'none'` zurueck und der Browser verweigert Manifest-Fetch bzw. Service-Worker-Registrierung, ohne dass das im UI sichtbar würde.
 
 **GET-Routen:**
 
@@ -1543,6 +1556,14 @@ Anders als die Favicons in `index.html` haengen diese drei Icons **nicht** als d
 **Zwei bewusste Ausnahmen von der i18n-Pflicht** (siehe CLAUDE.md „Sprache & Konventionen"): `name`/`short_name` im Manifest sind OS-Chrome (Dock-Tooltip, Installations-Dialog), werden serverseitig in `app/pwa.py` erzeugt und beruehren nie `app.js`s `t()`/`data-i18n` — behandelt wie das bestehende `<title>TrackTab</title>` und `CFBundleDisplayName` (`tracktab.spec`), ein fixer, sprachunabhaengiger Produktname. Der Text auf der „Server nicht erreichbar"-Seite in `sw.js` (nur `TrackTab` unter dem Icon plus das Knopf-Label „Starten") laeuft in einem eigenen Kontext ohne Zugriff auf `I18N_DE`/`I18N_EN` — bewusst kurz und ohne eigene i18n-Pipeline gehalten, statt dafuer extra Schluessel in beide Sprachdateien aufzunehmen.
 
 `app/webui/sw.js` ist bewusst **nicht** Teil von `_UI_FILES` (`report.py`) — ein Service Worker kann nicht in die Single-File-`report.html` eingebettet werden, er braucht eine eigene, erreichbare URL. Aenderungen an `sw.js` brauchen deshalb anders als am uebrigen `app/webui/` **keinen** `./run.command report`-Neubau, nur einen Serverneustart — dasselbe gilt fuer `/manifest.json`, das live aus `app/pwa.py` erzeugt wird.
+
+### Gepackte Beatgrids
+
+`phrases.beats` und `rb_snapshot.grid` sind ab 512 Zeichen zlib-gepacktes JSON (Blob), kürzere Werte bleiben Text. Gelesen wird beides über `db._load_json()`, geschrieben über `_pack_json()`. `pack_old_grids()` wandelt Altbestand einmalig 20 s nach dem Serverstart in Portionen um, danach `VACUUM` (11.731 Werte: 3,2 s, 246 → 188 MB).
+
+### Automatische Tests
+
+`.venv/bin/python -m unittest` (rund 3 s, eigener Temp-Datenordner aus `tests/__init__.py`): Tag-Schreibschutz, Zugriffsschutz, Playlist-Abgleich, Einordnung, Dateinamen, Backup-Auswahl, gepackte Beatgrids, Report. `tests/frontend.js` läuft darüber in `node` (sonst übersprungen) und prüft Suchsyntax, Suchen & Ersetzen, das Datenformat der Seite, die Übersetzungen und dass kein `on…`-Attribut im Markup steht. `calibrate` bleibt die Prüfung der Messung.
 
 ### Verbindungsaufbau: `_setup_once` & WAL
 
@@ -1902,7 +1923,7 @@ Erzeugt HTML/CSV/M3U aus DB-Zeilen.
 | `iter_payload(...)` / `rows_to_payload(...)` | `iter_payload()` ist ein Generator (eine kompakte Zeile nach der anderen), `rows_to_payload()` = `list(iter_payload(...))` für die Server-Endpunkte. Baut die kompakte JSON-Struktur für den HTML-Report. Merklisten stehen nicht in der Zeile (der Client liest sie aus `PLAYLIST_SETS`). Nutzt bewusst kurze Ein-/Zwei-Buchstaben-Schlüssel (`p`=Pfad, `v`=Verdikt, `co`=Cutoff, `bw`=is_brickwall, `al`=Album, `aa`=Albumkünstler, `cp`=Komponist, `ge`=Genre, `yr`=Jahr, `bp`=BPM, `cm`=Kommentar, `tn`=Track-Nummer (nur intern für „nach Album gruppieren" genutzt, keine eigene Spalte), `cv`=has_cover, `rb`=Rekordbox-Praesenz, `im`=Music.app-Praesenz, `da`=Music.app-„Datum hinzugefügt" als Unix-Timestamp (0, wenn unbekannt), `ti`=Auffälligkeiten (`tag_issues`-JSON, siehe `app/taganomaly.py` — anders als `rs`/`sp` IMMER befüllt, auch leer, weil unabhängig vom Audio-Verdikt), …), um die Payload bei tausenden Zeilen klein zu halten; Dateiname/Ordner/`file://`-URL werden **nicht** mitgeschickt, sondern clientseitig aus `p` rekonstruiert |
 | `build_csv(rows, cfg, hidden=None)` | Schreibt `report.csv`, deutsche Spaltenköpfe, Dezimalkommas, überspringt `hidden`-Pfade (Ausgeblendet ∪ Korrigiert — Merken hält Tracks bewusst **nicht** mehr aus dem Export fern) |
 | `build_m3u(rows, cfg, hidden=None)` | Schreibt `verdaechtig.m3u8`, nur FAKE/VERDÄCHTIG, sortiert nach aufsteigendem Cutoff |
-| `build_html(rows, cfg, ignored=None, corrected=None, rekordbox=None, music_added=None, playlists=None, playlist_items=None, dup_dismissed=None, genremood=None, user_tags=None, mood_edits=None)` | Baut `meta` (Zeitstempel, Gesamtzahl, live aus der Konfiguration gelesene Klassengrenzen, Lautheits-Referenzband) und setzt `meta`+Payload als JSON an die Platzhalter `/*__META__*/null`/`/*__DATA__*/null`. **Gestreamt:** die Vorlage wird an den Platzhaltern geteilt, die Zeilen aus `iter_payload()` je einzeln über `_json_for_script()` kodiert und in Blöcken zu 500 geschrieben (`atomic_open()`), getrennt durch `", "` wie bei `json.dumps(liste)` — die Datei ist byte-gleich zur früheren Fassung (geprüft), ohne Liste aller Zeilen, 10-MB-JSON-String und 12-MB-HTML-String gleichzeitig im Speicher. Spitze (tracemalloc, 10.940 Zeilen) 213 → 60 MB |
+| `build_html(rows, cfg, ignored=None, corrected=None, rekordbox=None, music_added=None, playlists=None, playlist_items=None, dup_dismissed=None, genremood=None, user_tags=None, mood_edits=None)` | Baut `meta` (Zeitstempel, Gesamtzahl, live aus der Konfiguration gelesene Klassengrenzen, Lautheits-Referenzband) und setzt `meta`+Payload als JSON in die Datenblöcke `<script type="application/json" id="ttMeta|ttData">`; der Client liest sie mit `takeBaked()`/`expandBaked()` (`JSON.parse` statt JS-Literal: 265 → 66 ms). Format: `k` Spaltennamen, `r` Werte je Zeile, `g`/`m` Tabellen für Stile und Stimmungen. **Gestreamt:** die Vorlage wird an den Platzhaltern geteilt, die Zeilen kommen fertig kodiert aus `_baked_rows()`, einem Zeilen-Speicher im Prozess (Schlüssel = Prüfsumme aller Eingaben einer Zeile samt `_row_rules()`), und werden blockweise geschrieben (`atomic_open()`); ein Neubau kodiert nur Geändertes (11.104 Zeilen: 790 → 278 ms), ohne Liste aller Zeilen, 10-MB-JSON-String und 12-MB-HTML-String gleichzeitig im Speicher. Spitze (tracemalloc, 10.940 Zeilen) 213 → 60 MB |
 | `build_all(conn, cfg, exports=False)` | Baut die HTML-Datei, mit `exports=True` (nur der Befehl `report`) auch CSV und M3U; `hidden = ignored ∪ corrected` für CSV/M3U (Merklisten blenden nichts aus) |
 | *(META-Schlüssel)* | Neben Zeitstempel/Schwellwerten werden auch `playlists` und `playlistItems` eingebacken — damit Seitenbaum und zuletzt geöffneter Knoten schon vor dem ersten `/api/playlists`-Fetch stehen. Aktualisiert wird danach **nicht** über einen Rebuild, sondern live über den Endpunkt (dasselbe Hybrid-Muster wie bei `ignored`/`corrected`) |
 | `_template()` | Fügt `index.html` + `app.css` (an `<!--__CSS__-->`) + i18n, Lucide-Icons, `app.js`, `generator.js`, `dj.js` und `replace.js` (an `<!--__JS__-->`) zu einer einzigen, komplett eigenständigen Datei zusammen |
@@ -2043,6 +2064,14 @@ Format-Konvertierung (MP3 320 kbit/s CBR, AAC 256 kbit/s oder AIFF) — anders a
 | `_encode_aiff(src, dst, bit_depth)` | `-c:a pcm_s24be` oder `pcm_s16be` je nach `probe.source_bit_depth()` — AIFF ist Big-Endian, `*le`-Codecs (wie bei WAV) liefern einen Muxer-Fehler ("Could not write header") |
 | `_transfer_tags(src, dst, orig_probe, db_fallback)` | Metadaten über `tags.py`s formatunabhängige Feld-API (`read_extra`/`write_tags`/`write_cover`) statt eines Tag-Objekt-Kopie-Tricks wie bei `rewrite.py` — Konverter überbrückt beliebige Format-Paare, nicht nur MP3↔MP3/MP4↔MP4. Je Feld: Datei-Wert, sonst `db_fallback`. Sonderfall WAV→AIFF (siehe `_bridge_wav_to_aiff`) |
 | `_bridge_wav_to_aiff(src, dst)` | Nur für WAV-Quelle + AIFF-Ziel: übernimmt das komplette ID3-Tag-Objekt der Quelle (`mutagen.wave.WAVE` → `mutagen.aiff.AIFF`) wortwörtlich, bevor die generischen Feld-Writes greifen, damit unbekannte Frames (GEOB/PRIV) erhalten bleiben — dieselbe Container-Familie beidseitig, einzige Kombination, bei der ein Bridging überhaupt etwas rettet |
+
+#### `app/safewrite.py`
+
+Schutz beim Ändern von Musikdateien an Ort und Stelle. `guarded(path)` legt vor dem Schreiben einen APFS-Klon nach `<data>/tag-journal/` (anderes Laufwerk: daneben) samt Notiz mit Prozess-ID. Schlägt das Schreiben fehl, kommt der alte Inhalt in **dieselbe** Datei zurück (Inode bleibt, Music.app und Rekordbox verlieren sie nicht). `recover()` beim Serverstart arbeitet Reste abgestürzter Läufe ab: Audio-Kennung vergleichen, beschädigten Stand nach `backup/tag-journal/` sichern, zurückspielen, protokollieren. Kann das Laufwerk nicht klonen, wird wie früher ohne Netz geschrieben. Kosten 1,9 statt 0,3 ms je Datei.
+
+#### `app/errlog.py`
+
+`log()` schreibt nach `errors.log`. `quiet(label, exc)` ist für Stellen, die einen Fehler bewusst übergehen: Eintrag je Stelle und Fehlerart höchstens alle 600 s.
 
 #### `app/tags.py`
 
@@ -2243,7 +2272,7 @@ Mehrere Quelldateien, von `report._template()` per reiner String-Ersetzung (kein
 
 | Datei | Rolle |
 |---|---|
-| `index.html` | Seiten-Grundgerüst mit den Platzhaltern `<!--__CSS__-->`, `<!--__JS__-->`, `/*__META__*/null`, `/*__DATA__*/null` |
+| `index.html` | Seiten-Grundgerüst mit den Platzhaltern für CSS, JS und die beiden Datenblöcke `ttMeta`/`ttData` |
 | `app.css` | Gesamtes Styling, wird in den `<head>` der finalen HTML inline eingefügt |
 | `i18n/de.js` | Deutsche UI-Texte als `I18N_DE`-Objekt, vor `app.js` in denselben `<script>`-Block eingebettet (muss vor `app.js` geladen sein) |
 | `dj.js` | Editor der DJ-Ansicht: Cues, Loops, Beatgrid, Phrasen, eigene Wiedergabe. Läuft wie `generator.js` NACH `app.js` im selben `<script>`, siehe [DJ-Ansicht — Interna](#dj-ansicht--interna) |

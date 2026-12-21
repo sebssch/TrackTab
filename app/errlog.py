@@ -50,3 +50,22 @@ def log(label: str, exc: BaseException | None = None) -> None:
                 fh.write(text)
     except Exception:                                  # noqa: BLE001
         pass
+
+
+# Je (Stelle, Fehlerart) hoechstens ein Eintrag in diesem Abstand: dieselbe
+# Ursache trifft sonst jeden der 11.000 Tracks eines Laufs einzeln.
+_QUIET_EVERY_S = 600
+_quiet_seen: dict[tuple[str, str], float] = {}
+
+
+def quiet(label: str, exc: BaseException) -> None:
+    """Fuer Stellen, die einen Fehler bewusst uebergehen (Nebenschritt, die
+    Hauptsache ist gelungen): festhalten, ohne das Protokoll zu fluten."""
+    key = (label, type(exc).__name__)
+    now = time.monotonic()
+    with _LOCK:
+        last = _quiet_seen.get(key)
+        if last is not None and now - last < _QUIET_EVERY_S:
+            return
+        _quiet_seen[key] = now
+    log(f"{label} (uebergangen)", exc)

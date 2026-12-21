@@ -1,5 +1,32 @@
-const META = /*__META__*/null;
-const DATA = /*__DATA__*/null;
+// META und DATA liegen als JSON-Text in eigenen Bloecken (report.build_html()):
+// JSON.parse() liest sie rund fuenfmal schneller als dieselben Daten als
+// JavaScript-Ausdruck. Danach raus aus dem Dokument, der Text belegt sonst
+// dauerhaft Speicher.
+function takeBaked(id) {
+  const el = document.getElementById(id);
+  const value = JSON.parse(el.textContent);
+  el.remove();
+  return value;
+}
+// Gegenstueck zu report._bake_row(): Feldnamen einmal (k), Stil- und
+// Stimmungsnamen als Nummern (g, m). Ergebnis je Zeile = das Format der
+// Endpunkte (report.iter_payload()).
+function expandBaked(packed) {
+  const {r: rows, k: keys, g: styles, m: moods} = packed;
+  const gsAt = keys.indexOf("gs"), mmAt = keys.indexOf("mm");
+  return rows.map((v, i) => {
+    const gs = [], mm = {};
+    for (let n = 0; n < v[gsAt].length; n += 2) gs.push([styles[v[gsAt][n]], v[gsAt][n + 1]]);
+    for (let n = 0; n < v[mmAt].length; n += 2) mm[moods[v[mmAt][n]]] = v[mmAt][n + 1] / 100;
+    v[gsAt] = gs;
+    v[mmAt] = mm;
+    const row = {i};
+    for (let n = 0; n < keys.length; n++) row[keys[n]] = v[n];
+    return row;
+  });
+}
+const META = takeBaked("ttMeta");
+const DATA = expandBaked(takeBaked("ttData"));
 
 // Verhindert, dass der Browser bei einem Neuladen von sich aus zur
 // vorherigen Scrollposition in der Tabelle zurueckspringt -- ein Neuladen
@@ -928,6 +955,9 @@ function applyTheme(v) {
   } else {
     document.documentElement.removeAttribute("data-theme");
   }
+  // Fuer den Startbildschirm merken: das Inline-Skript in index.html setzt
+  // das Design, bevor die Einstellungen vom Server da sind.
+  try { localStorage.setItem("tracktab.theme", v === "light" || v === "dark" ? v : ""); } catch (e) {}
   // Die Wellenform-Ebenen sind mit den alten Farben gebacken (siehe
   // buildWaveLayer()) und muessen neu gerechnet werden.
   invalidateWaveTheme();
@@ -1732,6 +1762,8 @@ document.addEventListener("error", ev => {
     ev.target.replaceWith(document.createRange().createContextualFragment(ICONS.editor));
   } else if (ev.target.classList && ev.target.classList.contains("cthumb")) {
     coverThumbFailed(ev.target);
+  } else if (ev.target.parentNode && ev.target.parentNode.classList && ev.target.parentNode.classList.contains("shopfav")) {
+    ev.target.parentNode.classList.add("nofav");
   } else if (ev.target.id === "pbarCover") {
     COVER_FAILED.add(ev.target.getAttribute("src") || "");
     ev.target.style.display = "none";
@@ -1811,7 +1843,7 @@ function shopIcon(s) {
   // Schlaegt das Laden fehl, bleibt das Fallback-Symbol stehen.
   if (!apiMode || !s.id) return fallback;
   return `<span class="shopfav"><img src="/api/favicon?shop=${encodeURIComponent(s.id)}" width="16" height="16"
-      alt="" loading="lazy" onerror="this.parentNode.classList.add('nofav')">
+      alt="" loading="lazy">
     <span class="shopfav-fb">${fallback}</span></span>`;
 }
 
@@ -11767,6 +11799,8 @@ function wireTableOnce(tb) {
 
 function render() {
   document.body.classList.add("booted");
+  // Startbildschirm (index.html): weicht, sobald das Intro durch ist.
+  if (window.bootSplashReady) { window.bootSplashReady(); window.bootSplashReady = null; }
   closeRowMoreMenu();
   // Ein Playlist-Generator ersetzt die Tabelle (generator.js) -- dort gibt
   // es nichts zu filtern oder zu zeichnen.
@@ -19421,15 +19455,14 @@ async function pollScan() {
 }
 
 // ── Detailansicht (geteilt von Tabelle und Einzelprüfungen) ──────────────
+const detailNum = n => n.toLocaleString(LANG, {minimumFractionDigits: 1, maximumFractionDigits: 1});
 function detailHTML(r) {
   return `<div class="grid">
     <div class="detailbody">
       <ul class="reasons">${reasonsOf(r).map(x => "<li>"+esc(x)+"</li>").join("")}</ul>
       ${playerHTML(r)}
       ${r.lu ? `<div class="path" style="margin-top:8px">
-        Lautheit ${String(r.lu.toFixed(1)).replace(".",",")} LUFS ·
-        True Peak ${String(r.tp.toFixed(1)).replace(".",",")} dBTP ·
-        LRA ${String(r.lra.toFixed(1)).replace(".",",")} LU —
+        ${esc(t("detail.loudness", {lufs: detailNum(r.lu), peak: detailNum(r.tp), lra: detailNum(r.lra)}))} —
         ${esc(loudnessHint(r.lu))}${r.tp > META.loudClip ? esc(t("detail.clip_risk")) : ""}
         <span style="opacity:.7"> ${esc(t("detail.hint_note"))}</span>
       </div>` : ""}
@@ -21938,7 +21971,7 @@ function fromServerRow(row, file) {
     // Abschneiden wie report.py (int(duration_s)) -- die Duplikatpruefung
     // vergleicht Einzelpruefungen mit Bibliothekszeilen ueber du (+-3 s).
     du: Math.trunc(row.duration_s || 0), sr: row.sample_rate || 44100,
-    hs: row.file_hash || "", ah: (row.audio_hash || "").slice(0, 16),
+    hs: (row.file_hash || "").slice(0, 16), ah: (row.audio_hash || "").slice(0, 16),
     mo: row.bitrate_mode || "", en: row.encoder || "", ti: row.tag_issues || [],
     lp: row.lame_lowpass_hz ? Math.round(row.lame_lowpass_hz / 100) / 10 : 0,
     lu: row.integrated_lufs || 0, tp: row.true_peak_dbtp || 0, lra: row.lra_lu || 0,

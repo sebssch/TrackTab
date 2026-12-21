@@ -13,6 +13,7 @@ import threading
 import time
 import unicodedata
 import uuid
+import zlib
 from pathlib import Path
 
 from . import config as cfgmod
@@ -1335,18 +1336,26 @@ def set_corrected(conn: sqlite3.Connection, path: str, flag: bool) -> bool:
 def genremood_map(conn: sqlite3.Connection) -> dict[str, dict]:
     """Alle gespeicherten Genre-/Stimmungs-Analysen: Pfad -> {"g": [[Stil, p],
     ...], "m": {Stimmung: p}, "e": Energie}. Kaputte JSON-Werte zaehlen als leer."""
-    out: dict[str, dict] = {}
-    for r in conn.execute("SELECT path, genres, moods, energy FROM genremood"):
-        try:
-            genres = json.loads(r["genres"] or "[]")
-        except (TypeError, ValueError):
-            genres = []
-        try:
-            moods = json.loads(r["moods"] or "{}")
-        except (TypeError, ValueError):
-            moods = {}
-        out[r["path"]] = {"g": genres, "m": moods, "e": float(r["energy"] or 0)}
-    return out
+    return {path: genremood_parse(raw) for path, raw in genremood_raw(conn).items()}
+
+
+def genremood_raw(conn: sqlite3.Connection) -> dict[str, tuple]:
+    """Wie genremood_map(), aber ungelesen: Pfad -> (Genres-JSON, Stimmungen-JSON,
+    Energie). Fuer den Report, der nur geaenderte Zeilen auswertet."""
+    return {r["path"]: (r["genres"], r["moods"], r["energy"])
+            for r in conn.execute("SELECT path, genres, moods, energy FROM genremood")}
+
+
+def genremood_parse(raw: tuple) -> dict:
+    try:
+        genres = json.loads(raw[0] or "[]")
+    except (TypeError, ValueError):
+        genres = []
+    try:
+        moods = json.loads(raw[1] or "{}")
+    except (TypeError, ValueError):
+        moods = {}
+    return {"g": genres, "m": moods, "e": float(raw[2] or 0)}
 
 
 def paths_needing_genremood(conn: sqlite3.Connection, max_seconds: float,
@@ -1523,6 +1532,53 @@ def save_genremood(conn: sqlite3.Connection, path: str, genres: list,
     conn.commit()
 
 
+# Schlaglisten sind der groesste Brocken der Datenbank (75 von 247 MB an echtem
+# Material) und als JSON-Text schlecht abgelegt: gepackt bleibt rund ein Viertel.
+# Kurze Werte bleiben Text -- "[]" vergleichen Abfragen direkt (gridstore.
+# seed_candidates()). Betroffen sind nur wiederholbare Messungen und Kopien
+# (phrases.beats, rb_snapshot.grid), nie Bearbeitungen (dj_track).
+_PACK_MIN_CHARS = 512
+_PACKED_COLUMNS = (("phrases", "beats"), ("rb_snapshot", "grid"))
+
+
+def _pack_json(text: str | None):
+    if text is None or len(text) < _PACK_MIN_CHARS:
+        return text
+    return zlib.compress(text.encode("utf-8"), 6)
+
+
+def _load_json(value):
+    """JSON aus Text oder gepacktem Wert. Kaputtes wirft ValueError, wie json.loads()."""
+    if isinstance(value, bytes):
+        try:
+            value = zlib.decompress(value).decode("utf-8")
+        except zlib.error as exc:
+            raise ValueError(str(exc)) from exc
+    return json.loads(value)
+
+
+def pack_old_grids(conn: sqlite3.Connection) -> int:
+    """Schlaglisten aus der Zeit vor dem Packen nachziehen, in kleinen Schritten
+    (jeder Schritt sperrt andere Schreiber nur kurz). Anzahl gepackter Werte.
+    Wurde viel frei, schrumpft VACUUM die Datei gleich mit."""
+    done = 0
+    for table, col in _PACKED_COLUMNS:
+        while True:
+            rows = conn.execute(
+                f"SELECT path, {col} AS v FROM {table} WHERE typeof({col}) = 'text' "
+                f"AND length({col}) >= ? LIMIT 200", (_PACK_MIN_CHARS,)).fetchall()
+            if not rows:
+                break
+            # Nur, wenn inzwischen niemand einen neuen Stand geschrieben hat.
+            conn.executemany(f"UPDATE {table} SET {col} = ? WHERE path = ? AND {col} = ?",
+                             [(_pack_json(r["v"]), r["path"], r["v"]) for r in rows])
+            conn.commit()
+            done += len(rows)
+    if done >= 200:
+        conn.execute("VACUUM")
+    return done
+
+
 def save_phrases(conn: sqlite3.Connection, path: str, result: dict) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO phrases (path, mode, used, bpm, confidence, first_beat, "
@@ -1531,7 +1587,7 @@ def save_phrases(conn: sqlite3.Connection, path: str, result: dict) -> None:
         (path, result["mode"], result["used"], result["bpm"], result["confidence"],
          result["first_beat"], result["downbeat"], json.dumps(result["changes"]),
          json.dumps(result["phrases"]), result["mood"], int(bool(result["uncertain"])),
-         result["version"], time.time(), json.dumps(result["beats"]),
+         result["version"], time.time(), _pack_json(json.dumps(result["beats"])),
          # Eine Messung bringt keine Herkunft mit: dann ist sie eigene.
          result.get("grid_origin") or "tracktab" if result["beats"] else None,
          result.get("phrases_origin") or "tracktab" if result["phrases"] else None),
@@ -1547,7 +1603,7 @@ def get_phrases(conn: sqlite3.Connection, path: str) -> dict | None:
     out = dict(r)
     for key, empty in (("changes", []), ("phrases", []), ("beats", [])):
         try:
-            out[key] = json.loads(out[key] or "[]")
+            out[key] = _load_json(out[key] or "[]")
         except (TypeError, ValueError):
             out[key] = empty
     out["uncertain"] = bool(out["uncertain"])
@@ -1737,7 +1793,7 @@ def get_rb_snapshot(conn: sqlite3.Connection, path: str) -> dict | None:
     out = {"stamp": r["stamp"]}
     for key, empty in (("grid", None), ("phrases", None), ("cues", None), ("seen", {}), ("changed", [])):
         try:
-            out[key] = json.loads(r[key]) if r[key] is not None else empty
+            out[key] = _load_json(r[key]) if r[key] is not None else empty
         except (TypeError, ValueError):
             out[key] = empty
     return out
@@ -1747,7 +1803,9 @@ def save_rb_snapshot(conn: sqlite3.Connection, path: str, snap: dict) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO rb_snapshot (path, grid, phrases, cues, seen, changed, stamp, ts)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (path, *(None if snap[k] is None else json.dumps(snap[k]) for k in DJ_TRACK_FIELDS),
+        (path, *(None if snap[k] is None else
+                 _pack_json(json.dumps(snap[k])) if k == "grid" else json.dumps(snap[k])
+                 for k in DJ_TRACK_FIELDS),
          json.dumps(snap["seen"]), json.dumps(snap["changed"]), snap.get("stamp"), time.time()))
     conn.commit()
 

@@ -42,6 +42,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 from . import __version__
+from . import access as access_mod
 from . import anlzwrite as anlzwrite_mod
 from . import audit_log
 from . import backup as backup_mod
@@ -76,6 +77,7 @@ from . import pwa as pwa_mod
 from . import rekordbox as rekordbox_mod
 from . import report as report_mod
 from . import rewrite as rewrite_mod
+from . import safewrite
 from . import scanner
 from . import spectral as spectral_mod
 from . import stemjob as stemjob_mod
@@ -101,6 +103,28 @@ NEW_FILES = newfiles_mod.NewFiles()
 
 
 _TAGCHECK_LOCK = threading.Lock()
+
+
+def _recover_tag_writes() -> None:
+    """Dateien reparieren, bei denen das letzte Tag-Schreiben mitten drin
+    abgebrochen ist (safewrite.recover())."""
+    try:
+        safewrite.recover()
+    except Exception as exc:                           # noqa: BLE001
+        errlog.log("Abgebrochenes Tag-Schreiben pruefen", exc)
+
+
+def _pack_old_grids(cfg: dict, delay: float = 20.0) -> None:
+    """Einmalig nach dem Update: alte Schlaglisten packen (db.pack_old_grids())."""
+    time.sleep(delay)                       # der Seitenstart geht vor
+    try:
+        conn = db_mod.connect(cfg)
+        try:
+            db_mod.pack_old_grids(conn)
+        finally:
+            conn.close()
+    except Exception as exc:                           # noqa: BLE001
+        errlog.log("Beatgrids packen", exc)
 
 
 def _recheck_tags_if_new(cfg: dict, delay: float = 20) -> None:
@@ -2035,6 +2059,7 @@ def _rekordbox_forget(cfg: dict, paths: list[str], session: str = "") -> dict | 
     try:
         ids = rekordbox_mod.resolve_content_ids(paths)      # nur lesen, geht immer
     except Exception as exc:                             # noqa: BLE001
+        errlog.quiet("server.rekordbox_forget", exc)
         return {"error": str(exc)}
     if not ids:
         return None
@@ -2999,8 +3024,9 @@ class _Handler(BaseHTTPRequestHandler):
         Clickjacking bedienbar.
         CSP: die Seite laedt nichts aus dem Netz nach (CSS, JS, Icons und
         Uebersetzungen sind eingebettet, siehe report._template()), also darf
-        sie es auch nicht duerfen. 'unsafe-inline' bleibt noetig, weil genau
-        diese Einbettung inline ist. Ausnahme img-src https: -- die
+        sie es auch nicht duerfen. 'unsafe-inline' steht hier, weil genau diese
+        Einbettung inline ist; welche Skripte wirklich laufen, begrenzt die Seite
+        selbst per Pruefsumme (report._script_policy()). Ausnahme img-src https: -- die
         Cover-Vorschauen der Online-Suche (iTunes/Deezer) kommen von dort.
         """
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -3487,6 +3513,49 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):                         # noqa: N802
         self._guarded(self._dispatch_post)
 
+    # ── Freigabe des Browsers (access.py) ─────────────────────────────────
+    def _access_ok(self, route: str) -> bool:
+        """Ob diese Anfrage bedient wird. False = Antwort ist schon geschickt.
+        Jeder Dispatcher ruft das direkt nach _same_origin()."""
+        port = self.server.server_address[1]
+        if self.command == "GET" and route in _PAGE_ROUTES:
+            key = (parse_qs(urlparse(self.path).query).get("k") or [""])[0]
+            if key:
+                # Weiterleiten, damit die Einmal-Kennung nicht in Adresszeile,
+                # Verlauf und Lesezeichen stehen bleibt. Ist sie abgelaufen,
+                # entscheidet danach das Cookie.
+                extra = {"Location": "/tracktab.html"}
+                if access_mod.redeem(key):
+                    extra["Set-Cookie"] = access_mod.cookie_header(port)
+                self._send(303, b"", "text/plain; charset=utf-8", extra)
+                return False
+        if route in access_mod.OPEN_ROUTES or access_mod.allowed(self.headers.get("Cookie"), port):
+            return True
+        # Der Koerper eines POST ist ungelesen, siehe _guarded().
+        self.close_connection = True
+        if route in _PAGE_ROUTES:
+            self._send(401, access_mod.LOCKED_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        else:
+            self._fail("Dieser Browser ist nicht freigegeben. Bitte die Seite neu laden.", 401)
+        return False
+
+    def _post_access_request(self) -> None:
+        payload = self._json_payload()
+        if payload is None:
+            return
+        req = access_mod.request(str(payload.get("lang") or ""))
+        if req is None:
+            self._fail("Gerade nicht möglich", 429)
+        else:
+            self._json(req)
+
+    def _get_access_status(self) -> None:
+        state = access_mod.status((parse_qs(urlparse(self.path).query).get("id") or [""])[0])
+        extra = {}
+        if state == "granted":
+            extra["Set-Cookie"] = access_mod.cookie_header(self.server.server_address[1])
+        self._send(200, json.dumps({"state": state}).encode("ascii"), "application/json; charset=utf-8", extra)
+
     # ── GET ───────────────────────────────────────────────────────────────
     def _dispatch_get(self) -> None:
         if not self._same_origin():
@@ -3494,6 +3563,8 @@ class _Handler(BaseHTTPRequestHandler):
                        "text/plain; charset=utf-8")
             return
         route = urlparse(self.path).path
+        if not self._access_ok(route):
+            return
 
         if route in _PAGE_ROUTES:
             self._serve_report()
@@ -3511,6 +3582,8 @@ class _Handler(BaseHTTPRequestHandler):
             tools_ok, tools_msg = media.available()
             self._json({"ok": True, "version": "2.0",
                         "tools_ok": tools_ok, "tools_message": tools_msg})
+        elif route == "/api/access-status":
+            self._get_access_status()
         elif route == "/api/favicon":
             self._get_favicon()
         elif route == "/api/check-update":
@@ -4849,10 +4922,15 @@ class _Handler(BaseHTTPRequestHandler):
     # ── POST ──────────────────────────────────────────────────────────────
     def _dispatch_post(self) -> None:
         if not self._same_origin():
+            self.close_connection = True        # Koerper ungelesen, siehe _guarded()
             self._fail("Anfrage von fremder Herkunft abgelehnt", 403)
             return
         route = urlparse(self.path).path
-        if route == "/api/ignore":
+        if not self._access_ok(route):
+            return
+        if route == "/api/access-request":
+            self._post_access_request()
+        elif route == "/api/ignore":
             self._post_ignore()
         elif route == "/api/download-zip":
             self._post_download_zip()
@@ -5459,7 +5537,8 @@ class _Handler(BaseHTTPRequestHandler):
                         if coverfill.fill_cover_for_untracked(
                                 path, str(row.get("title") or ""), bool(row.get("has_cover"))):
                             row["has_cover"] = 1
-                    except Exception:                      # noqa: BLE001
+                    except Exception as exc:                      # noqa: BLE001
+                        errlog.quiet("server.post_analyse_path", exc)
                         pass
 
         self._json({"ok": True, "rows": rows, "rekordbox_running": rekordbox_running})
@@ -6143,7 +6222,8 @@ class _Handler(BaseHTTPRequestHandler):
                 continue
             try:
                 prepared[p] = self._dj_rb_prepare(p, "add", list(db_mod.DJ_TRACK_FIELDS), metadata[p], cfg)
-            except Exception:                        # noqa: BLE001
+            except Exception as exc:                        # noqa: BLE001
+                errlog.quiet("server.rekordbox_push", exc)
                 pass                                 # ohne eigene Daten: nur Tags
         # Die beiden Locks NACHEINANDER, nicht ineinander (siehe
         # Reihenfolge-Regel bei _rekordbox_lock): der Rekordbox-Schreib-
@@ -8305,6 +8385,7 @@ class _Handler(BaseHTTPRequestHandler):
         except rekordbox_mod.RekordboxRunning:
             rest = list(paths)
         except Exception as exc:                      # noqa: BLE001
+            errlog.quiet("server.rekordbox_write_tags", exc)
             # Vor dem ersten Abschnitt (Sicherung, IDs): noch nichts geschrieben.
             return {"written": 0, "pending": 0, "error": str(exc)[:300]}
         pending = 0
@@ -9441,7 +9522,8 @@ class _Handler(BaseHTTPRequestHandler):
             return []
         try:
             return gridstore.cues_to_own(snap_cues, gridstore.rekordbox_lead(path))
-        except Exception:                              # noqa: BLE001
+        except Exception as exc:                              # noqa: BLE001
+            errlog.quiet("server.autocue_existing_cues", exc)
             return []
 
     def _post_autocue(self) -> None:
@@ -10606,7 +10688,8 @@ class _Handler(BaseHTTPRequestHandler):
                     coverfill.fill_missing_covers(conn, cfg, paths, "Manuelle Analyse")
                     coverfill.refresh_cached_covers(conn, cfg, "Manuelle Analyse",
                                                     only_paths=paths)
-                except Exception:                      # noqa: BLE001
+                except Exception as exc:                      # noqa: BLE001
+                    errlog.quiet("server.post_reanalyse", exc)
                     pass    # Analyse ist schon gelungen, Cover-Abgleich ist best effort
 
                 # Frisch lesen: run_scan() und der Cover-Abgleich oben haben
@@ -11983,10 +12066,13 @@ def serve(console, port: int = 8756, open_browser: bool = True) -> int:
     REPORT.start()
     # Vorschau-Dateien eines frueheren Laufs, die niemand freigegeben hat.
     stemjob_mod.cleanup_all()
+    threading.Thread(target=_recover_tag_writes, name="tag-journal", daemon=True).start()
     threading.Thread(target=_backfill_cover_hashes_bg, args=(cfg,),
                      name="cover-hash-backfill", daemon=True).start()
     threading.Thread(target=_recheck_tags_if_new, args=(cfg,),
                      name="tagcheck", daemon=True).start()
+    threading.Thread(target=_pack_old_grids, args=(cfg,),
+                     name="grid-pack", daemon=True).start()
     threading.Thread(target=_start_fswatch, args=(cfg,),
                      name="fswatch-start", daemon=True).start()
 
@@ -11997,7 +12083,7 @@ def serve(console, port: int = 8756, open_browser: bool = True) -> int:
     console.print("[dim]Beenden mit Strg+C oder über „Beenden“ in der "
                   "Oberfläche.[/dim]")
     if open_browser:
-        media.open_url(url, media.browser_path(cfg))
+        media.open_url(access_mod.with_key(url), media.browser_path(cfg))
 
     _HTTPD = httpd
     try:

@@ -10,9 +10,12 @@ Diese Anleitung beschreibt, wie du TrackTab einrichtest — in drei unabhängige
 
 Die einfachste Variante: eine fertig gepackte App, kein Terminal nötig. Voraussetzung ist ein Mac mit Apple-Silicon-Prozessor (M1 oder neuer) — auf einem Intel-Mac läuft diese Variante nicht, dort Abschnitt 2 oder 3 verwenden.
 
+Die App läuft ab der macOS-Version, auf der sie gebaut wurde; Version 2.5.0 braucht **macOS 27**. Auf einem älteren System Abschnitt 3 verwenden.
+
 1. Die `.dmg`-Datei doppelklicken — öffnet automatisch ein Fenster mit der App und einer Verknüpfung „Programme".
 2. `TrackTab.app` auf die Verknüpfung „Programme" ziehen.
-3. `TrackTab.app` im Programme-Ordner öffnen — dafür **einmalig** mit der rechten Maustaste (oder zwei Finger auf dem Trackpad) darauf klicken und *Öffnen* wählen, dann im Dialog nochmal *Öffnen* bestätigen. Zeigt macOS trotzdem eine Sicherheitswarnung, muss die App einmalig manuell unter **Systemeinstellungen → Datenschutz & Sicherheit** freigegeben werden (Button *Trotzdem öffnen* neben dem Hinweis zu TrackTab).
+3. `TrackTab.app` im Programme-Ordner doppelklicken. macOS meldet beim **ersten** Start, dass es die App nicht überprüfen konnte (sie ist nicht signiert) — *Fertig* klicken, nicht *In den Papierkorb legen*.
+4. **Systemeinstellungen → Datenschutz & Sicherheit** öffnen, nach unten scrollen und neben dem Hinweis zu TrackTab *Dennoch öffnen* wählen, dann bestätigen. Das ist nur einmal nötig. Der frühere Weg über Rechtsklick → *Öffnen* funktioniert seit macOS 15 nicht mehr.
 
 ffmpeg/ffprobe sind in dieser Variante bereits enthalten — im Gegensatz zu Abschnitt 2 muss nichts zusätzlich installiert werden.
 
@@ -20,7 +23,7 @@ Die BPM-/Tonart-Analyse ist in der App enthalten (libsonare), ebenso die Genre-/
 
 Deine Daten (Datenbank, Einstellungen, Backups) liegen in `~/Library/Application Support/TrackTab/`, nicht in der App. Wie es nach der Installation weitergeht, zeigt der [Schnellstart](quickstart.de.md).
 
-**Aktualisieren:** TrackTab meldet beim Start eine neue Version auf GitHub (abschaltbar unter Einstellungen → Bibliothek und Darstellung → „Beim Start nach Updates suchen“). Zum Aktualisieren TrackTab beenden, die neue `.dmg` öffnen und `TrackTab.app` wie oben in „Programme“ ziehen; die vorhandene App ersetzen. Deine Daten bleiben dabei erhalten.
+**Aktualisieren:** TrackTab meldet beim Start eine neue Version auf GitHub (abschaltbar unter Einstellungen → Bibliothek und Darstellung → „Beim Start nach Updates suchen“). Zum Aktualisieren TrackTab beenden, die neue `.dmg` öffnen und `TrackTab.app` wie oben in „Programme“ ziehen; die vorhandene App ersetzen. Deine Daten bleiben dabei erhalten. macOS kann die Freigabe aus Schritt 4 danach erneut verlangen.
 
 ---
 
@@ -46,7 +49,17 @@ Diese Variante erzeugt eine doppelklickbare App, mit der du TrackTab danach komp
 3. Das erzeugt `dist/TrackTab.app` — eigenständig, ohne dass Python, eine virtuelle Umgebung oder Homebrew auf dem Zielrechner installiert sein müssen. Zusätzlich legt der Build eine Verknüpfung `TrackTab` in `/Applications` an.
 4. Die App per Doppelklick starten. Sie sucht sich automatisch einen freien Port, startet ihren eigenen Server im Hintergrund und öffnet den Report im Standardbrowser.
 
-Das Bundle ist nicht signiert. Auf einem fremden Mac hilft beim allerersten Start ein Rechtsklick auf die App → *Öffnen*, statt sie einfach zu doppelklicken.
+Das Bundle ist nicht signiert. Auf einem fremden Mac muss es beim ersten Start wie in Abschnitt 1, Schritt 4 freigegeben werden.
+
+**Ab welchem macOS die App läuft,** gibt der Build am Ende aus und trägt es in die App ein. Es hängt an Python und ffmpeg des bauenden Macs: Homebrew baut beides nur für die eigene macOS-Version. Woran es liegt, zeigt
+
+```bash
+.venv/bin/python min_macos.py dist/TrackTab.app
+```
+
+Für ältere Systeme eine zweite Umgebung mit dem Python von python.org anlegen, ein statisches `ffmpeg`/`ffprobe` nach `vendor/` legen und mit `TRACKTAB_VENV=.venv-build ./build_app.sh` bauen.
+
+**Feste Paketversionen:** Der Build prüft, ob die Umgebung `requirements.lock` entspricht, und bricht sonst ab. Neue Versionen erst prüfen, dann mit `.venv/bin/python lock_requirements.py` festhalten. Die Analyse-Modelle prüft `fetch_models.sh` gegen `model_checksums.txt`.
 
 Ein eigener Build nutzt einen eigenen Datenordner (`TrackTab-Build` statt `TrackTab` unter `~/Library/Application Support/`) und einen eigenen Port-Bereich — auch wenn er über die Verknüpfung in `/Applications` gestartet wird. Er läuft also unabhängig von und gleichzeitig zu einer per .dmg installierten Version (siehe oben), mit eigener, zunächst leerer Bibliothek.
 

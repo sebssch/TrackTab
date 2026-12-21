@@ -17,6 +17,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from . import safewrite
+
 # Manche Konverter uebernehmen ein iTunSMPB-Gapless-Feld (eigentlich ein
 # MP4-Atom fuer Encoder-Delay/Padding/Samplezahl, z.B. bei einer
 # AAC/M4A->MP3-Wandlung VOR dieser App) unveraendert in ein Kommentarfeld --
@@ -900,14 +902,15 @@ def write_tags(path: str, fields: dict) -> None:
     suffix = Path(path).suffix.lower()
     try:
         _check_writable(path)
-        if suffix in _ID3_LIKE_SUFFIXES:
-            _write_tags_id3(path, suffix, fields)
-        elif suffix in _MP4_SUFFIXES:
-            _write_tags_mp4(path, fields)
-        elif suffix in _FLAC_SUFFIXES:
-            _write_tags_flac(path, fields)
-        else:
-            raise TagError(f"Tag-Bearbeitung fuer '{suffix}' wird nicht unterstuetzt.")
+        with safewrite.guarded(path):
+            if suffix in _ID3_LIKE_SUFFIXES:
+                _write_tags_id3(path, suffix, fields)
+            elif suffix in _MP4_SUFFIXES:
+                _write_tags_mp4(path, fields)
+            elif suffix in _FLAC_SUFFIXES:
+                _write_tags_flac(path, fields)
+            else:
+                raise TagError(f"Tag-Bearbeitung fuer '{suffix}' wird nicht unterstuetzt.")
     except TagError:
         raise
     except Exception as exc:                          # noqa: BLE001
@@ -976,14 +979,15 @@ def write_cover(path: str, data: bytes, mime: str) -> None:
     suffix = Path(path).suffix.lower()
     try:
         _check_writable(path)
-        if suffix in _ID3_LIKE_SUFFIXES:
-            _write_cover_id3(path, suffix, data, mime)
-        elif suffix in _MP4_SUFFIXES:
-            _write_cover_mp4(path, data, mime)
-        elif suffix in _FLAC_SUFFIXES:
-            _write_cover_flac(path, data, mime)
-        else:
-            raise TagError(f"Cover-Bearbeitung fuer '{suffix}' wird nicht unterstuetzt.")
+        with safewrite.guarded(path):
+            if suffix in _ID3_LIKE_SUFFIXES:
+                _write_cover_id3(path, suffix, data, mime)
+            elif suffix in _MP4_SUFFIXES:
+                _write_cover_mp4(path, data, mime)
+            elif suffix in _FLAC_SUFFIXES:
+                _write_cover_flac(path, data, mime)
+            else:
+                raise TagError(f"Cover-Bearbeitung fuer '{suffix}' wird nicht unterstuetzt.")
     except TagError:
         raise
     except Exception as exc:                          # noqa: BLE001
@@ -995,14 +999,15 @@ def delete_cover(path: str) -> None:
     suffix = Path(path).suffix.lower()
     try:
         _check_writable(path)
-        if suffix in _ID3_LIKE_SUFFIXES:
-            _delete_cover_id3(path, suffix)
-        elif suffix in _MP4_SUFFIXES:
-            _delete_cover_mp4(path)
-        elif suffix in _FLAC_SUFFIXES:
-            _delete_cover_flac(path)
-        else:
-            raise TagError(f"Cover-Bearbeitung fuer '{suffix}' wird nicht unterstuetzt.")
+        with safewrite.guarded(path):
+            if suffix in _ID3_LIKE_SUFFIXES:
+                _delete_cover_id3(path, suffix)
+            elif suffix in _MP4_SUFFIXES:
+                _delete_cover_mp4(path)
+            elif suffix in _FLAC_SUFFIXES:
+                _delete_cover_flac(path)
+            else:
+                raise TagError(f"Cover-Bearbeitung fuer '{suffix}' wird nicht unterstuetzt.")
     except TagError:
         raise
     except Exception as exc:                          # noqa: BLE001

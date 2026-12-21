@@ -16,6 +16,7 @@ geprueft, dass der Prozess nicht laeuft.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import struct
@@ -25,6 +26,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import config as cfgmod
+from . import errlog
 from . import media
 from . import tags as tags_mod
 
@@ -146,6 +148,13 @@ class SmartListUnsupported(Exception):
 
 class PlaylistNotFound(RuntimeError):
     """Die konfigurierte Playlist existiert nicht in Rekordbox."""
+
+
+def _quiet(label: str, exc: Exception) -> None:
+    """errlog.quiet() ohne die erwartbaren Zustaende: Rekordbox nicht installiert
+    oder gerade offen ist kein Fehler, den jemand nachschlagen muesste."""
+    if not isinstance(exc, (RekordboxUnavailable, RekordboxRunning, FileNotFoundError)):
+        errlog.quiet(label, exc)
 
 
 def _import_pyrekordbox():
@@ -545,6 +554,16 @@ _cache_lock = threading.Lock()
 _query_lock = threading.RLock()
 
 
+def _newest_read_backup() -> float:
+    """Zeitpunkt der juengsten Lese-Sicherung auf der Platte, 0.0 ohne eine."""
+    newest = 0.0
+    for p in (cfgmod.resolve("backup") / "rekordbox").glob(f"{_READ_BACKUP_PREFIX}*.db"):
+        with contextlib.suppress(OSError):
+            newest = max(newest, p.stat().st_mtime)
+    # Eine Zeit in der Zukunft (verstellte Uhr) wuerde jede weitere verhindern.
+    return newest if newest <= time.time() else 0.0
+
+
 def _open_cached(pyrekordbox_mod):
     """
     Haelt eine einzelne MasterDatabase-Verbindung offen und erneuert sie
@@ -572,13 +591,17 @@ def _open_cached(pyrekordbox_mod):
         db = pyrekordbox_mod.MasterDatabase(path=db_path)
         # Lesend nur selten sichern und getrennt von den Sicherungen vor einem
         # Schreibzugriff (die sonst von Lese-Sicherungen verdraengt wuerden).
+        # Der Zeitpunkt kommt nach einem Neustart aus den vorhandenen Dateien,
+        # sonst entstuende bei jedem Programmstart eine weitere (110 MB).
+        if not _last_read_backup:
+            _last_read_backup = _newest_read_backup()
         if time.time() - _last_read_backup > _READ_BACKUP_EVERY:
             try:
                 _backup_master_db(db_path, db, _READ_BACKUP_PREFIX,
                                   _READ_BACKUP_KEEP, keep_days=0)
                 _last_read_backup = time.time()
-            except Exception:                          # noqa: BLE001
-                pass
+            except Exception as exc:                          # noqa: BLE001
+                _quiet("rekordbox.open_cached", exc)
         _cached_db = (db, db_path, stamp)
         return db
 
@@ -764,7 +787,8 @@ def track_wave_detail(path: str, style: str) -> bytes | None:
         return out.tobytes()
     try:
         return _query_cached(_import_pyrekordbox(), _query) or None
-    except Exception:                                   # noqa: BLE001
+    except Exception as exc:                                   # noqa: BLE001
+        _quiet("rekordbox.track_wave_detail", exc)
         return None
 
 
@@ -847,7 +871,8 @@ def track_vocals(path: str) -> bytes | None:
     None = nicht in der Sammlung, nicht analysiert oder ohne lesbares PVDI."""
     try:
         return _query_cached(_import_pyrekordbox(), lambda db: _content_vocals(db, _live_content(db, path)))
-    except Exception:                                   # noqa: BLE001
+    except Exception as exc:                                   # noqa: BLE001
+        _quiet("rekordbox.track_vocals", exc)
         return None
 
 
@@ -869,7 +894,8 @@ def tracks_vocals(paths) -> dict:
         return out
     try:
         return _query_cached(_import_pyrekordbox(), _query)
-    except Exception:                                   # noqa: BLE001
+    except Exception as exc:                                   # noqa: BLE001
+        _quiet("rekordbox.tracks_vocals", exc)
         return {}
 
 
@@ -954,6 +980,7 @@ def get_track_extras(path: str) -> dict | None:
         pyrekordbox_mod = _import_pyrekordbox()
         return _query_cached(pyrekordbox_mod, lambda db: _track_extras(db, path))
     except Exception as exc:                           # noqa: BLE001
+        _quiet("rekordbox.get_track_extras", exc)
         return {"error": str(exc) or exc.__class__.__name__}
 
 
@@ -1055,6 +1082,7 @@ def track_state(path: str) -> dict:
     try:
         return _query_cached(_import_pyrekordbox(), _query)
     except Exception as exc:                            # noqa: BLE001
+        _quiet("rekordbox.track_state", exc)
         return {"available": False, "error": str(exc) or exc.__class__.__name__,
                 "present": False, "analysed": False, "grid": [], "phrases": [], "cues": []}
 
@@ -1078,6 +1106,7 @@ def content_state(content_id) -> dict:
     try:
         return _query_cached(_import_pyrekordbox(), _query)
     except Exception as exc:                            # noqa: BLE001
+        _quiet("rekordbox.content_state", exc)
         return {"available": False, "error": str(exc) or exc.__class__.__name__,
                 "present": False, "analysed": False, "grid": [], "phrases": [], "cues": []}
 
@@ -1124,7 +1153,8 @@ def track_vocal_stamp(path: str) -> str | None:
         return None if c is None else _vocal_stamp(c)
     try:
         return _query_cached(_import_pyrekordbox(), _query)
-    except Exception:                                   # noqa: BLE001
+    except Exception as exc:                                   # noqa: BLE001
+        _quiet("rekordbox.track_vocal_stamp", exc)
         return None
 
 
@@ -1187,7 +1217,8 @@ def track_stamp_info(path: str) -> tuple[str | None, str]:
         return _track_stamp(c, marks), (marks.get(str(c.ID)) or ("", ""))[1]
     try:
         return _query_cached(_import_pyrekordbox(), _query)
-    except Exception:                                   # noqa: BLE001
+    except Exception as exc:                                   # noqa: BLE001
+        _quiet("rekordbox.track_stamp_info", exc)
         return None, ""
 
 
@@ -2042,7 +2073,8 @@ def content_present(path: str) -> bool:
         return bool(_query_cached(
             pyrekordbox_mod,
             lambda db: _live_content(db, path) is not None))
-    except Exception:                                  # noqa: BLE001
+    except Exception as exc:                                  # noqa: BLE001
+        _quiet("rekordbox.content_present", exc)
         return False
 
 
@@ -2061,7 +2093,8 @@ def collection_count() -> int | None:
                 return sum(1 for c in query if _live(c))
 
         return _query_cached(pyrekordbox_mod, count)
-    except Exception:                                  # noqa: BLE001
+    except Exception as exc:                                  # noqa: BLE001
+        _quiet("rekordbox.collection_count", exc)
         return None
 
 
@@ -2385,7 +2418,8 @@ def _rb_tag_values() -> dict:
 
     try:
         value, (stamps, vstamps, anlz_times, my_cats) = _query_cached(_import_pyrekordbox(), _query)
-    except Exception:                                   # noqa: BLE001
+    except Exception as exc:                                   # noqa: BLE001
+        _quiet("rekordbox.rb_tag_values", exc)
         return {}
     _rb_tags_cache.update(stamp=stamp, value=value, stamps=stamps, vocal_stamps=vstamps,
                           anlz_times=anlz_times, mytag_categories=my_cats)
@@ -2494,7 +2528,8 @@ def cue_counts() -> dict:
 
     try:
         value = _query_cached(_import_pyrekordbox(), _query)
-    except Exception:                                   # noqa: BLE001
+    except Exception as exc:                                   # noqa: BLE001
+        _quiet("rekordbox.cue_counts", exc)
         return {}
     _hot_cue_cache.update(stamp=stamp, value=value)
     return value
@@ -3479,7 +3514,8 @@ def _retire_content(db, content, dep_tables, now, anlz_dirs: list, art_dirs: lis
     try:
         if content.AnalysisDataPath:
             anlz_dirs.append((cid, Path(db.get_anlz_dir(content))))
-    except Exception:                                    # noqa: BLE001
+    except Exception as exc:                                    # noqa: BLE001
+        _quiet("rekordbox.retire_content", exc)
         pass
     if content.ImagePath:
         art_dirs.append((cid, content.ImagePath))
@@ -3647,7 +3683,8 @@ def lead_stamp(path: str) -> str:
     import hashlib
     try:
         raw = _pwv3_heights(path)
-    except Exception:                                   # noqa: BLE001
+    except Exception as exc:                                   # noqa: BLE001
+        _quiet("rekordbox.lead_stamp", exc)
         return "?"
     return hashlib.md5(raw).hexdigest() if raw else ""
 
@@ -3661,7 +3698,8 @@ def content_lead(content_id, mix, sr: int = 44100) -> int | None:
     vom alten Eintrag uebertragen will, laesst es."""
     try:
         raw = _pwv3_heights("", content_id)
-    except Exception:                                   # noqa: BLE001
+    except Exception as exc:                                   # noqa: BLE001
+        _quiet("rekordbox.content_lead", exc)
         return None
     return _lead_from_heights(raw, mix, sr) if raw else None
 
@@ -3682,7 +3720,8 @@ def playback_lead(path: str, mix, sr: int = 44100) -> int:
     Kreuzkorrelation ueber -100..+200 ms, parabolisch verfeinert."""
     try:
         raw = _pwv3_heights(path)
-    except Exception:                                   # noqa: BLE001
+    except Exception as exc:                                   # noqa: BLE001
+        _quiet("rekordbox.playback_lead", exc)
         return 0
     return (_lead_from_heights(raw, mix, sr) or 0) if raw else 0
 
@@ -3904,7 +3943,8 @@ def _add_content_files(db, source, content, written: list[tuple[str, Path]]) -> 
     try:
         src_rows = {Path(str(r.Path)).name: r for r in
                     db.query(model).filter(model.ContentID == source.ID) if _live(r)}
-    except Exception:                                   # noqa: BLE001
+    except Exception as exc:                                   # noqa: BLE001
+        _quiet("rekordbox.add_content_files", exc)
         return
     own = {str(r.Path): r for r in db.query(model).filter(model.ContentID == content.ID) if _live(r)}
     for rel, local in written:

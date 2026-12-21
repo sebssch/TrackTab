@@ -11,14 +11,28 @@
 cd "$(dirname "$0")" || exit 1
 set -e
 
-if [ ! -x ".venv/bin/python" ]; then
-  echo "FEHLER: .venv fehlt. Erst  python3 -m venv .venv  und  pip install -r requirements.txt"
+# Andere Umgebung zum Bauen: TRACKTAB_VENV=.venv-build ./build_app.sh
+# Das Python darin bestimmt, ab welchem macOS die App laeuft. Homebrew-Python
+# gilt nur fuer die macOS-Version dieses Rechners; fuer aeltere Systeme eine
+# Umgebung mit dem Python von python.org anlegen (siehe installation.de.md).
+VENV="${TRACKTAB_VENV:-.venv}"
+
+if [ ! -x "$VENV/bin/python" ]; then
+  echo "FEHLER: $VENV fehlt. Erst  python3 -m venv $VENV  und  $VENV/bin/pip install -r requirements.txt -c requirements.lock"
   exit 1
 fi
-if ! ./.venv/bin/python -c "import PyInstaller" 2>/dev/null; then
+if ! "$VENV/bin/python" -c "import PyInstaller" 2>/dev/null; then
   echo "PyInstaller wird installiert …"
-  ./.venv/bin/pip install --quiet pyinstaller
+  "$VENV/bin/pip" install --quiet pyinstaller -c requirements.lock
 fi
+# Ein Build enthaelt genau den Stand der Umgebung -- Abweichungen vom
+# festgehaltenen Stand (requirements.lock) sollen nicht unbemerkt mitgehen.
+"$VENV/bin/python" lock_requirements.py --check || {
+  echo "FEHLER: Pakete weichen von requirements.lock ab."
+  echo "        Angleichen:  $VENV/bin/pip install -r requirements.txt -c requirements.lock"
+  echo "        Oder den geprüften neuen Stand festhalten:  $VENV/bin/python lock_requirements.py"
+  exit 1
+}
 
 if [ -d "vendor" ]; then
   echo "vendor/ gefunden — ffmpeg wird mitgeliefert:"
@@ -38,11 +52,12 @@ elif ! ./fetch_models.sh; then
 fi
 
 rm -rf build dist
-./.venv/bin/python -m PyInstaller --noconfirm --clean tracktab.spec
+"$VENV/bin/python" -m PyInstaller --noconfirm --clean tracktab.spec
 
 echo
 echo "Fertig: dist/TrackTab.app"
 du -sh "dist/TrackTab.app" 2>/dev/null
+echo "Läuft ab macOS $(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' dist/TrackTab.app/Contents/Info.plist). Woran das liegt:  $VENV/bin/python min_macos.py dist/TrackTab.app"
 
 # Eine Verknüpfung in /Applications zeigt auf dist/ und ist damit nach jedem
 # Build automatisch aktuell — sie muss nicht neu angelegt werden. Nach einer

@@ -6,7 +6,9 @@
 # vendor/models/essentia/. Lizenz der Modelle: CC BY-NC-SA 4.0 -- nur
 # nicht-kommerzielle Nutzung (https://essentia.upf.edu/models.html).
 #
-# Vorhandene, unveraenderte Dateien werden nicht erneut geladen (Pruefsumme).
+# Welche Dateien gelten, steht in model_checksums.txt (im Repo): Vorhandene mit
+# passender Pruefsumme werden nicht erneut geladen, eine geladene mit falscher
+# wird verworfen. Eine neue Modellfassung heisst: dort bewusst eintragen.
 # build_app.sh ruft dieses Skript auf; im Terminal-Betrieb genuegt ein
 # einmaliger Aufruf, danach laeuft die Analyse ohne Netzwerk.
 
@@ -37,14 +39,16 @@ FILES=(
   "classification-heads/mtg_jamendo_moodtheme/mtg_jamendo_moodtheme-discogs-effnet-1.json"
 )
 
-SUMS="$DEST/SHA256SUMS"
+SUMS="model_checksums.txt"
 for rel in "${FILES[@]}"; do
   name="$(basename "$rel")"
   target="$DEST/$name"
-  if [ -s "$target" ] && [ -f "$SUMS" ] && grep -q " $name\$" "$SUMS"; then
-    expected="$(grep " $name\$" "$SUMS" | cut -d' ' -f1)"
-    actual="$(shasum -a 256 "$target" | cut -d' ' -f1)"
-    if [ "$expected" = "$actual" ]; then
+  expected="$(grep " $name\$" "$SUMS" | cut -d' ' -f1)"
+  if [ -z "$expected" ]; then
+    echo "FEHLER: $name steht nicht in $SUMS."; exit 1
+  fi
+  if [ -s "$target" ]; then
+    if [ "$expected" = "$(shasum -a 256 "$target" | cut -d' ' -f1)" ]; then
       continue
     fi
     echo "Prüfsumme weicht ab, lade neu: $name"
@@ -61,11 +65,14 @@ for rel in "${FILES[@]}"; do
     echo "  Abbruch, setze fort (Versuch $((attempt + 1))) …"
     sleep 2
   done
+  if [ "$expected" != "$(shasum -a 256 "$target.part" | cut -d' ' -f1)" ]; then
+    rm -f "$target.part"
+    echo "FEHLER: $name ist nicht die geprüfte Datei (Prüfsumme) — verworfen."
+    exit 1
+  fi
   mv "$target.part" "$target"
 done
 
-# Pruefsummen festhalten -- ein spaeterer Lauf erkennt so beschaedigte Dateien.
-( cd "$DEST" && shasum -a 256 *.onnx *.json > SHA256SUMS )
 echo "Modelle liegen in $DEST ($(du -sh "$DEST" | cut -f1))."
 
 # ── Phrasenmodell (Beatgrid & Phrasen, app/phrases.py) ─────────────────────

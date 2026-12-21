@@ -7,6 +7,11 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [2.5.0] - 2026-12-20
 
+### Added
+- Splash screen: opening the app shows the animated TrackTab logo. The animation always plays through once; if loading takes longer, the tabs take turns and the waveform pulses until the library is ready. It doesn't appear when the page is reloaded, and with “Reduce motion” (macOS) the logo stays still.
+- Access protection: only browsers that TrackTab opens itself or that you approve can reach your library. Other programs and user accounts on the same Mac see a locked page. “Request access” on that page asks for approval, which you confirm in a macOS dialog with a matching number. **After the update, a browser that is already open or the Dock app needs this approval once.**
+- Protection when writing tags: before every change to tags or cover, TrackTab keeps the file’s previous state. If writing is interrupted (disk full, crash, power failure), it is restored, if necessary at the next start. No additional space needed on APFS drives.
+
 ### Changed
 - Queue like Spotify: a click on a track now plays the **whole** list afterwards (playlist, smart playlist, view, generator) instead of at most 25 titles. Titles queued by hand (“Play next”, “Add to queue”) have their own section, always come first, are never shuffled and are kept when you start playing in another list.
 - Shuffle mixes the whole list; every title comes up exactly once. Two versions of the same song don’t come shortly after each other, and the same artist is avoided twice in a row where possible. Turning it on during playback shuffles everything not yet played; turning it off continues in list order after the current title.
@@ -14,10 +19,15 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - If you add titles to or remove titles from the playing playlist, the queue follows.
 - Queue popup with the sections “Queued next” and “Next from “list””; it shows 25 titles at first and loads more as you scroll.
 - The phrase model is pinned to GlideMix 1.3.0 and no longer downloaded from GlideMix, but from our own verified copy of the source archive.
+- For large libraries the page is about 40% smaller and rebuilt faster after changes (measured with 11,104 tracks: 18.2 → 11.0 MB, 0.8 → 0.3 s).
+- The database takes up less space: beat grids are stored compressed (measured 246 → 188 MB). Existing ones are converted in the background at the first start. Older TrackTab versions cannot read compressed beat grids and treat these tracks as having no grid.
+- Backups: of several backups within the same hour only the last one counts, so older states are kept longer. The state before a restore is backed up separately.
+- More errors end up in the error log instead of being passed over silently; the same error at most every ten minutes.
 
 ### Fixed
 - Playback: skipping quickly wrongly reported “Playback failed”, and a retry could reload a track that had already been skipped.
 - Queue: tracks moved to the Trash or marked “File missing” during playback are skipped instead of stopping playback.
+- The app now states the macOS version it really needs. So far it always said “macOS 13 or newer”, even if included libraries required a newer system.
 
 ## [2.4.0] - 2026-12-20
 

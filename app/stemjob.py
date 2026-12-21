@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 
 from . import config as cfgmod
+from . import errlog
 from . import probe as probe_mod
 from . import rename as rename_mod
 from . import stemproc
@@ -282,7 +283,8 @@ class StemJobs:
                 try:
                     from . import vocals
                     vocals.save(cfg, path, vocal, threading.Lock())
-                except Exception:                      # noqa: BLE001
+                except Exception as exc:                      # noqa: BLE001
+                    errlog.quiet("stemjob.run", exc)
                     pass
             self._set(status="ready", progress=1.0, previews=previews)
         except stems.Cancelled:

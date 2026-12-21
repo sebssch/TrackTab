@@ -101,6 +101,17 @@ exe = EXE(
     argv_emulation=False,
     target_arch=None,
 )
+# Mindest-macOS aus den Dateien selbst (min_macos.py). TRACKTAB_MIN_MACOS setzt
+# den Wert von Hand, z. B. nach einem Test auf einem aelteren Mac.
+import sys
+sys.path.insert(0, SPECPATH)
+import min_macos
+_files = [(name, src) for name, src, _ in a.binaries]
+_files += [(name, src) for name, src, _ in a.datas if name.startswith("vendor/")]
+_lowest, _culprit = min_macos.lowest(_files)
+_min_macos = os.environ.get("TRACKTAB_MIN_MACOS") or f"{_lowest[0]}.{_lowest[1]}"
+print(f"MINDEST-MACOS: {_min_macos} (Dateien verlangen {_lowest[0]}.{_lowest[1]}, zuerst {_culprit})")
+
 coll = COLLECT(exe, a.binaries, a.datas, name="TrackTab")
 
 app = BUNDLE(
@@ -116,9 +127,12 @@ app = BUNDLE(
         "CFBundleDisplayName": "TrackTab — Music Library Toolkit by sgt.works",
         "CFBundleShortVersionString": _version,
         "CFBundleVersion": _version,
-        "LSMinimumSystemVersion": "13.0",
+        "LSMinimumSystemVersion": _min_macos,
         "NSHighResolutionCapable": True,
         "LSUIElement": False,
+        # Text der macOS-Rueckfrage, bevor die App Music.app/Finder steuert.
+        "NSAppleEventsUsageDescription":
+            "TrackTab gleicht Tags und Playlisten mit Music ab und legt Dateien über den Finder in den Papierkorb.",
         # Cocoa-Anwendung: macapp.py haengt eine echte NSApplication samt
         # Menueleiste davor, damit Cmd+Q und "Beenden" im Dock ankommen.
         "NSPrincipalClass": "NSApplication",

@@ -181,11 +181,11 @@ def main() -> int:
     if running is not None:
         if os.environ.get("MP3QC_NO_BROWSER", "") != "1":
             url = f"http://127.0.0.1:{running}/tracktab.html"
-            from . import macapp
+            from . import access, macapp
             if macapp.available():
                 macapp._focus_or_open(url)
             else:
-                media.open_url(url, media.browser_path())
+                media.open_url(access.with_key(url), media.browser_path())
         return 0
 
     if not ensure_tools():

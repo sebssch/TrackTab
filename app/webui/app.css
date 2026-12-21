@@ -3882,3 +3882,73 @@ mark.rpcut { font-size:11px; padding:0 4px; }
 .genrebubble.rulebubble .rbicon { display:inline-flex; color:var(--accent); }
 .genrebubble.rulebubble .rbicon svg { width:13px; height:13px; }
 .genrebubble.rulebubble.active .rbicon { color:var(--on-accent); }
+
+/* ── Startbildschirm (#bootSplash, index.html) ──────────────────────────────
+   Intro ~2,5 s laeuft immer ganz durch, dann .loop (Reiter wechseln, Balken
+   pegeln) bis bootSplashReady() aus render(); .out blendet aus. Endwerte des
+   Intros = Startwerte der Schleife, deshalb kein Sprung beim Umschalten.
+   NUR transform/opacity animieren und keine var() in @keyframes -- sonst
+   laeuft die Animation wieder auf dem Haupt-Thread und stockt beim Laden. */
+#bootSplash { position:fixed; inset:0; z-index:100000; background:var(--bg);
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; }
+#bootSplash.hold, #bootSplash.hold * { animation-play-state:paused !important; }
+#bootSplash.out { opacity:0; pointer-events:none; transition:opacity .45s ease; }
+.bsp-logo { width:220px; height:220px; position:relative; }
+.bsp-art { position:absolute; left:0; top:0; width:1024px; height:1024px; transform:scale(.21484); transform-origin:0 0; }
+.bsp-body { position:absolute; inset:0; will-change:transform, opacity; }
+.bsp-body > * { position:absolute; display:block; will-change:transform, opacity; }
+.bsp-body svg { inset:0; width:100%; height:100%; filter:drop-shadow(0 14px 28px rgba(0,0,0,.3)); }
+.bsp-tab { top:248.32px; width:189.28px; height:185.4px; border-radius:28px; }
+.bsp-tab.g { left:211.24px; background:#2ed16e; }
+.bsp-tab.b { left:417.36px; background:#4a94ff; }
+.bsp-tab.r { left:623.48px; background:#ff5c5c; }
+.bsp-card { left:211.24px; top:384.28px; width:601.52px; height:403.76px; border-radius:45.32px; background:#f7f9fd; }
+.bsp-bar { position:absolute; display:block; width:41.61px; border-radius:21px; background:#263046; will-change:transform; }
+.bsp-sheenclip { left:100px; top:100px; width:824px; height:824px; border-radius:190px; overflow:hidden; }
+.bsp-sheen { position:absolute; display:block; top:-100px; left:0; width:300px; height:1024px;
+  background:linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.18), rgba(255,255,255,0));
+  transform:translateX(-500px) skewX(-18deg); will-change:transform; }
+.bsp-word { font:700 30px -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+  letter-spacing:-.01em; color:var(--fg); will-change:transform, opacity; animation:bspFade .6s ease-out 1.5s both; }
+.bsp-status { font-size:12px; color:var(--dim); height:16px; opacity:0; transition:opacity .3s; }
+#bootSplash.loop .bsp-status { opacity:1; }
+#bootSplash.loop .bsp-status::after { content:""; animation:bspDots 1.2s steps(4) infinite; }
+
+.bsp-body { animation:bspBody .7s cubic-bezier(.2,1.3,.4,1) both; }
+.bsp-card { animation:bspCard .6s cubic-bezier(.2,.9,.3,1) .3s both; }
+.bsp-tab.g { animation:bspTabLow .6s cubic-bezier(.25,1.45,.45,1) .7s both; }
+.bsp-tab.b { animation:bspTabHigh .6s cubic-bezier(.25,1.45,.45,1) .85s both; }
+.bsp-tab.r { animation:bspTabLow .6s cubic-bezier(.25,1.45,.45,1) 1s both; }
+.bsp-bar { transform-origin:50% 50%; animation:bspBar .55s cubic-bezier(.3,1.6,.5,1) both; }
+.bsp-bar:nth-child(1) { animation-delay:.95s; }  .bsp-bar:nth-child(2) { animation-delay:1.03s; }
+.bsp-bar:nth-child(3) { animation-delay:1.11s; } .bsp-bar:nth-child(4) { animation-delay:1.19s; }
+.bsp-bar:nth-child(5) { animation-delay:1.27s; } .bsp-bar:nth-child(6) { animation-delay:1.35s; }
+.bsp-sheen { animation:bspSheen 1s ease-in-out 1.6s both; }
+
+#bootSplash.loop .bsp-tab { animation:bspCycle 2.4s cubic-bezier(.4,0,.2,1) infinite; }
+#bootSplash.loop .bsp-tab.b { animation-delay:0s; }
+#bootSplash.loop .bsp-tab.r { animation-delay:-1.6s; }
+#bootSplash.loop .bsp-tab.g { animation-delay:-.8s; }
+#bootSplash.loop .bsp-bar { animation:bspMeter .6s ease-in-out infinite; }
+#bootSplash.loop .bsp-bar:nth-child(2) { animation-duration:.71s; }
+#bootSplash.loop .bsp-bar:nth-child(3) { animation-duration:.55s; }
+#bootSplash.loop .bsp-bar:nth-child(4) { animation-duration:.83s; }
+#bootSplash.loop .bsp-bar:nth-child(5) { animation-duration:.64s; }
+#bootSplash.loop .bsp-bar:nth-child(6) { animation-duration:.76s; }
+
+@keyframes bspBody { from { opacity:0; transform:scale(.82); } to { opacity:1; transform:scale(1); } }
+@keyframes bspCard { from { opacity:0; transform:translateY(40px); } to { opacity:1; transform:translateY(0); } }
+@keyframes bspTabLow { 0% { opacity:0; transform:translateY(260px); } 1% { opacity:1; transform:translateY(260px); } 100% { opacity:1; transform:translateY(66px); } }
+/* Reiter bleiben unsichtbar, bis sie starten (die Karte ist vorher noch durchscheinend). */
+@keyframes bspTabHigh { 0% { opacity:0; transform:translateY(260px); } 1% { opacity:1; transform:translateY(260px); } 100% { opacity:1; transform:translateY(0); } }
+@keyframes bspBar { from { transform:scaleY(.04); } to { transform:scaleY(1); } }
+@keyframes bspSheen { from { transform:translateX(-500px) skewX(-18deg); } to { transform:translateX(1100px) skewX(-18deg); } }
+@keyframes bspFade { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+@keyframes bspCycle { 0%, 25% { transform:translateY(0); } 33.3%, 91.7% { transform:translateY(66px); } 100% { transform:translateY(0); } }
+@keyframes bspMeter { 0%, 100% { transform:scaleY(1); } 50% { transform:scaleY(.45); } }
+@keyframes bspDots { 0% { content:""; } 25% { content:"."; } 50% { content:".."; } 75% { content:"..."; } }
+@media (prefers-reduced-motion: reduce) {
+  #bootSplash *, #bootSplash *::after { animation:none !important; }
+  .bsp-tab.g, .bsp-tab.r { transform:translateY(66px); }
+  .bsp-sheen { opacity:0; }
+}

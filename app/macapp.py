@@ -22,6 +22,7 @@ import threading
 import webbrowser
 from pathlib import Path
 
+from . import access
 from . import media
 from . import server as server_mod
 
@@ -51,7 +52,7 @@ tell application "Safari"
         if foundTab is not missing value then exit repeat
     end repeat
     if foundTab is missing value then
-        open location targetURL
+        open location {fresh}
     else
         set current tab of foundWin to foundTab
         set index of foundWin to 1
@@ -78,7 +79,7 @@ tell application {app}
         if foundWin is not missing value then exit repeat
     end repeat
     if foundWin is missing value then
-        open location targetURL
+        open location {fresh}
     else
         set active tab index of foundWin to foundIdx
         set index of foundWin to 1
@@ -137,7 +138,11 @@ def _focus_or_open(url: str) -> None:
     Einstellungen ein Browser hinterlegt, gilt dieser statt des
     Systemstandards -- fuer diesen wird ebenfalls per Bundle-ID geprueft,
     ob sich ein Tab fokussieren laesst.
+
+    Neu geoeffnet wird mit Einmal-Kennung (access.with_key()), gesucht nach
+    der schlichten Adresse.
     """
+    fresh = access.with_key(url)
     configured = media.browser_path()
     info = None
     if configured:
@@ -146,7 +151,7 @@ def _focus_or_open(url: str) -> None:
         except Exception:                                 # noqa: BLE001
             info = None
         if info is None:
-            media.open_url(url, configured)
+            media.open_url(fresh, configured)
             return
     else:
         try:
@@ -154,24 +159,25 @@ def _focus_or_open(url: str) -> None:
         except Exception:                                 # noqa: BLE001
             pass
         if info is None:
-            webbrowser.open(url)
+            webbrowser.open(fresh)
             return
     bundle_id, app_name = info
     if bundle_id == "com.apple.Safari":
-        script = _SAFARI_FOCUS_SCRIPT.format(url=_as_literal(url))
+        script = _SAFARI_FOCUS_SCRIPT.format(
+            url=_as_literal(url), fresh=_as_literal(fresh))
     elif bundle_id in _CHROMIUM_BUNDLE_IDS:
         script = _CHROMIUM_FOCUS_SCRIPT.format(
-            app=_as_literal(app_name), url=_as_literal(url))
+            app=_as_literal(app_name), url=_as_literal(url), fresh=_as_literal(fresh))
     else:
-        media.open_url(url, configured) if configured else webbrowser.open(url)
+        media.open_url(fresh, configured) if configured else webbrowser.open(fresh)
         return
     try:
         result = subprocess.run(["osascript", "-e", script],
                                 capture_output=True, timeout=10)
         if result.returncode != 0:
-            media.open_url(url, configured) if configured else webbrowser.open(url)
+            media.open_url(fresh, configured) if configured else webbrowser.open(fresh)
     except (OSError, subprocess.SubprocessError):
-        media.open_url(url, configured) if configured else webbrowser.open(url)
+        media.open_url(fresh, configured) if configured else webbrowser.open(fresh)
 
 
 def available() -> bool:

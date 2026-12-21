@@ -21,6 +21,7 @@ Andere Dokumente:
   - [2. Eigener App-Build](#2-eigener-app-build)
   - [3. Nutzung über das Terminal](#3-nutzung-über-das-terminal)
 - [Als eigene App installieren](#als-eigene-app-installieren)
+- [Zugriff auf TrackTab](#zugriff-auf-tracktab)
 - [Die Web-Oberfläche](#die-web-oberfläche)
   - [Ansichten: Bearbeiten, Player und DJ](#ansichten-bearbeiten-player-und-dj)
 - [Einstellungen](#einstellungen)
@@ -71,7 +72,7 @@ Es gibt drei Wege, TrackTab zu benutzen. Die fertige App (Installation über ein
 
 ### 1. Fertige App (Installation über eine .dmg-Datei)
 
-Der einfachste Weg, ganz ohne Terminal — .dmg öffnen, App in den Programme-Ordner ziehen, einmalig per Rechtsklick öffnen. Voraussetzung: Mac mit Apple-Silicon-Prozessor. Schritt-für-Schritt-Anleitung: [installation.de.md](installation.de.md#1-installation-via-dmg-datei-macos).
+Der einfachste Weg, ganz ohne Terminal — .dmg öffnen, App in den Programme-Ordner ziehen, beim ersten Start einmalig in den Systemeinstellungen freigeben. Voraussetzung: Mac mit Apple-Silicon-Prozessor. Schritt-für-Schritt-Anleitung: [installation.de.md](installation.de.md#1-installation-via-dmg-datei-macos).
 
 ### 2. Eigener App-Build
 
@@ -94,6 +95,14 @@ Die Installation ist ein einmaliger Schritt. Danach öffnest du TrackTab künfti
 
 > [!important]
 > Auch die installierte App braucht weiterhin den laufenden lokalen Server im Hintergrund (siehe [Betriebsarten](#betriebsarten)) — läuft er nicht, zeigt die PWA das TrackTab-Symbol mit einem Knopf **Starten**. Der startet die App direkt aus diesem Fenster heraus (nur wenn TrackTab als gebaute App installiert ist, nicht im Terminal-Betrieb); die Seite lädt sich danach automatisch neu, sobald der Server bereit ist. Auch nach einem bewussten **Beenden** über den gleichnamigen Knopf in der Oberfläche landest du auf genau diesem Bildschirm, sobald der Server tatsächlich gestoppt hat.
+
+---
+
+## Zugriff auf TrackTab
+
+TrackTab öffnet seine Oberfläche in deinem Browser und gibt ihn dabei automatisch frei. Andere Browser, Programme und Benutzerkonten auf demselben Mac kommen nicht an deine Bibliothek, sie sehen eine Sperrseite.
+
+Möchtest du TrackTab in einem weiteren Browser oder als Dock-App nutzen, öffne dort die Adresse und klicke auf **Zugriff anfragen**. macOS zeigt ein Fenster mit einer Zahl. Stimmt sie mit der Zahl auf der Seite überein, klicke auf **Erlauben**. Die Freigabe gilt für diesen Browser dauerhaft. Erscheint das Fenster, ohne dass du etwas angefragt hast, lehne ab.
 
 ---
 
@@ -1167,11 +1176,13 @@ Ein Button in den Einstellungen findet leere Ordner in deinen Musikordnern (z. B
 
 ## Backup
 
-Beim Beenden von TrackTab wird automatisch ein Backup deiner Analysedaten erstellt. Aufbewahrt werden die letzten 10 Backups und zusätzlich je eines pro Tag für 7 Tage — so bleibt auch nach vielen Sitzungen am selben Tag ein älterer Stand erhalten. Was darüber hinausgeht, wird automatisch entfernt. Die Backups werden gepackt gespeichert und belegen nur etwa ein Fünftel des Platzes der Datenbank. Über die Einstellungen lässt sich jederzeit manuell ein Backup erstellen oder ein früherer Stand wiederhergestellt werden. Betroffen sind nur die Analysedaten von TrackTab selbst — deine Musikdateien fasst das Backup nicht an.
+Beim Beenden von TrackTab wird automatisch ein Backup deiner Analysedaten erstellt. Aufbewahrt werden die letzten 10 Backups und zusätzlich je eines pro Tag für 7 Tage — so bleibt auch nach vielen Sitzungen am selben Tag ein älterer Stand erhalten. Was darüber hinausgeht, wird automatisch entfernt. Die Backups werden gepackt gespeichert und belegen nur etwa ein Fünftel des Platzes der Datenbank. Entstehen in derselben Stunde mehrere Backups, zählt nur das letzte. Über die Einstellungen lässt sich jederzeit manuell ein Backup erstellen oder ein früherer Stand wiederhergestellt werden; der aktuelle wird davor eigens gesichert. Betroffen sind nur die Analysedaten von TrackTab selbst — deine Musikdateien fasst das Backup nicht an.
 
 **Wenn ein Bibliotheksordner nicht erreichbar ist** (externe Festplatte nicht angeschlossen), räumt ein Scan die Tracks darin nicht auf. Dasselbe gilt, wenn ungewöhnlich viele Dateien auf einmal fehlen. Die Tracks bleiben mit dem Hinweis „Datei fehlt“ stehen, die Scan-Meldung nennt ihre Anzahl. Sind sie wirklich gelöscht, entfernst du sie über den Knopf in der gelben Hinweisleiste.
 
 **Wenn du eine Datei durch eine andere Fassung ersetzt** (gleicher Name, z. B. eine bessere Qualität im Finder darübergelegt), erkennt TrackTab das beim nächsten Scan am Audioinhalt. Genre, Stimmung, Beatgrid und Phrasen der alten Datei werden dann verworfen und beim nächsten Analyse-Lauf neu gemessen. Eine reine Tag-Änderung löst das nicht aus. Deine eigenen Bearbeitungen in der DJ-Ansicht (Cues, Grid) bleiben stehen — prüfe sie nach einem Austausch.
+
+**Wenn das Schreiben von Tags abbricht** (Speicher voll, Absturz, Stromausfall), stellt TrackTab den vorherigen Stand der Musikdatei wieder her, notfalls beim nächsten Start.
 
 **Fehlerprotokoll:** Unerwartete Fehler schreibt TrackTab in die Datei `errors.log` im Protokoll-Ordner (⚙ Einstellungen → Protokoll-Ordner öffnen). Die Datei hilft, wenn etwas nicht funktioniert und du den Fehler melden möchtest.
 

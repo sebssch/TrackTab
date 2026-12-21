@@ -33,6 +33,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import errlog
+
 _TIMEOUT_S = 8
 _USER_AGENT = "tracktab/1.0 (lokales Tool, kein Server-Client)"
 
@@ -467,16 +469,19 @@ def search(artist: str, title: str, query: str = "") -> list[dict]:
     results: list[dict] = []
     try:
         results += search_itunes(artist, title, query)
-    except Exception:                                  # noqa: BLE001
+    except Exception as exc:                                  # noqa: BLE001
+        errlog.quiet("lookup.search", exc)
         pass
     try:
         results += search_deezer(artist, title, query)
-    except Exception:                                  # noqa: BLE001
+    except Exception as exc:                                  # noqa: BLE001
+        errlog.quiet("lookup.search", exc)
         pass
     if not results:
         try:
             results += search_musicbrainz(artist, title, query)
-        except Exception:                              # noqa: BLE001
+        except Exception as exc:                              # noqa: BLE001
+            errlog.quiet("lookup.search", exc)
             pass
     return results
 

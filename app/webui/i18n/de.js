@@ -503,6 +503,7 @@ const I18N_DE = {
 
   // ── Wiederverwendete Aktionen (Zeilen, Sammelaktionen, Dialoge) ──────────
   "action.close": "Schließen",
+  "boot.loading": "Bibliothek wird geladen",
   "app.home_title": "Zur Startansicht",
   "spec.open": "Spektrogramm anzeigen",
   "spec.loading": "Spektrogramm wird berechnet…",
@@ -1503,6 +1504,7 @@ const I18N_DE = {
   "queue.clear_title": "Warteschlange leeren",
 
   // ── Detailansicht ─────────────────────────────────────────────────────
+  "detail.loudness": "Lautheit {lufs} LUFS · True Peak {peak} dBTP · LRA {lra} LU",
   "detail.clip_risk": " · Clip-Risiko",
   "detail.hint_note": "(Hinweis, kein Urteil)",
   "detail.encoder_prefix": "Encoder: {name} · ",

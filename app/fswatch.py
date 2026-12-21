@@ -388,7 +388,8 @@ class Watcher:
         try:
             items = [(paths[i].decode("utf-8", "surrogateescape"), int(flags[i]),
                       int(ids[i])) for i in range(n)]
-        except Exception:                            # noqa: BLE001
+        except Exception as exc:                            # noqa: BLE001
+            errlog.quiet("fswatch.on_events", exc)
             return
         now = time.monotonic()
         with self._lock:

@@ -21,6 +21,7 @@ Other documents:
   - [2. Your own app build](#2-your-own-app-build)
   - [3. Running from the terminal](#3-running-from-the-terminal)
 - [Installing as your own app](#installing-as-your-own-app)
+- [Access to TrackTab](#access-to-tracktab)
 - [The web interface](#the-web-interface)
   - [Views: Edit, Player and DJ](#views-edit-player-and-dj)
 - [Settings](#settings)
@@ -71,7 +72,7 @@ There are three ways to use TrackTab. The ready-made app (installed via a .dmg f
 
 ### 1. Ready-made app (installation via a .dmg file)
 
-The easiest way, no terminal at all — open the .dmg, drag the app into the Applications folder, open it once via right-click. Requirement: a Mac with an Apple Silicon processor. Step-by-step instructions: [installation.md](installation.md#1-installation-via-dmg-file-macos).
+The easiest way, no terminal at all — open the .dmg, drag the app into the Applications folder, allow it once in the System Settings at the first start. Requirement: a Mac with an Apple Silicon processor. Step-by-step instructions: [installation.md](installation.md#1-installation-via-dmg-file-macos).
 
 ### 2. Your own app build
 
@@ -94,6 +95,14 @@ Installing is a one-time step. After that you open TrackTab via the new Dock ico
 
 > [!important]
 > The installed app still needs the local server running in the background (see [Operating modes](#operating-modes)) — if it is not running, the PWA shows the TrackTab icon with a **Start** button. That starts the app straight from this window (only if TrackTab is installed as a built app, not when running from the terminal); the page reloads automatically as soon as the server is ready. After a deliberate **Quit** via the button of the same name in the interface, you also land on exactly this screen as soon as the server has actually stopped.
+
+---
+
+## Access to TrackTab
+
+TrackTab opens its interface in your browser and approves that browser automatically. Other browsers, programs and user accounts on the same Mac cannot reach your library; they see a locked page.
+
+To use TrackTab in another browser or as a Dock app, open the address there and click **Request access**. macOS shows a dialog with a number. If it matches the number on the page, click **Allow**. The approval stays valid for this browser. If the dialog appears without you having requested anything, deny it.
 
 ---
 
@@ -1168,11 +1177,13 @@ A button in the settings finds empty folders in your music folders (e.g. leftove
 
 ## Backup
 
-When TrackTab is quit, a backup of your analysis data is created automatically. The last 10 backups and in addition one per day for 7 days are kept — so even after many sessions on the same day an older state remains. Anything beyond that is removed automatically. Backups are stored compressed and take up only about a fifth of the database’s size. Via the settings, a backup can be created manually at any time or an earlier state restored. Only TrackTab’s own analysis data is affected — the backup does not touch your music files.
+When TrackTab is quit, a backup of your analysis data is created automatically. The last 10 backups and in addition one per day for 7 days are kept — so even after many sessions on the same day an older state remains. Anything beyond that is removed automatically. Backups are stored compressed and take up only about a fifth of the database’s size. If several backups are created within the same hour, only the last one counts. Via the settings, a backup can be created manually at any time or an earlier state restored; the current one is backed up separately beforehand. Only TrackTab’s own analysis data is affected — the backup does not touch your music files.
 
 **If a library folder is not reachable** (external drive not connected), a scan does not clean up the tracks in it. The same applies if an unusually large number of files is missing at once. The tracks stay with the note “File missing”, the scan message names their number. If they really are deleted, you remove them via the button in the yellow notice bar.
 
 **If you replace a file with another version** (same name, e.g. a better quality laid over it in Finder), TrackTab recognises this on the next scan from the audio content. Genre, mood, beat grid and phrases of the old file are then discarded and measured anew on the next analysis run. A pure tag change does not trigger this. Your own edits in the DJ view (cues, grid) stay — check them after a replacement.
+
+**If writing tags is interrupted** (disk full, crash, power failure), TrackTab restores the music file’s previous state, if necessary at the next start.
 
 **Error log:** TrackTab writes unexpected errors into the file `errors.log` in the log folder (⚙ Settings → Open log folder). The file helps if something does not work and you want to report the error.
 

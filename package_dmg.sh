@@ -5,8 +5,8 @@
 # Verpackt ein bereits gebautes "dist/TrackTab.app" (siehe build_app.sh)
 # in eine einzelne "TrackTab-<version>.dmg" fuer die Weitergabe. Der
 # Empfaenger braucht dafuer kein Terminal: DMG oeffnen, App auf die
-# Programme-Verknuepfung ziehen, per Rechtsklick -> "Oeffnen" starten
-# (das Bundle ist nicht signiert, siehe build_app.sh).
+# Programme-Verknuepfung ziehen, starten. Ohne Signatur blockt macOS den ersten
+# Start (Systemeinstellungen -> Datenschutz & Sicherheit -> "Dennoch oeffnen").
 #
 # Bewusst getrennt von build_app.sh, nicht automatisch daran gekoppelt --
 # nicht jeder App-Build braucht sofort eine neue DMG.
@@ -31,7 +31,8 @@ trap 'rm -rf "$STAGING"' EXIT
 echo "Version: $VERSION"
 echo "Baue $DMG_NAME …"
 
-cp -R "dist/TrackTab.app" "$STAGING/TrackTab.app"
+# ditto statt cp: erhaelt Verknuepfungen und Signatur unveraendert.
+ditto "dist/TrackTab.app" "$STAGING/TrackTab.app"
 ln -s /Applications "$STAGING/Programme"
 
 rm -f "dist/$DMG_NAME"

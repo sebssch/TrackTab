@@ -125,7 +125,8 @@ def _coeffs(kind: str, hz: float, sr: int) -> tuple:
 def sample_rate(path: str) -> int:
     out = subprocess.check_output(
         [media.ffprobe_path(), "-v", "error", "-select_streams", "a:0",
-         "-show_entries", "stream=sample_rate", "-of", "csv=p=0", str(path)], text=True)
+         "-show_entries", "stream=sample_rate", "-of", "csv=p=0", str(path)],
+        text=True, timeout=30)
     return int(out.strip().split(",")[0])
 
 

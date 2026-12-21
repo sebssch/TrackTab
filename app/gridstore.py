@@ -30,6 +30,7 @@ import threading
 import time
 
 from app import db as db_mod
+from app import errlog
 from app import rekordbox as rekordbox_mod
 from app import wavedetail as wavedetail_mod
 
@@ -342,14 +343,16 @@ def seed_from_rekordbox(cfg: dict, path: str, lock=None, state: dict | None = No
     try:
         rb_grid = rb_value("grid") if want_grid else []
         rb_phrases = rb_value("phrases") if want_phrases else []
-    except Exception:                              # noqa: BLE001
+    except Exception as exc:                              # noqa: BLE001
+        errlog.quiet("gridstore.seed_from_rekordbox", exc)
         return []
     if not rb_grid and not rb_phrases:
         return []
     try:
         if lead is None:
             lead = rekordbox_lead(path)
-    except Exception:                              # noqa: BLE001
+    except Exception as exc:                              # noqa: BLE001
+        errlog.quiet("gridstore.seed_from_rekordbox", exc)
         return []                                  # falscher Versatz waere schlimmer als nichts
 
     stored_beats = (edits["grid"] or {}).get("beats") if edits["grid"] is not None else (stored or {}).get("beats")
@@ -442,7 +445,8 @@ class SeedJob:
             try:
                 from . import vocals as vocals_mod
                 vocals_mod.sync_rekordbox(cfg, server_lock, self._cancel.is_set)
-            except Exception:                      # noqa: BLE001
+            except Exception as exc:                      # noqa: BLE001
+                errlog.quiet("gridstore.run", exc)
                 pass
             conn = db_mod.connect(cfg)
             try:

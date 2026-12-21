@@ -7,9 +7,14 @@ auch zehntausend Zeilen fluessig sortier- und filterbar bleiben.
 """
 from __future__ import annotations
 
+import base64
 import csv
+import hashlib
+import itertools
 import json
+import marshal
 import os
+import re
 import time
 from pathlib import Path
 
@@ -73,8 +78,8 @@ def iter_payload(rows, cfg: dict, ignored: set[str] | None = None,
     Mitgliedschaft steht NICHT hier -- die kommt clientseitig aus
     META.playlists/META.playlistItems (siehe app.js::merkPlaylists()).
 
-    Generator: build_html() schreibt Zeile fuer Zeile in die Datei, statt
-    alle ~11.000 dicts gleichzeitig im Speicher zu halten.
+    Das Format der Endpunkte. Der Report selbst traegt dieselben Felder
+    gepackt, siehe _baked_rows().
     """
     ignored = ignored or set()
     corrected = corrected or set()
@@ -82,96 +87,168 @@ def iter_payload(rows, cfg: dict, ignored: set[str] | None = None,
     music_added = music_added or {}
     dup_dismissed = dup_dismissed or set()
     genremood = genremood or {}
-    # Genre-Vorschlaege unter dieser Schwelle (Prozent) bleiben weg -- bei 400
-    # Stilen haette sonst fast jede Zeile einen langen Schwanz an 1-%-Treffern.
-    min_p = max(0.0, float(cfg.get("genremood_min_percent", 5) or 0)) / 100.0
+    rows = list(rows)
     # Cover-Kennung: gleiche Bilder mit kleiner Abweichung teilen eine Kennung
     # (coverhash.canonical()). Erst alle anmelden, dann zuordnen -- sonst
     # haengt die Gruppierung von der Zeilenreihenfolge ab.
-    rows = list(rows)
     coverhash_mod.register_all(r["cover_hash"] for r in rows)
+    min_p, off_codes = _row_rules(cfg)
     for idx, r in enumerate(rows):
-        flagged = r["verdict"] != classify_mod.VERDICT_OK
-        reasons = []
-        spectrum = []
-        try:
-            tag_issues = json.loads(r["tag_issues"] or "[]")
-        except (TypeError, ValueError):
-            tag_issues = []
-        tag_issues = taganomaly_mod.enabled_issues(tag_issues, cfg)
-        if flagged:
-            try:
-                reasons = json.loads(r["reasons"] or "[]")
-            except (TypeError, ValueError):
-                reasons = []
-            try:
-                spectrum = [p[1] for p in json.loads(r["spectrum"] or "[]")]
-            except (TypeError, ValueError):
-                spectrum = []
-        gm = genremood.get(r["path"]) or {}
-        yield {
-            "i": idx,
-            "p": r["path"],
-            "a": r["artist"] or "",
-            "t": r["title"] or "",
-            "al": r["album"] or "",
-            "aa": r["album_artist"] or "",
-            "cp": r["composer"] or "",
-            "ge": r["genre"] or "",
-            "yr": int(r["year"] or 0),
-            "bp": round(r["bpm"] or 0.0, 1),
-            "ky": r["key"] or "",
-            "kr": r["key_raw"] or "",
-            "cm": r["comment"] or "",
-            "tn": int(r["track_no"] or 0),
-            "tt": int(r["track_total"] or 0),
-            "cv": int(r["has_cover"] or 0),
-            "ch": coverhash_mod.canonical(r["cover_hash"]),
-            "cc": coverhash_mod.placeholder(r["cover_hash"]),
-            "cl": int(r["compilation"] or 0),
-            "v": r["verdict"] or classify_mod.VERDICT_UNKNOWN,
-            "fam": r["codec_family"] or "lossy_mp3",
-            "cd": r["codec"] or "",
-            "kb": r["declared_kbps"] or 0,
-            "mk": r["measured_kbps"] or 0,
-            "co": round((r["cutoff_hz"] or 0) / 1000.0, 2),
-            "st": round(r["steepness_db"] or 0.0, 1),
-            "bw": int(r["is_brickwall"] or 0),
-            "cf": round(r["confidence"] or 0.0, 2),
-            "du": int(r["duration_s"] or 0),
-            "sr": r["sample_rate"] or 44100,
-            "mo": r["bitrate_mode"] or "",
-            "en": r["encoder"] or "",
-            "lp": round((r["lame_lowpass_hz"] or 0) / 1000.0, 1),
-            "lu": round(r["integrated_lufs"] or 0.0, 1),
-            "tp": round(r["true_peak_dbtp"] or 0.0, 1),
-            "lra": round(r["lra_lu"] or 0.0, 1),
-            "sz": int(r["size"] or 0),
-            "hs": r["file_hash"] or "",
-            # Audio-Kennung ohne Tags (media.audio_fingerprint()), fuer die
-            # Duplikatpruefung im Client gekuerzt: 16 Hex-Zeichen = 64 Bit
-            # reichen fuer Gleichheit innerhalb einer Bibliothek.
-            "ah": (r["audio_hash"] or "")[:16],
-            "rs": reasons,
-            "sp": spectrum,
-            "ti": tag_issues,
-            "ig": 1 if r["path"] in ignored else 0,
-            "mc": 1 if r["path"] in corrected else 0,
-            "dd": 1 if r["path"] in dup_dismissed else 0,
-            "rb": 1 if r["path"] in rekordbox else 0,
-            "im": 1 if r["path"] in music_added else 0,
-            "da": int(music_added.get(r["path"]) or 0),
-            "mt": int(r["mtime"] or 0),
-            # Genre-Vorschlaege [[Stil, Prozent], ...] (hoechstens 5),
-            # Energie 1..10 (0 = nicht analysiert), Stimmungen {Name: 0..1}.
-            "gs": [[g, round(p * 100)] for g, p in (gm.get("g") or [])[:5]
-                   if p >= min_p],
-            "eg": round(gm.get("e") or 0.0, 1),
-            "mm": {k: round(v, 2) for k, v in (gm.get("m") or {}).items()},
+        marks = _row_marks(r["path"], ignored, corrected, dup_dismissed, rekordbox, music_added)
+        yield {"i": idx, **_compact(r, genremood.get(r["path"]) or {}, marks, min_p, off_codes)}
+
+
+def _row_rules(cfg: dict) -> tuple[float, frozenset]:
+    """Einstellungen, von denen eine kompakte Zeile abhaengt: Schwelle der
+    Genre-Vorschlaege und abgeschaltete Auffaelligkeiten. Liest _compact()
+    kuenftig eine weitere, gehoert sie hierher (Schluessel des Zeilen-Speichers)."""
+    # Genre-Vorschlaege unter dieser Schwelle (Prozent) bleiben weg -- bei 400
+    # Stilen haette sonst fast jede Zeile einen langen Schwanz an 1-%-Treffern.
+    min_p = max(0.0, float(cfg.get("genremood_min_percent", 5) or 0)) / 100.0
+    return min_p, frozenset(taganomaly_mod.disabled_codes(cfg))
+
+
+def _row_marks(path: str, ignored, corrected, dup_dismissed, rekordbox, music_added) -> tuple:
+    return (int(path in ignored), int(path in corrected), int(path in dup_dismissed),
+            int(path in rekordbox), int(path in music_added), int(music_added.get(path) or 0),
             # Geloeschte Dateien bleiben in der Datenbank, bis aufgeraeumt wird.
-            # Die Oberflaeche soll sie als solche zeigen statt still zu scheitern.
-            "gone": 0 if os.path.isfile(r["path"]) else 1,
-        }
+            0 if os.path.isfile(path) else 1)
+
+
+def _compact(r, gm: dict, marks: tuple, min_p: float, off_codes) -> dict:
+    """Eine Zeile (ohne ihre Nummer 'i'). Alles, was das Ergebnis bestimmt, steht
+    in den Argumenten -- darauf verlaesst sich der Zeilen-Speicher von _baked_rows()."""
+    flagged = r["verdict"] != classify_mod.VERDICT_OK
+    reasons = []
+    spectrum = []
+    try:
+        tag_issues = json.loads(r["tag_issues"] or "[]")
+    except (TypeError, ValueError):
+        tag_issues = []
+    tag_issues = [i for i in tag_issues if i.get("code") not in off_codes]
+    if flagged:
+        try:
+            reasons = json.loads(r["reasons"] or "[]")
+        except (TypeError, ValueError):
+            reasons = []
+        try:
+            spectrum = [p[1] for p in json.loads(r["spectrum"] or "[]")]
+        except (TypeError, ValueError):
+            spectrum = []
+    return {
+        "p": r["path"],
+        "a": r["artist"] or "",
+        "t": r["title"] or "",
+        "al": r["album"] or "",
+        "aa": r["album_artist"] or "",
+        "cp": r["composer"] or "",
+        "ge": r["genre"] or "",
+        "yr": int(r["year"] or 0),
+        "bp": round(r["bpm"] or 0.0, 1),
+        "ky": r["key"] or "",
+        "kr": r["key_raw"] or "",
+        "cm": r["comment"] or "",
+        "tn": int(r["track_no"] or 0),
+        "tt": int(r["track_total"] or 0),
+        "cv": int(r["has_cover"] or 0),
+        "ch": coverhash_mod.canonical(r["cover_hash"]),
+        "cc": coverhash_mod.placeholder(r["cover_hash"]),
+        "cl": int(r["compilation"] or 0),
+        "v": r["verdict"] or classify_mod.VERDICT_UNKNOWN,
+        "fam": r["codec_family"] or "lossy_mp3",
+        "cd": r["codec"] or "",
+        "kb": r["declared_kbps"] or 0,
+        "mk": r["measured_kbps"] or 0,
+        "co": round((r["cutoff_hz"] or 0) / 1000.0, 2),
+        "st": round(r["steepness_db"] or 0.0, 1),
+        "bw": int(r["is_brickwall"] or 0),
+        "cf": round(r["confidence"] or 0.0, 2),
+        "du": int(r["duration_s"] or 0),
+        "sr": r["sample_rate"] or 44100,
+        "mo": r["bitrate_mode"] or "",
+        "en": r["encoder"] or "",
+        "lp": round((r["lame_lowpass_hz"] or 0) / 1000.0, 1),
+        "lu": round(r["integrated_lufs"] or 0.0, 1),
+        "tp": round(r["true_peak_dbtp"] or 0.0, 1),
+        "lra": round(r["lra_lu"] or 0.0, 1),
+        "sz": int(r["size"] or 0),
+        "hs": (r["file_hash"] or "")[:16],
+        # Beide Kennungen dienen dem Client nur zum Vergleich auf Gleichheit
+        # (Duplikate) und sind deshalb auf 16 Hex-Zeichen = 64 Bit gekuerzt.
+        # ah = Audio-Kennung ohne Tags (media.audio_fingerprint()).
+        "ah": (r["audio_hash"] or "")[:16],
+        "rs": reasons,
+        "sp": spectrum,
+        "ti": tag_issues,
+        "ig": marks[0],
+        "mc": marks[1],
+        "dd": marks[2],
+        "rb": marks[3],
+        "im": marks[4],
+        "da": marks[5],
+        "mt": int(r["mtime"] or 0),
+        # Genre-Vorschlaege [[Stil, Prozent], ...] (hoechstens 5),
+        # Energie 1..10 (0 = nicht analysiert), Stimmungen {Name: 0..1}.
+        "gs": [[g, round(p * 100)] for g, p in (gm.get("g") or [])[:5]
+               if p >= min_p],
+        "eg": round(gm.get("e") or 0.0, 1),
+        "mm": {k: round(v, 2) for k, v in (gm.get("m") or {}).items()},
+        # Geloeschte Dateien bleiben in der Datenbank, bis aufgeraeumt wird.
+        # Die Oberflaeche soll sie als solche zeigen statt still zu scheitern.
+        "gone": marks[6],
+    }
+
+
+# ── Eingebackene Zeilen ───────────────────────────────────────────────────
+# Der Report traegt die Zeilen platzsparender als die Endpunkte: Feldnamen
+# einmal, Stilnamen und Stimmungen als Nummern. expandBaked() in app.js macht
+# daraus dieselben Objekte, die iter_payload() liefert.
+#
+# Fertig kodierte Zeilen bleiben im Speicher: nach einer Tag-Aenderung aendert
+# sich EINE von 11.000 Zeilen, gerechnet wurden frueher alle. Der Schluessel
+# umfasst alles, was in die Zeile eingeht.
+_baked: dict[str, tuple[int, str]] = {}
+_baked_rules: tuple | None = None
+# Nummern bleiben ueber die Laufzeit gleich (nur anhaengen), sonst passten die
+# gemerkten Zeilen nicht mehr.
+_style_no: dict[str, int] = {}
+_mood_no: dict[str, int] = {}
+_baked_keys: list[str] = []
+
+
+def _bake_row(item: dict) -> str:
+    global _baked_keys
+    item["gs"] = [n for g, p in item["gs"] for n in (_style_no.setdefault(g, len(_style_no)), p)]
+    item["mm"] = [n for k, v in item["mm"].items()
+                  for n in (_mood_no.setdefault(k, len(_mood_no)), round(v * 100))]
+    if not _baked_keys:
+        _baked_keys = list(item)
+    return _json_for_script(list(item.values()))
+
+
+def _baked_rows(rows: list, cfg: dict, ignored, corrected, rekordbox, music_added,
+                dup_dismissed, genremood_raw: dict[str, tuple]):
+    """Je Zeile der fertige JSON-Text. genremood_raw = db.genremood_raw(), der
+    JSON-Text darin wird nur fuer geaenderte Zeilen gelesen."""
+    global _baked, _baked_rules
+    from . import db as db_mod
+    coverhash_mod.register_all(r["cover_hash"] for r in rows)
+    rules = _row_rules(cfg)
+    known = _baked if _baked_rules == rules else {}
+    fresh: dict[str, tuple[int, str]] = {}
+    for r in rows:
+        path = r["path"]
+        gm = genremood_raw.get(path)
+        marks = _row_marks(path, ignored, corrected, dup_dismissed, rekordbox, music_added)
+        # marshal Version 2: ohne Verweise, gleiche Werte ergeben gleiche Bytes.
+        key = hash(marshal.dumps((tuple(r), gm, marks), 2))
+        hit = known.get(path)
+        if hit is None or hit[0] != key:
+            parsed = db_mod.genremood_parse(gm) if gm else {}
+            hit = (key, _bake_row(_compact(r, parsed, marks, *rules)))
+        fresh[path] = hit
+        yield hit[1]
+    _baked, _baked_rules = fresh, rules
 
 
 def build_csv(rows, cfg: dict, hidden: set[str] | None = None) -> Path:
@@ -242,7 +319,7 @@ def build_html(rows, cfg: dict, ignored: set[str] | None = None,
                playlists: list[dict] | None = None,
                playlist_items: dict[str, list[str]] | None = None,
                dup_dismissed: set[str] | None = None,
-               genremood: dict[str, dict] | None = None,
+               genremood_raw: dict[str, tuple] | None = None,
                user_tags: dict[str, list[str]] | None = None,
                mood_edits: dict[str, list[str]] | None = None) -> Path:
     path = cfgmod.resolve(cfg["report_path"])
@@ -292,13 +369,10 @@ def build_html(rows, cfg: dict, ignored: set[str] | None = None,
         "genreStyles": genremood_mod.style_names(),
     }
 
-    # Gestreamt statt ein Stueck: frueher entstanden die Zeilen als Liste, dann
-    # als ein JSON-String (~10 MB, fuenfmal kopiert beim Escapen) und daraus
-    # das ganze HTML (~12 MB) -- alles gleichzeitig im Speicher. Jetzt wird je
-    # Zeile kodiert und geschrieben. Der Inhalt ist zeichengleich zu
-    # _json_for_script(liste): json.dumps trennt Listenelemente mit ", ".
-    head, rest = _template().split("/*__META__*/null", 1)
-    middle, tail = rest.split("/*__DATA__*/null", 1)
+    # Gestreamt statt ein Stueck: der ganze Report stand frueher mehrfach
+    # gleichzeitig im Speicher.
+    head, rest = _template().split("<!--__META__-->", 1)
+    middle, tail = rest.split("<!--__DATA__-->", 1)
     # Atomar: der Server liefert genau diese Datei aus. Ein direkt
     # geschriebener, halb fertiger Stand (Abbruch mitten im Schreiben, oder
     # ein zweiter Prozess liest gerade) waere eine kaputte Oberflaeche.
@@ -306,18 +380,16 @@ def build_html(rows, cfg: dict, ignored: set[str] | None = None,
         fh.write(head)
         fh.write(_json_for_script(meta))
         fh.write(middle)
-        fh.write("[")
+        fh.write('{"r":[')
+        baked = _baked_rows(rows, cfg, ignored or set(), corrected or set(), rekordbox or set(),
+                            music_added or {}, dup_dismissed or set(), genremood_raw or {})
         sep = ""
-        batch: list[str] = []
-        for item in iter_payload(rows, cfg, ignored, corrected, rekordbox,
-                                 music_added, dup_dismissed, genremood):
-            batch.append(sep + _json_for_script(item))
-            sep = ", "
-            if len(batch) >= 500:
-                fh.write("".join(batch))
-                batch.clear()
-        fh.write("".join(batch))
-        fh.write("]")
+        for batch in itertools.batched(baked, 500):
+            fh.write(sep + ",\n".join(batch))
+            sep = ",\n"
+        # Die Namenslisten stehen hinter den Zeilen: sie wachsen beim Kodieren.
+        fh.write('],"k":' + _json_for_script(_baked_keys) + ',"g":' + _json_for_script(list(_style_no))
+                 + ',"m":' + _json_for_script(list(_mood_no)) + "}")
         fh.write(tail)
     return path
 
@@ -352,7 +424,7 @@ def build_all(conn, cfg: dict, exports: bool = False) -> dict:
     playlists = db_mod.playlists_all(conn)
     playlist_items = db_mod.playlist_items_map(conn)
     dup_dismissed = db_mod.dup_dismissed_paths(conn)
-    genremood = db_mod.genremood_map(conn)
+    genremood_raw = db_mod.genremood_raw(conn)
     user_tags = db_mod.user_tags_map(conn)
     mood_edits = db_mod.mood_edits_map(conn)
     # Ausgeblendete und manuell korrigierte Faelle sind abgehakt und tauchen
@@ -366,7 +438,7 @@ def build_all(conn, cfg: dict, exports: bool = False) -> dict:
     out = {
         "HTML": build_html(rows, cfg, ignored, corrected, rekordbox,
                            music_added, playlists, playlist_items, dup_dismissed,
-                           genremood, user_tags, mood_edits),
+                           genremood_raw, user_tags, mood_edits),
     }
     if exports:
         out["CSV"] = build_csv(rows, cfg, hidden)
@@ -442,8 +514,28 @@ def _template() -> str:
     html = html.replace("<!--__VERSION__-->", f"v{__version__}")
     # Versionsmarke direkt hinter <head> -- is_stale() liest nur den Anfang
     # der Datei und erkennt daran einen Report aus einer anderen Version.
-    html = html.replace("<head>", f"<head>\n{_version_marker()}", 1)
+    html = html.replace("<head>", f"<head>\n{_version_marker()}\n{_script_policy(html)}", 1)
     return html
+
+
+def _script_policy(html: str) -> str:
+    """Inhaltsrichtlinie der Seite selbst: ausgefuehrt werden nur die
+    eingebetteten Skriptbloecke, erkannt an ihrer Pruefsumme. Ein ueber einen
+    Tag, Listennamen oder Online-Vorschlag eingeschleustes <script> oder
+    onclick="..." laeuft damit nicht, selbst wenn das Maskieren irgendwo fehlt.
+
+    Als <meta> statt im Antwort-Header des Servers: gehoert so immer zu genau
+    den Skripten, die in dieser Datei stehen, und gilt auch beim Oeffnen ohne
+    Server. Der Header (server._CSP) gilt zusaetzlich. worker-src, weil der
+    Service Worker sonst unter script-src fiele.
+
+    Folge fuer die Oberflaeche: keine onclick=/onerror=-Attribute im Markup."""
+    hashes = []
+    for block in re.findall(r"<script>(.*?)</script>", html, re.S):
+        digest = base64.b64encode(hashlib.sha256(block.encode("utf-8")).digest()).decode("ascii")
+        hashes.append(f"'sha256-{digest}'")
+    return ('<meta http-equiv="Content-Security-Policy" content="'
+            f"script-src {' '.join(hashes)}; worker-src 'self'\">")
 
 
 def _version_marker() -> str:

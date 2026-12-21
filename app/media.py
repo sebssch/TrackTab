@@ -22,6 +22,7 @@ import numpy as np
 
 from . import ableton as ableton_mod
 from . import config as cfgmod
+from . import errlog
 
 # Homebrew liegt je nach Architektur woanders; beide Orte pruefen.
 _FALLBACK_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
@@ -2748,7 +2749,8 @@ def itunes_lookup(query: str, country: str = "DE", limit: int = 8) -> dict | Non
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             data = _json.loads(resp.read().decode("utf-8"))
-    except Exception:                                # noqa: BLE001
+    except Exception as exc:                                # noqa: BLE001
+        errlog.quiet("media.itunes_lookup", exc)
         return None
 
     results = data.get("results") or []

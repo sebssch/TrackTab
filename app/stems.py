@@ -41,6 +41,7 @@ from pathlib import Path
 import numpy as np
 
 from . import config as cfgmod
+from . import errlog
 from . import media
 
 MODEL_NAME = "htdemucs"
@@ -359,7 +360,8 @@ def _coreml_session():
             providers=[("CoreMLExecutionProvider",
                         dict(_COREML_OPTIONS, ModelCacheDirectory=str(cache))),
                        "CPUExecutionProvider"])
-    except Exception:                                  # noqa: BLE001
+    except Exception as exc:                                  # noqa: BLE001
+        errlog.quiet("stems.coreml_session", exc)
         return None
 
 

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from . import audit_log
 from . import db as db_mod
+from . import errlog
 from . import media
 from . import tags as tags_mod
 
@@ -78,7 +79,8 @@ def fill_missing_covers(conn, cfg: dict, candidate_paths: list[str], reason: str
         data, mime = hit
         try:
             outcome = _store(conn, path, data, mime, reason)
-        except Exception:                                  # noqa: BLE001
+        except Exception as exc:                                  # noqa: BLE001
+            errlog.quiet("coverfill.fill_missing_covers", exc)
             continue
         result[outcome] += 1
         result["written_paths"].append(path)
@@ -120,7 +122,8 @@ def refresh_cached_covers(conn, cfg: dict, reason: str,
             data, mime = hit
             _store(conn, path, data, mime, reason)
             result["updated"] += 1
-        except Exception:                                  # noqa: BLE001
+        except Exception as exc:                                  # noqa: BLE001
+            errlog.quiet("coverfill.refresh_cached_covers", exc)
             continue
     return result
 
@@ -143,7 +146,8 @@ def fill_cover_for_untracked(path: str, title: str, has_cover: bool) -> bool:
         return False
     try:
         hits = media.track_artwork([(path, title)])
-    except Exception:                                      # noqa: BLE001
+    except Exception as exc:                                      # noqa: BLE001
+        errlog.quiet("coverfill.fill_cover_for_untracked", exc)
         return False
     hit = hits.get(path)
     if hit is None:

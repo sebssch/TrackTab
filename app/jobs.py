@@ -18,6 +18,7 @@ from concurrent.futures.process import BrokenProcessPool
 
 from . import config as cfgmod
 from . import db as db_mod
+from . import errlog
 from . import scanner
 from . import tags as tags_mod
 from .analyzer import SPECTRAL_SKIPPED_REASON, analyse_file, blank_row
@@ -398,7 +399,8 @@ def _backfill_audio_hashes(conn, result: dict, report, cancelled) -> None:
                     running[pool.submit(media.audio_fingerprint, p)] = p
         db_mod.set_audio_hashes(conn, done)
         result["audio_hashes_filled"] = sum(1 for h in done.values() if h)
-    except Exception:                                      # noqa: BLE001
+    except Exception as exc:                                      # noqa: BLE001
+        errlog.quiet("jobs.backfill_audio_hashes", exc)
         return
 
 
@@ -415,7 +417,8 @@ def _backfill_keys(conn, result: dict) -> None:
             raw = tags_mod.read_key(p).strip()
             keys[p] = (tags_mod.normalize_key(raw), raw)
         db_mod.set_keys(conn, keys)
-    except Exception:                                      # noqa: BLE001
+    except Exception as exc:                                      # noqa: BLE001
+        errlog.quiet("jobs.backfill_keys", exc)
         return
     result["keys_filled"] = sum(1 for k, _ in keys.values() if k)
 
@@ -428,7 +431,8 @@ def _backfill_cover_hashes(conn, result: dict) -> None:
     try:
         hashes = {p: tags_mod.read_cover_hash(p) for p in db_mod.paths_without_cover_hash(conn)}
         db_mod.set_cover_hashes(conn, hashes)
-    except Exception:                                      # noqa: BLE001
+    except Exception as exc:                                      # noqa: BLE001
+        errlog.quiet("jobs.backfill_cover_hashes", exc)
         return
     result["cover_hashes_filled"] = sum(1 for h in hashes.values() if h)
 
@@ -440,7 +444,8 @@ def _backfill_compilations(conn) -> None:
         flags = {p: tags_mod.read_compilation(p)
                  for p in db_mod.paths_without_compilation(conn)}
         db_mod.set_compilations(conn, flags)
-    except Exception:                                      # noqa: BLE001
+    except Exception as exc:                                      # noqa: BLE001
+        errlog.quiet("jobs.backfill_compilations", exc)
         return
 
 
@@ -474,7 +479,8 @@ def _fill_covers(conn, cfg: dict, result: dict, force: bool = False,
             conn, cfg, candidates, "Scan") if candidates else \
             {"written": 0, "cached": 0}
         updated = coverfill.refresh_cached_covers(conn, cfg, "Scan", only_paths=only)
-    except Exception:                                      # noqa: BLE001
+    except Exception as exc:                                      # noqa: BLE001
+        errlog.quiet("jobs.fill_covers", exc)
         return
     result["covers_filled"] = filled["written"] + filled["cached"]
     result["covers_updated"] = updated["updated"] + updated["removed"]
@@ -501,7 +507,8 @@ def _recheck_tag_issues(conn, cfg: dict, result: dict, enabled: bool) -> None:
     from . import taganomaly as taganomaly_mod
     try:
         stats = taganomaly_mod.recheck_all(conn, cfg)
-    except Exception:                                      # noqa: BLE001
+    except Exception as exc:                                      # noqa: BLE001
+        errlog.quiet("jobs.recheck_tag_issues", exc)
         return
     result["tag_issues_rechecked"] = stats["total"]
 
@@ -716,7 +723,8 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
             if not fields:
                 return
             tags_mod.write_tags(path, fields)
-        except Exception:                                  # noqa: BLE001
+        except Exception as exc:                                  # noqa: BLE001
+            errlog.quiet("jobs.apply", exc)
             return
         audit_log.log("scan-analyse", path, ", ".join(sorted(fields)))
         db_fields = dict(fields)
@@ -734,7 +742,8 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
         if on_tags_written is not None:
             try:
                 on_tags_written(path, dict(fields))
-            except Exception:                              # noqa: BLE001
+            except Exception as exc:                              # noqa: BLE001
+                errlog.quiet("jobs.apply", exc)
                 pass
 
     done = 0

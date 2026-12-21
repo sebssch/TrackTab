@@ -59,8 +59,17 @@ def list_backups(cfg: dict | None = None) -> list[Path]:
                   if p.is_file() and p.name.endswith(_SUFFIXES))
 
 
-def _auto_name() -> str:
-    return time.strftime(_NAME_FMT) + _PACK_EXT
+# Kennzeichen im Namen der Sicherung vor einer Wiederherstellung: sie ist der
+# Rueckweg und darf nicht von der naechsten Sicherung derselben Stunde
+# verdraengt werden (siehe _to_keep(hourly=True)).
+_RESTORE_MARK = "-vor-wiederherstellung"
+
+
+def _auto_name(mark: str = "") -> str:
+    name = time.strftime(_NAME_FMT)
+    if mark:
+        name = name.removesuffix(".db") + mark + ".db"
+    return name + _PACK_EXT
 
 
 def _pack(src: Path, dest: Path) -> None:
@@ -111,7 +120,8 @@ def _db_path(cfg: dict) -> Path:
     return cfgmod.resolve(cfg["db_path"])
 
 
-def create_backup(cfg: dict | None = None, dest: str | Path | None = None) -> Path:
+def create_backup(cfg: dict | None = None, dest: str | Path | None = None,
+                  mark: str = "") -> Path:
     """
     Erstellt einen Snapshot der aktuellen Datenbank per VACUUM INTO.
     Ohne 'dest' landet er gepackt mit Zeitstempel im Namen in backup_dir()
@@ -127,7 +137,7 @@ def create_backup(cfg: dict | None = None, dest: str | Path | None = None) -> Pa
             dest.unlink()
         _vacuum_into(src, dest)
         return dest
-    dest = backup_dir(cfg) / _auto_name()
+    dest = backup_dir(cfg) / _auto_name(mark)
     raw = dest.with_name(f".{dest.name}.vacuum")
     raw.unlink(missing_ok=True)
     try:
@@ -147,7 +157,7 @@ def _vacuum_into(src: Path, dest: Path) -> None:
 
 
 def _to_keep(backups: list[Path], keep: int, keep_days: int,
-             prefix: str = _NAME_PREFIX) -> set[Path]:
+             prefix: str = _NAME_PREFIX, hourly: bool = False) -> set[Path]:
     """Welche Backups bleiben (backups: aelteste zuerst, Namen
     '<prefix>JJJJMMTT-...'). Dieselbe Regel gilt fuer Rekordbox' master.db
     (rekordbox._prune_backups(), eigener prefix).
@@ -157,6 +167,11 @@ def _to_keep(backups: list[Path], keep: int, keep_days: int,
     - dazu je das letzte Backup der juengsten 'keep_days' Tage, an denen es
       ueberhaupt eines gibt.
 
+    hourly=True (quality.db): in der ersten Stufe zaehlt je Stunde nur das
+    letzte. Beim Beenden entsteht immer eines -- wer die App zehnmal in zehn
+    Minuten startet, hatte sonst zehn fast gleiche Staende und keinen von
+    vorhin. Eine Sicherung vor einer Wiederherstellung zaehlt fuer sich.
+
     Die zweite Stufe gibt es, weil bei JEDEM Beenden ein Backup entsteht:
     nach zehn Sitzungen (an einem regen Tag schnell erreicht) waeren sonst
     alle zehn Plaetze mit dem Stand von heute belegt. Faellt ein Schaden erst
@@ -165,7 +180,14 @@ def _to_keep(backups: list[Path], keep: int, keep_days: int,
     Kalendertage -- wer die App einen Monat nicht oeffnet, verliert dadurch
     nichts.
     """
-    kept = set(backups[-keep:]) if keep > 0 else set()
+    young = backups
+    if hourly:
+        last_of_hour: dict[str, Path] = {}
+        for p in backups:                       # aufsteigend: der letzte gewinnt
+            key = p.name if _RESTORE_MARK in p.name else p.name[len(prefix):len(prefix) + 11]
+            last_of_hour[key] = p
+        young = sorted(last_of_hour.values())
+    kept = set(young[-keep:]) if keep > 0 else set()
     if keep_days > 0:
         last_of_day: dict[str, Path] = {}
         for p in backups:                       # aufsteigend: der letzte gewinnt
@@ -182,7 +204,7 @@ def prune_backups(cfg: dict | None = None) -> int:
     cfg = cfg or cfgmod.load()
     backups = list_backups(cfg)
     kept = _to_keep(backups, int(cfg.get("backup_keep", 10)),
-                    int(cfg.get("backup_keep_days", 7)))
+                    int(cfg.get("backup_keep_days", 7)), hourly=True)
     excess = [p for p in backups if p not in kept]
     for p in excess:
         p.unlink(missing_ok=True)
@@ -213,7 +235,8 @@ def backup_on_close(cfg: dict | None = None) -> Path | None:
     auf eins pro Kalendertag begrenzt, weil genau das Schliessen (Server-Stop,
     Cmd+Q/Dock/'/api/quit' der gepackten App) der Zeitpunkt ist, an dem der
     Nutzer den aktuellen Stand gesichert haben will -- auch bei mehreren
-    Sitzungen am selben Tag.
+    Sitzungen am selben Tag. Gleich danach raeumt prune_backups() auf: von
+    mehreren Sicherungen derselben Stunde bleibt die letzte.
     """
     cfg = cfg or cfgmod.load()
     if not _db_path(cfg).exists():
@@ -259,13 +282,13 @@ def restore_backup(source: str | Path, cfg: dict | None = None) -> Path | None:
         safety = None
         if dest.exists():
             try:
-                safety = create_backup(cfg)
+                safety = create_backup(cfg, mark=_RESTORE_MARK)
             except sqlite3.Error:
                 # Die aktuelle Datenbank ist selbst nicht sauber lesbar (z.B.
                 # beschaedigt) -- genau dann darf die Sicherung nicht an einem
                 # VACUUM scheitern. Die Bytes roh (gepackt) aufzuheben ist dann
                 # die einzige Moeglichkeit, den alten Stand zu behalten.
-                safety = backup_dir(cfg) / _auto_name()
+                safety = backup_dir(cfg) / _auto_name(_RESTORE_MARK)
                 _pack(dest, safety)
             prune_backups(cfg)
         os.replace(staged, dest)

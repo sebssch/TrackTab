@@ -8,7 +8,6 @@ import re
 import unicodedata
 from pathlib import Path
 
-from . import config as cfgmod
 
 
 def iter_files(cfg: dict, roots: list[str] | None = None):

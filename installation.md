@@ -10,9 +10,12 @@ This guide describes how to set up TrackTab — in three independent variants. Y
 
 The easiest variant: a ready-packaged app, no terminal needed. The requirement is a Mac with an Apple Silicon processor (M1 or newer) — this variant does not run on an Intel Mac; use section 2 or 3 there.
 
+The app runs from the macOS version it was built on; version 2.5.0 needs **macOS 27**. On an older system use section 3.
+
 1. Double-click the `.dmg` file — a window opens automatically with the app and a shortcut “Applications”.
 2. Drag `TrackTab.app` onto the “Applications” shortcut.
-3. Open `TrackTab.app` in the Applications folder — **once**, right-click it (or two fingers on the trackpad) and choose *Open*, then confirm *Open* again in the dialog. If macOS still shows a security warning, the app must be allowed manually once under **System Settings → Privacy & Security** (button *Open Anyway* next to the notice about TrackTab).
+3. Double-click `TrackTab.app` in the Applications folder. At the **first** start macOS reports that it could not verify the app (it is not signed) — click *Done*, not *Move to Trash*.
+4. Open **System Settings → Privacy & Security**, scroll down and choose *Open Anyway* next to the notice about TrackTab, then confirm. This is only needed once. The former way via right-click → *Open* has not worked since macOS 15.
 
 ffmpeg/ffprobe are already included in this variant — unlike section 2, nothing additional has to be installed.
 
@@ -20,7 +23,7 @@ The BPM/key analysis is included in the app (libsonare), as is the genre/mood an
 
 Your data (database, settings, backups) lives in `~/Library/Application Support/TrackTab/`, not inside the app. What to do after installing is shown in the [quick start](quickstart.md).
 
-**Updating:** TrackTab reports a new version on GitHub at start-up (can be switched off under Settings → Library and appearance → “Check for updates at startup”). To update, quit TrackTab, open the new `.dmg` and drag `TrackTab.app` into “Applications” as above, replacing the existing app. Your data is kept.
+**Updating:** TrackTab reports a new version on GitHub at start-up (can be switched off under Settings → Library and appearance → “Check for updates at startup”). To update, quit TrackTab, open the new `.dmg` and drag `TrackTab.app` into “Applications” as above, replacing the existing app. Your data is kept. macOS may ask for the approval from step 4 again afterwards.
 
 ---
 
@@ -46,7 +49,17 @@ This variant creates a double-clickable app with which you can then use TrackTab
 3. This creates `dist/TrackTab.app` — standalone, without Python, a virtual environment or Homebrew having to be installed on the target computer. In addition, the build creates a shortcut `TrackTab` in `/Applications`.
 4. Start the app by double-click. It automatically finds a free port, starts its own server in the background and opens the report in the default browser.
 
-The bundle is not signed. On someone else’s Mac, a right-click on the app → *Open* helps at the very first start, instead of simply double-clicking it.
+The bundle is not signed. On someone else’s Mac it must be allowed at the first start as in section 1, step 4.
+
+**From which macOS the app runs** is printed at the end of the build and written into the app. It depends on the Python and ffmpeg of the Mac it is built on: Homebrew builds both only for its own macOS version. What it depends on is shown by
+
+```bash
+.venv/bin/python min_macos.py dist/TrackTab.app
+```
+
+For older systems, create a second environment with the Python from python.org, put a static `ffmpeg`/`ffprobe` into `vendor/` and build with `TRACKTAB_VENV=.venv-build ./build_app.sh`.
+
+**Fixed package versions:** the build checks whether the environment matches `requirements.lock` and stops otherwise. Check new versions first, then record them with `.venv/bin/python lock_requirements.py`. `fetch_models.sh` checks the analysis models against `model_checksums.txt`.
 
 An own build uses a data folder of its own (`TrackTab-Build` instead of `TrackTab` under `~/Library/Application Support/`) and its own port range — even when started via the shortcut in `/Applications`. It therefore runs independently of and at the same time as a version installed via .dmg (see above), with its own, initially empty library.
 
