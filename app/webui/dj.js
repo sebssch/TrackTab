@@ -1138,7 +1138,7 @@ async function djWatchVocals() {
   if (DJ_VOCALS_WATCH) return;
   DJ_VOCALS_WATCH = true;
   const pt = progressToast(t("vocals.running"), {indeterminate: true});
-  let s = null, seen = 0;
+  let s = null, seen = 0, lost = null;
   const markBusy = cur => {
     if (DJ && !DJ.closed) {
       const busy = cur === DJ.path;
@@ -1147,7 +1147,7 @@ async function djWatchVocals() {
   };
   try {
     for (;;) {
-      try { s = await (await fetch("/api/vocals/status")).json(); } catch (_) { break; }
+      try { s = await fetchStatus("/api/vocals/status"); } catch (err) { lost = err; break; }
       if (s.total) {
         const label = s.phase === "prepare" ? t("vocals.preparing")
           : t("vocals.progress", {done: s.done, total: s.total});
@@ -1164,7 +1164,7 @@ async function djWatchVocals() {
     DJ_VOCALS_WATCH = false;
     markBusy("");
   }
-  if (!s) { pt.fail(t("vocals.failed", {error: "—"})); return; }
+  if (lost) { pt.fail(t("vocals.failed", {error: lost.message})); return; }
   if (s.error) { pt.fail(t("vocals.failed", {error: s.error})); return; }
   const parts = [t("vocals.done", {count: s.measured})];
   if (s.skipped) parts.push(t("vocals.skipped", {count: s.skipped}));

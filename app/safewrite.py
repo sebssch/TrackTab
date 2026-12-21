@@ -91,9 +91,12 @@ def _unlink(path: str) -> None:
 
 
 def _drop(entry: dict) -> None:
-    # Reihenfolge: ohne Vermerk waere eine liegengebliebene Kopie herrenlos.
+    # Ohne Vermerk waere eine liegengebliebene Kopie herrenlos: er faellt erst,
+    # wenn sie nachweislich weg ist. Bei abgezogener Platte (samt Ordner) raeumt
+    # recover() spaeter auf.
     _unlink(entry["clone"])
-    _unlink(entry["note"])
+    if not os.path.lexists(entry["clone"]) and os.path.isdir(os.path.dirname(entry["clone"])):
+        _unlink(entry["note"])
 
 
 def _restore(entry: dict) -> None:
@@ -107,10 +110,12 @@ def _restore(entry: dict) -> None:
 
 
 def _changed(entry: dict) -> bool:
+    """Nicht lesbar (Platte mitten im Schreiben abgezogen) zaehlt als geaendert:
+    "unveraendert" verwuerfe Kopie und Vermerk, die Datei bliebe beschaedigt."""
     try:
         st = os.stat(entry["path"])
     except OSError:
-        return False
+        return True
     return (st.st_size, st.st_mtime_ns) != (entry["size"], entry["mtime_ns"])
 
 

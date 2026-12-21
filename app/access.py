@@ -11,8 +11,8 @@ Schluessel liegt in <Datenordner>/access.key, lesbar nur fuer das eigene Konto,
 und wird zu einem dauerhaften Cookie. Zwei Wege dorthin:
 
   - Die App oeffnet die Seite selbst: Einmal-Kennung in der Adresse (with_key(),
-    60 s gueltig, einmal benutzbar -- Programmargumente sind auf macOS fuer
-    andere Konten sichtbar, der Schluessel selbst darf dort nie stehen).
+    60 s gueltig, einmal benutzbar). Sie darf nie in Programmargumenten stehen,
+    die sind auf macOS fuer andere Konten sichtbar -- deshalb open_browser().
   - Jeder andere Browser (Lesezeichen, Web-App im Dock): Sperrseite, "Zugriff
     anfragen", Rueckfrage als macOS-Fenster mit einer Zahl zum Vergleichen.
 
@@ -29,7 +29,6 @@ import secrets
 import subprocess
 import threading
 import time
-from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -93,7 +92,9 @@ _LOCK = threading.Lock()
 
 def with_key(url: str) -> str:
     """Adresse zum Oeffnen im Browser. Auch aus einem zweiten Prozess (erneuter
-    Doppelklick auf die App): beide kennen dieselbe Schluesseldatei."""
+    Doppelklick auf die App): beide kennen dieselbe Schluesseldatei. Erst
+    erzeugen, wenn wirklich geoeffnet wird, und nie als Programmargument
+    weitergeben (open_browser(), macapp._run_script())."""
     stamp = f"{int(time.time()) + _KEY_TTL_S}-{secrets.token_hex(8)}"
     return f"{url}?{urlencode({'k': f'{stamp}-{_sign("k" + stamp)}'})}"
 
@@ -113,6 +114,44 @@ def redeem(value: str) -> bool:
     return True
 
 
+def open_browser(url: str, app_path: str | None = None) -> None:
+    """Oeffnet url mit Einmal-Kennung im angegebenen Programm, sonst im
+    Standardbrowser. Laeuft im eigenen Prozess ueber NSWorkspace statt ueber
+    'open <adresse>', dort stuende die Kennung in den Programmargumenten. Geht
+    das nicht (kein pyobjc), wird ohne Kennung geoeffnet: ein schon
+    freigegebener Browser kommt hinein, jeder andere sieht die Sperrseite."""
+    if not _open_in_process(with_key(url), app_path):
+        from . import media
+        media.open_url(url, app_path)
+
+
+def _open_in_process(url: str, app_path: str | None) -> bool:
+    try:
+        import AppKit
+        import Foundation
+        ws = AppKit.NSWorkspace.sharedWorkspace()
+        target = Foundation.NSURL.URLWithString_(url)
+        app = (Foundation.NSURL.fileURLWithPath_(app_path) if app_path
+               else ws.URLForApplicationToOpenURL_(target))
+        if app is None:
+            return False
+        done, failed = threading.Event(), []
+
+        def finished(_app, error) -> None:
+            if error is not None:
+                failed.append(error)
+            done.set()
+
+        ws.openURLs_withApplicationAtURL_configuration_completionHandler_(
+            [target], app, AppKit.NSWorkspaceOpenConfiguration.configuration(), finished)
+        # Ohne Antwort in der Zeit gilt es als geoeffnet: ein kalt startender
+        # Browser braucht laenger, ein zweiter Tab waere dann falsch.
+        done.wait(10)
+        return not failed
+    except Exception:                                    # noqa: BLE001
+        return False
+
+
 # ── Cookie ────────────────────────────────────────────────────────────────
 
 def _cookie_name(port: int) -> str:
@@ -129,14 +168,15 @@ def cookie_header(port: int) -> str:
 
 
 def allowed(cookie: str | None, port: int) -> bool:
-    if not cookie:
-        return False
-    try:
-        morsel = SimpleCookie(cookie).get(_cookie_name(port))
-    except CookieError:
-        return False
-    return morsel is not None and hmac.compare_digest(
-        morsel.value.encode("utf-8"), _sign("cookie").encode("ascii"))
+    # Nicht http.cookies.SimpleCookie: Cookies gelten je Rechnername, hier
+    # stehen also auch die anderer Dienste auf 127.0.0.1. Ein einziger Wert, den
+    # es nicht lesen kann (JSON, Leerzeichen, Umlaut), verwirft dort alle anderen.
+    want = _sign("cookie").encode("ascii")
+    for part in (cookie or "").split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == _cookie_name(port) and hmac.compare_digest(value.strip().encode("utf-8"), want):
+            return True
+    return False
 
 
 # ── Anfrage ueber die Sperrseite ──────────────────────────────────────────
@@ -208,10 +248,13 @@ def status(request_id: str) -> str:
 
 # Eigenstaendige Seite wie die Offline-Seite in sw.js: die Oberflaeche (und mit
 # ihr das Sprachdaten-System) steckt im Report, den es hier noch nicht gibt.
+# LOCKED_TITLE = Anfang ihres Titels in jeder Sprache: daran erkennt macapp.py
+# einen Tab, der zwar offen, aber gesperrt ist.
+LOCKED_TITLE = "TrackTab ("
 LOCKED_HTML = """<!DOCTYPE html>
 <html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TrackTab</title>
+<title>TrackTab (locked)</title>
 <link rel="icon" href="/icon-192.png">
 <link rel="manifest" href="/manifest.json">
 <style>
@@ -256,6 +299,7 @@ LOCKED_HTML = """<!DOCTYPE html>
     busy: "Not possible right now. Please try again in half a minute.",
   };
   document.documentElement.lang = de ? "de" : "en";
+  if (de) document.title = "TrackTab (gesperrt)";
   const $ = id => document.getElementById(id);
   for (const id of ["title", "text", "ask"]) $(id).textContent = T[id];
   const done = msg => { $("state").textContent = msg; $("number").hidden = true; $("ask").disabled = false; };

@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import subprocess
 import threading
-import webbrowser
 from pathlib import Path
 
 from . import access
@@ -36,56 +35,51 @@ _CHROMIUM_BUNDLE_IDS = {
     "com.vivaldi.Vivaldi", "org.chromium.Chromium",
 }
 
+# Ergebnis beider Skripte: "none" (kein Tab), "open" (Tab nach vorn geholt) oder
+# "locked" (Tab nach vorn geholt, zeigt die Sperrseite). Ist fresh nicht leer,
+# wird ein gesperrter Tab dorthin geschickt.
 _SAFARI_FOCUS_SCRIPT = '''
+set targetURL to {url}
+set freshURL to {fresh}
 tell application "Safari"
-    set targetURL to {url}
-    set foundTab to missing value
-    set foundWin to missing value
     repeat with w in windows
         repeat with t in tabs of w
             if (URL of t as string) starts with targetURL then
-                set foundTab to t
-                set foundWin to w
-                exit repeat
+                set isLocked to (name of t as string) starts with {locked}
+                if isLocked and freshURL is not "" then set URL of t to freshURL
+                set current tab of w to t
+                set index of w to 1
+                activate
+                if isLocked then return "locked"
+                return "open"
             end if
         end repeat
-        if foundTab is not missing value then exit repeat
     end repeat
-    if foundTab is missing value then
-        open location {fresh}
-    else
-        set current tab of foundWin to foundTab
-        set index of foundWin to 1
-    end if
-    activate
 end tell
+return "none"
 '''
 
 _CHROMIUM_FOCUS_SCRIPT = '''
+set targetURL to {url}
+set freshURL to {fresh}
 tell application {app}
-    set targetURL to {url}
-    set foundWin to missing value
-    set foundIdx to 0
     repeat with w in windows
         set idx to 0
         repeat with t in tabs of w
             set idx to idx + 1
             if (URL of t as string) starts with targetURL then
-                set foundWin to w
-                set foundIdx to idx
-                exit repeat
+                set isLocked to (title of t as string) starts with {locked}
+                if isLocked and freshURL is not "" then set URL of t to freshURL
+                set active tab index of w to idx
+                set index of w to 1
+                activate
+                if isLocked then return "locked"
+                return "open"
             end if
         end repeat
-        if foundWin is not missing value then exit repeat
     end repeat
-    if foundWin is missing value then
-        open location {fresh}
-    else
-        set active tab index of foundWin to foundIdx
-        set index of foundWin to 1
-    end if
-    activate
 end tell
+return "none"
 '''
 
 
@@ -125,6 +119,17 @@ def _bundle_id_for_path(app_path: str) -> tuple[str, str] | None:
     return bundle_id, name
 
 
+def _run_script(script: str) -> str:
+    """Ausgabe von osascript, "" bei einem Fehler. Das Skript geht ueber die
+    Standardeingabe: Programmargumente sieht jedes Benutzerkonto des Mac."""
+    try:
+        res = subprocess.run(["osascript", "-"], input=script.encode("utf-8"),
+                             capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return res.stdout.decode("utf-8", "replace").strip() if res.returncode == 0 else ""
+
+
 def _focus_or_open(url: str) -> None:
     """
     Bringt einen bereits offenen Tab mit dieser Adresse nach vorn statt
@@ -139,45 +144,34 @@ def _focus_or_open(url: str) -> None:
     Systemstandards -- fuer diesen wird ebenfalls per Bundle-ID geprueft,
     ob sich ein Tab fokussieren laesst.
 
-    Neu geoeffnet wird mit Einmal-Kennung (access.with_key()), gesucht nach
-    der schlichten Adresse.
+    Eine Einmal-Kennung (access.with_key()) entsteht nur, wenn sie auch
+    eingeloest wird: fuer einen neuen Tab oder fuer einen offenen, der die
+    Sperrseite zeigt. Sonst laege sie 60 s lang ungenutzt herum.
     """
-    fresh = access.with_key(url)
     configured = media.browser_path()
-    info = None
-    if configured:
-        try:
-            info = _bundle_id_for_path(configured)
-        except Exception:                                 # noqa: BLE001
-            info = None
-        if info is None:
-            media.open_url(fresh, configured)
-            return
-    else:
-        try:
-            info = _default_browser()
-        except Exception:                                 # noqa: BLE001
-            pass
-        if info is None:
-            webbrowser.open(fresh)
-            return
-    bundle_id, app_name = info
-    if bundle_id == "com.apple.Safari":
-        script = _SAFARI_FOCUS_SCRIPT.format(
-            url=_as_literal(url), fresh=_as_literal(fresh))
-    elif bundle_id in _CHROMIUM_BUNDLE_IDS:
-        script = _CHROMIUM_FOCUS_SCRIPT.format(
-            app=_as_literal(app_name), url=_as_literal(url), fresh=_as_literal(fresh))
-    else:
-        media.open_url(fresh, configured) if configured else webbrowser.open(fresh)
-        return
     try:
-        result = subprocess.run(["osascript", "-e", script],
-                                capture_output=True, timeout=10)
-        if result.returncode != 0:
-            media.open_url(fresh, configured) if configured else webbrowser.open(fresh)
-    except (OSError, subprocess.SubprocessError):
-        media.open_url(fresh, configured) if configured else webbrowser.open(fresh)
+        info = _bundle_id_for_path(configured) if configured else _default_browser()
+    except Exception:                                     # noqa: BLE001
+        info = None
+    bundle_id, app_name = info or ("", "")
+    if bundle_id == "com.apple.Safari":
+        template = _SAFARI_FOCUS_SCRIPT
+    elif bundle_id in _CHROMIUM_BUNDLE_IDS:
+        template = _CHROMIUM_FOCUS_SCRIPT
+    else:
+        access.open_browser(url, configured)
+        return
+
+    def focus(fresh: str) -> str:
+        return _run_script(template.format(
+            app=_as_literal(app_name), url=_as_literal(url), fresh=_as_literal(fresh),
+            locked=_as_literal(access.LOCKED_TITLE)))
+
+    found = focus("")
+    if found == "locked":
+        found = focus(access.with_key(url))
+    if found not in ("open", "locked"):
+        access.open_browser(url, configured)
 
 
 def available() -> bool:

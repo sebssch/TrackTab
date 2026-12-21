@@ -538,7 +538,7 @@ def _genremood_plan(conn, cfg: dict, force: bool = False,
     # Gemeinsames Laengenlimit beider Analysen.
     max_seconds = float(cfg.get("bpmkey_max_minutes") or 10) * 60
     gm_order = db_mod.paths_needing_genremood(
-        conn, max_seconds, genremood.ANALYSIS_VERSION, force) if gm_ok else []
+        conn, genremood.MIN_SECONDS, max_seconds, genremood.ANALYSIS_VERSION, force) if gm_ok else []
     if paths is not None:
         gm_order = [p for p in gm_order if p in paths]
     as_set = force or paths is not None
@@ -560,7 +560,7 @@ def _genremood_plan(conn, cfg: dict, force: bool = False,
             need[flag] = True
             every[flag] = as_set and mode == "yes"
     bk_todo = set(db_mod.paths_needing_bpmkey(
-        conn, max_seconds, need["bpm"], need["key"], every["bpm"], every["key"])) \
+        conn, bpmkey.MIN_SECONDS, max_seconds, need["bpm"], need["key"], every["bpm"], every["key"])) \
         if (need["bpm"] or need["key"]) else set()
     if paths is not None:
         bk_todo &= paths
@@ -622,6 +622,9 @@ def _keep_switched_off(conn, cfg: dict, path: str, gm: dict) -> dict:
     return out
 
 
+_MAX_ERRORS = 200
+
+
 def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
                        report, cancelled, force: bool = False,
                        on_tags_written=None, paths: set[str] | None = None,
@@ -653,6 +656,8 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
     result["genremood_failed"] = 0
     result["bpmkey_done"] = 0
     result["bpmkey_failed"] = 0
+    # [{"path", "error"}] fuer die Fehlerliste der Oberflaeche, hoechstens _MAX_ERRORS.
+    result["analysis_errors"] = []
     result["tags_written"] = 0
     if not enabled:
         return
@@ -673,12 +678,14 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
 
     def measure(path):
         gm = bk = None
-        gm_err = bk_err = False
+        gm_err = bk_err = None
         if path in gm_todo:
             try:
                 gm = genremood.restrict(genremood.analyse(path, max_seconds), cfg)
-            except Exception:                              # noqa: BLE001
-                gm_err = True
+            except genremood.TooLongError:
+                pass
+            except Exception as exc:                       # noqa: BLE001
+                gm_err = exc
         if path in bk_todo:
             try:
                 bk = bpmkey.analyse(path, max_seconds,
@@ -686,8 +693,8 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
                                     cfg.get("measure_key", True))
             except bpmkey.TooLongError:
                 pass
-            except Exception:                              # noqa: BLE001
-                bk_err = True
+            except Exception as exc:                       # noqa: BLE001
+                bk_err = exc
         return path, gm, bk, gm_err, bk_err
 
     def apply(path, gm, bk):
@@ -759,8 +766,16 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
                     result["genremood_done"] += 1
                 if bk is not None:
                     result["bpmkey_done"] += 1
-                result["genremood_failed"] += int(gm_err)
-                result["bpmkey_failed"] += int(bk_err)
+                result["genremood_failed"] += int(gm_err is not None)
+                result["bpmkey_failed"] += int(bk_err is not None)
+                for name, exc in (("Genre & Stimmung", gm_err), ("BPM & Tonart", bk_err)):
+                    if exc is None:
+                        continue
+                    text = f"{name}: {str(exc) or type(exc).__name__}"
+                    # Eine Zeile je Datei ohne Traceback: die Liste ist gekappt, das Protokoll nicht.
+                    errlog.log(f"Analyse {path}: {text}")
+                    if len(result["analysis_errors"]) < _MAX_ERRORS:
+                        result["analysis_errors"].append({"path": path, "error": text})
                 apply(path, gm, bk)
                 report(done, total, label)
             if cancelled():
@@ -815,19 +830,23 @@ class ScanJob:
         self._cancel = False
         self.state: dict = {"running": False, "done": 0, "total": 0,
                             "phase": "bereit", "started": 0.0,
-                            "finished": None, "error": ""}
+                            "finished": None, "error": "", "followup": False}
 
     def is_running(self) -> bool:
         return bool(self._thread and self._thread.is_alive())
 
-    def start(self, cfg: dict, **kwargs) -> bool:
+    def start(self, cfg: dict, followup: bool = False, **kwargs) -> bool:
+        """followup=True: nach dem Scan arbeitet der Aufrufer noch nach (Report
+        bauen, server._after_scan()) und setzt state["followup"] am Ende selbst
+        zurueck. Bis dahin fragt die Oberflaeche weiter -- sonst saehe sie
+        einen Fehler dabei nie."""
         with self._lock:
             if self.is_running():
                 return False
             self._cancel = False
             self.state = {"running": True, "done": 0, "total": 0,
                           "phase": "suchen", "started": time.time(),
-                          "finished": None, "error": ""}
+                          "finished": None, "error": "", "followup": followup}
             self._thread = threading.Thread(
                 target=self._run, args=(cfg,), kwargs=kwargs, daemon=True)
             self._thread.start()
@@ -845,8 +864,11 @@ class ScanJob:
             self.state["finished"] = result
             self.state["phase"] = "abgebrochen" if result["cancelled"] else "fertig"
         except Exception as exc:                     # noqa: BLE001
-            self.state["error"] = str(exc)
+            # Nie leer: ein MemoryError hat keinen Text, die Oberflaeche hielte
+            # den Scan sonst fuer noch laufend.
+            self.state["error"] = str(exc) or type(exc).__name__
             self.state["phase"] = "fehler"
+            errlog.log("Scan", exc)
         finally:
             self.state["running"] = False
 

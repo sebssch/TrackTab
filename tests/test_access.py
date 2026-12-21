@@ -12,7 +12,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
-from app import access, desktop, server
+from app import access, desktop, macapp, server
 
 
 class Access(unittest.TestCase):
@@ -90,6 +90,15 @@ class Access(unittest.TestCase):
         self.assertEqual(self.call("/api/ignored", cookie=self.cookie()[:-1] + "x")[0], 401)
         self.assertEqual(self.call("/api/ignored", cookie=f"tracktab_{self.port + 1}=" + self.cookie().split("=")[1])[0], 401)
 
+    def test_foreign_cookies_do_not_lock_out(self):
+        # Cookies gelten je Rechnername: andere Dienste auf 127.0.0.1 stehen mit in der Zeile.
+        for other in ('prefs={"a":"b"}', "name=J\u00f6rg", "a=b c", "flag", "=x", 'q="offen'):
+            for line in (f"{other}; {self.cookie()}", f"{self.cookie()}; {other}"):
+                with self.subTest(line=other):
+                    self.assertTrue(access.allowed(line, self.port))
+        self.assertFalse(access.allowed(f"x{self.cookie()}", self.port))
+        self.assertFalse(access.allowed(None, self.port))
+
     def test_cookie_does_not_replace_origin_check(self):
         for kw in ({"origin": "http://127.0.0.1:3000"}, {"host": "boese.example"}):
             self.assertEqual(self.call("/api/ignore", "POST", self.cookie(), {}, **kw)[0], 403)
@@ -104,6 +113,37 @@ class Access(unittest.TestCase):
         self.assertNotIn("Set-Cookie", self.call("/tracktab.html?k=1-2-3")[1])
         with mock.patch.object(access, "_KEY_TTL_S", -5):
             self.assertNotIn("Set-Cookie", self.call(access.with_key("/tracktab.html"))[1])
+
+    def test_page_title_shows_lock(self):
+        # Daran erkennt macapp._focus_or_open() einen gesperrten Tab.
+        self.assertIn(f"<title>{access.LOCKED_TITLE}", self.call("/tracktab.html")[2])
+
+    def focus(self, *answers, browser=("com.apple.Safari", "Safari")):
+        """_focus_or_open() mit vorgegebenen Antworten von osascript."""
+        runs = [mock.Mock(returncode=0, stdout=a.encode()) for a in answers]
+        with mock.patch.object(macapp.media, "browser_path", return_value=None), \
+             mock.patch.object(macapp, "_default_browser", return_value=browser), \
+             mock.patch.object(macapp.subprocess, "run", side_effect=runs) as run, \
+             mock.patch.object(access, "with_key", return_value="http://x/?k=geheim") as key, \
+             mock.patch.object(access, "_open_in_process", return_value=True) as opened:
+            macapp._focus_or_open("http://x/")
+        for c in run.call_args_list:
+            self.assertNotIn("geheim", " ".join(c.args[0]))
+        return [b"geheim" in c.kwargs["input"] for c in run.call_args_list], key.call_count, opened.call_count
+
+    def test_key_only_when_needed(self):
+        for browser in (("com.apple.Safari", "Safari"), ("com.google.Chrome", "Google Chrome")):
+            with self.subTest(browser[1]):
+                self.assertEqual(self.focus("open", browser=browser), ([False], 0, 0))
+                self.assertEqual(self.focus("locked", "locked", browser=browser), ([False, True], 1, 0))
+                self.assertEqual(self.focus("none", browser=browser), ([False], 1, 1))
+        self.assertEqual(self.focus(browser=("org.mozilla.firefox", "Firefox")), ([], 1, 1))
+
+    def test_fallback_opens_without_key(self):
+        with mock.patch.object(access, "_open_in_process", return_value=False), \
+             mock.patch.object(macapp.media, "open_url") as plain:
+            access.open_browser("http://x/", "/Applications/B.app")
+        plain.assert_called_once_with("http://x/", "/Applications/B.app")
 
     def test_key_file_is_private(self):
         access._sign("x")

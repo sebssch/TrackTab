@@ -79,6 +79,43 @@ const tests = {
       {i: 1, p: "/b", gs: [], eg: 0, mm: {}}]);
   },
 
+  "Shuffle: von Hand Gesetztes behaelt seinen Platz"() {
+    const noop = () => {};
+    // Zeilen 1-3 vom Interpreten des laufenden Tracks, 4-6 von anderen.
+    const run = body => load({localStorage: {setItem: noop, getItem: () => null, removeItem: noop},
+      renderPlayerBar: noop, renderQueuePopup: noop}, `() => {
+        const row = (i, a) => ({i, a, t: "Titel " + "abcdefg"[i].repeat(9), p: "/" + i});
+        const all = [row(0, "A"), row(1, "A"), row(2, "A"), row(3, "A"), row(4, "B"), row(5, "C"), row(6, "D")];
+        queueState = {current: all[0], currentSrc: "ctx", tracks: [], history: [], shuffle: true};
+        const ctx = queueState.ctx = {all, idx: new Map(all.map(r => [r.i, r.i])), done: new Set([0]),
+          rest: all.slice(1), pin: new Set(), posRow: all[0]};
+        const take = () => takeFromContext().i;
+        ${body}
+      }`);
+    assert.equal(run("return take()"), 4, "gestreut: anderer Interpret zuerst");
+    assert.equal(run("reorderQueue('c', 2, 0); return take()"), 3, "auf Platz 1 gezogen");
+    same(run("reorderQueue('c', 2, 1); return [take(), take()]"), [1, 3], "Platz 2 bleibt Platz 2");
+    assert.equal(run("queueState.current = all[4]; ctx.rest = [all[2], all[5]]; ctx.done = new Set([4]); "
+      + "requeueCurrent(); queueState.current = {...all[4], i: 9}; return take()"), 4, "Zurueck, dann Naechster");
+    assert.equal(run("reorderQueue('c', 2, 0); rebuildContextRest(); return ctx.pin.size"), 0, "neu gemischt");
+  },
+
+  async "Statusabfrage uebersteht Aussetzer"() {
+    const run = answers => load({answers, setTimeout: f => f(), t: k => k,
+      fetch: async () => {
+        const a = answers.length > 1 ? answers.shift() : answers[0];
+        if (!a) throw new TypeError("Load failed");
+        return {json: async () => a};
+      }}, `() => {
+        // load() holt fehlende Namen nur synchron nach, deshalb hier vorab nennen.
+        void [fetchStatus, STATUS_RETRY_MS];
+        return fetchStatus("/x").then(d => d.done, e => e.message);
+      }`);
+    assert.equal(await run([null, null, {ok: true, done: 7}]), 7);
+    assert.equal(await run([null]), "scan.lost_connection", "nie als fertig melden");
+    assert.equal(await run([{ok: false, error: "gesperrt"}]), "gesperrt");
+  },
+
   "Uebersetzungen: gleiche Schluessel und Platzhalter"() {
     const table = f => vm.runInNewContext(read(f) + `;${f.includes("de") ? "I18N_DE" : "I18N_EN"}`);
     const de = table("i18n/de.js"), en = table("i18n/en.js");
@@ -100,8 +137,10 @@ const tests = {
   },
 };
 
-let failed = 0;
-for (const [name, fn] of Object.entries(tests)) {
-  try { fn(); console.log("ok   " + name); } catch (e) { failed++; console.log("FEHLER " + name + "\n" + (e.stack || e)); }
-}
-process.exit(failed ? 1 : 0);
+(async () => {
+  let failed = 0;
+  for (const [name, fn] of Object.entries(tests)) {
+    try { await fn(); console.log("ok   " + name); } catch (e) { failed++; console.log("FEHLER " + name + "\n" + (e.stack || e)); }
+  }
+  process.exit(failed ? 1 : 0);
+})();

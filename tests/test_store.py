@@ -4,7 +4,7 @@ import re
 import unittest
 from unittest import mock
 
-from app import audit_log, backup, config, db, errlog, report
+from app import audit_log, backup, bpmkey, config, db, errlog, genremood, report
 from tests import BASE
 
 BEATS = [[i * 468.75, i % 4 + 1] for i in range(800)]
@@ -54,6 +54,16 @@ class Store(unittest.TestCase):
         self.assertEqual(db.get_phrases(self.conn, "/a")["beats"], BEATS)
         self.assertEqual((db.pack_old_grids(self.conn), db.pack_old_grids(self.conn)), (1, 0))
         self.assertEqual(db.get_phrases(self.conn, "/a")["beats"], BEATS)
+
+    def test_scan_skips_snippets_and_long_mixes(self):
+        """Was die Analyse ohnehin ablehnt, darf nicht als "ohne Daten" gelten."""
+        for path, seconds in (("/kurz", 1.5), ("/track", 200.0), ("/mix", 4000.0)):
+            add_track(self.conn, path, duration_s=seconds)
+        for force in (False, True):
+            self.assertEqual(db.paths_needing_genremood(
+                self.conn, genremood.MIN_SECONDS, 600, "v", force), ["/track"])
+            self.assertEqual(db.paths_needing_bpmkey(
+                self.conn, bpmkey.MIN_SECONDS, 600, True, True, force, force), ["/track"])
 
     def test_damaged_grid_counts_as_empty(self):
         self.save_phrases("/a", BEATS)

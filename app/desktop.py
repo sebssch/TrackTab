@@ -192,7 +192,7 @@ def main() -> int:
             if macapp.available():
                 macapp._focus_or_open(url)
             else:
-                media.open_url(access.with_key(url), media.browser_path())
+                access.open_browser(url, media.browser_path())
         return 0
 
     if not ensure_tools():

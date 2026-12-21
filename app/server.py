@@ -10372,7 +10372,7 @@ class _Handler(BaseHTTPRequestHandler):
         Freigabe: nur Pfade, die NEW_FILES gerade listet (wie _PickedPaths fuer
         die Dateiauswahl) -- sonst liesse sich jede Datei des Kontos in die
         Datenbank und damit ueber /api/audio lesbar machen. Laeuft ein Scan,
-        409 (der nimmt sie ohnehin mit). Alles Externe ohne Lock."""
+        409 (der Client nimmt die uebrigen danach auf). Alles Externe ohne Lock."""
         try:
             payload = json.loads(self._body(1_000_000).decode("utf-8"))
             wanted = [str(p) for p in payload.get("paths") or []]
@@ -10441,7 +10441,10 @@ class _Handler(BaseHTTPRequestHandler):
                     cfg, known, parts,
                     on_tags_written=lambda path, fields: _scan_tags_written(cfg, path, fields))
             except Exception as exc:                 # noqa: BLE001
-                analysis = {"error": str(exc)}
+                errlog.log("Neue Dateien: Analyse", exc)
+                text = str(exc) or type(exc).__name__
+                analysis = {"genremood_failed": len(known),
+                            "analysis_errors": [{"path": p, "error": text} for p in known]}
         # Music.app: was dort fehlt, hinzufuegen (Nutzervorgabe: immer, wenn
         # Music.app eingerichtet ist). Gekaufte Tracks stehen schon drin.
         final = {p: p for p in known}
@@ -10587,6 +10590,7 @@ class _Handler(BaseHTTPRequestHandler):
                     "analysed": analysis.get("tags_written", 0),
                     "analysis_failed": analysis.get("bpmkey_failed", 0)
                     + analysis.get("genremood_failed", 0),
+                    "analysis_errors": analysis.get("analysis_errors", []),
                     "rekordbox": {"running": rekordbox_running}})
 
     def _ingest_drop_music_copy(self, cfg: dict, old: str, new: str) -> bool:
@@ -11900,6 +11904,7 @@ class _Handler(BaseHTTPRequestHandler):
             # Neue Dateien nimmt nur "Neue Dateien" auf (/api/new-files/ingest),
             # der Scan merkt sie vor (_after_scan()) -- eine Kette fuer alle Wege.
             defer_new=True,
+            followup=True,
         )
         if not started:
             self._fail("Scan konnte nicht gestartet werden", 409)
@@ -11934,10 +11939,24 @@ class _Handler(BaseHTTPRequestHandler):
         return True
 
     def _after_scan(self, cfg: dict) -> None:
-        """Wartet auf das Ende des Scans und backt den Report neu."""
-        while SCAN.is_running():
+        """Wartet auf das Ende des Scans und backt den Report neu. Bis dahin steht
+        state["followup"], damit die Oberflaeche weiter nachfragt und einen
+        Fehler hier noch anzeigt."""
+        state = SCAN.state                    # ein naechster Scan bekommt ein neues dict
+        while state["running"] or (state is SCAN.state and SCAN.is_running()):
             time.sleep(0.4)
-        result = SCAN.state.get("finished") or {}
+        try:
+            if not state["error"]:
+                state["phase"] = "ansicht aktualisieren"
+            self._scan_followup(cfg, state)
+        except Exception as exc:                     # noqa: BLE001
+            errlog.log("scan: Nacharbeit", exc)
+            state["error"] = state["error"] or str(exc) or type(exc).__name__
+        finally:
+            state["followup"] = False
+
+    def _scan_followup(self, cfg: dict, state: dict) -> None:
+        result = state.get("finished") or {}
         try:
             NEW_FILES.add_found(result.get("deferred_new") or [])
         except Exception as exc:                     # noqa: BLE001
@@ -11952,14 +11971,14 @@ class _Handler(BaseHTTPRequestHandler):
                 self._relink_followup(cfg, relinked, "Scan")
             except Exception as exc:                 # noqa: BLE001
                 errlog.log("scan: Nacharbeit nach Verschiebung", exc)
-        if not SCAN.state.get("error"):
+        if not state["error"]:
             # Laeuft ohnehin schon im Hintergrund-Thread: hier wird der
             # vorgemerkte Bau gleich zu Ende gefuehrt, damit ein Fehler im
             # Scan-Status sichtbar wird statt nur auf stderr.
             self._rebuild(cfg)
             if not REPORT.flush():
-                SCAN.state["error"] = ("Report konnte nicht erzeugt werden: "
-                                       f"{REPORT.last_error}")
+                state["error"] = ("Report konnte nicht erzeugt werden: "
+                                  f"{REPORT.last_error}")
 
     def _post_analyse(self) -> None:
         """
@@ -12083,7 +12102,7 @@ def serve(console, port: int = 8756, open_browser: bool = True) -> int:
     console.print("[dim]Beenden mit Strg+C oder über „Beenden“ in der "
                   "Oberfläche.[/dim]")
     if open_browser:
-        media.open_url(access_mod.with_key(url), media.browser_path(cfg))
+        access_mod.open_browser(url, media.browser_path(cfg))
 
     _HTTPD = httpd
     try:

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from app import media, safewrite, tags
+from app import errlog, media, safewrite, tags
 from tests import BASE, make_audio
 
 
@@ -45,6 +45,33 @@ class SafeWrite(unittest.TestCase):
                 tags.write_tags(str(self.mp3), {"title": "x"})
         self.assertEqual(self.mp3.read_bytes(), before)
         self.assertEqual(self.mp3.stat().st_ino, inode)
+        self.assertEqual(self.left_over(), [])
+
+    def test_volume_vanishes_while_writing(self):
+        before, real, gone = self.mp3.read_bytes(), os.stat, []
+
+        def stat(path, *a, **kw):
+            if gone and str(path) == str(self.mp3):
+                raise OSError(6, "Device not configured")
+            return real(path, *a, **kw)
+
+        with mock.patch.object(os, "stat", stat), mock.patch.object(errlog, "log"), \
+             mock.patch.object(safewrite, "_restore", side_effect=OSError(6, "Device not configured")):
+            with self.assertRaises(OSError), safewrite.guarded(str(self.mp3)):
+                os.truncate(self.mp3, len(before) // 2)
+                gone.append(True)
+                raise OSError(6, "Device not configured")
+        self.assertEqual(len(self.left_over()), 2)
+        self.assertEqual(safewrite.recover()["restored"], [str(self.mp3)])
+        self.assertEqual(self.mp3.read_bytes(), before)
+        self.assertEqual(self.left_over(), [])
+
+    def test_note_stays_while_clone_is_unreachable(self):
+        entry = safewrite._begin(str(self.mp3))
+        real = entry["clone"]
+        safewrite._drop({**entry, "clone": "/Volumes/gibt es nicht/x.tracktab-journal"})
+        self.assertTrue(os.path.exists(entry["note"]))
+        safewrite._drop({**entry, "clone": real})
         self.assertEqual(self.left_over(), [])
 
     def set_pid(self, entry, pid):

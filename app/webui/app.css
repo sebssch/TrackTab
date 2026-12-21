@@ -372,7 +372,30 @@
   .detail .grid::before { content:""; position:absolute; top:0; bottom:0;
        left:calc(var(--selw, 54px) - 1px); width:1px; background:var(--stickyline); }
   .detail .detailbody { flex:1 1 auto; min-width:0; }
-  .reasons { margin:0; padding-left:18px; color:var(--dim); }
+  .reasons { margin:10px 0 0; padding-left:18px; color:var(--dim); }
+  /* Kacheln unter der Wellenform (detailHTML()): links die Messwerte, rechts
+     die Datei, getrennt nur durch mehr Abstand. Flaeche wie canvas.wave, Farbe
+     nur an der Einordnung. Umbruch nach der Breite des Bereichs selbst, nicht
+     des Fensters -- Seitenleiste und Aktionsspalte nehmen Platz weg. */
+  .dfacts { container-type:inline-size; margin-top:12px; }
+  .dfacts-row { display:flex; gap:18px; }
+  .dfacts-group { flex:1 1 0; min-width:0; display:grid; gap:6px;
+       grid-auto-flow:column; grid-auto-columns:minmax(0, 1fr); }
+  .dfact { padding:8px 10px; border-radius:6px; background:var(--bg); min-width:0; }
+  .dfact-label, .dfact-note { font-size:12px; line-height:1.4; color:var(--dim); overflow-wrap:anywhere; }
+  .dfact-value { font-size:18px; font-weight:600; line-height:1.5; white-space:nowrap;
+       font-variant-numeric:tabular-nums; }
+  .dfact-value small { font-size:12px; font-weight:400; color:var(--dim); }
+  .dfact-note.susp { color:var(--susp); }
+  .dfact-note.fake { color:var(--fake); }
+  .dfact-note svg { width:12px; height:12px; margin-right:4px; vertical-align:-1px; }
+  @container (max-width:720px) {
+    .dfacts-row { flex-direction:column; gap:12px; }
+  }
+  @container (max-width:420px) {
+    .dfacts-group { grid-auto-flow:row; grid-template-columns:repeat(2, minmax(0, 1fr)); }
+    .dfacts-group.file .dfact:first-child { grid-column:1 / -1; }
+  }
   .confcell { white-space:nowrap; }
   .conf { display:inline-block; width:44px; height:6px; border-radius:3px;
           background:var(--line); overflow:hidden; vertical-align:middle;

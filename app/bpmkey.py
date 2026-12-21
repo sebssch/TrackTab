@@ -26,6 +26,10 @@ from . import media
 from . import spectral
 from . import tags
 
+# Kuerzere Dateien (Sample-Schnipsel) ueberspringt der Scan-Schritt. analyse()
+# verlangt 5 s; Reserve wie bei genremood.MIN_SECONDS.
+MIN_SECONDS = 5.5
+
 _SAMPLE_RATE = 22050
 
 _MODE_MINOR = 1

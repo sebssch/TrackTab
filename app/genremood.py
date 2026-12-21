@@ -43,6 +43,11 @@ MODEL_NAME = "discogs-effnet-bsdynamic-1"
 # Zeilen mit aelterem Stand neu (db.paths_needing_genremood()).
 ANALYSIS_VERSION = MODEL_NAME + "+moodtheme-1"
 
+# Kuerzere Dateien (Sample-Schnipsel) ueberspringt der Scan-Schritt. analyse()
+# braucht mindestens ein Stueck (_PATCH, rund 2 s); die Reserve faengt ab, dass die
+# Dauer im Container etwas laenger sein kann als das dekodierte Audio.
+MIN_SECONDS = 3.0
+
 _SAMPLE_RATE = 16000
 _FRAME = 512
 _HOP = 256

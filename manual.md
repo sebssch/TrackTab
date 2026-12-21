@@ -265,7 +265,7 @@ For the most reliable playback of all supported formats, **Safari** is therefore
      - Rules and renaming never run here.
      - If a new file is really a moved or renamed one (the old row is listed as “File missing”), the row moves to the new location together with its playlists, cues and lists instead of creating a second track.
      - With very many files (e.g. on first setup) the dialog suggests switching measurements off and catching up later with “Update”.
-   - **Update** — the normal scan: measures changed files, catches up on missing measurements (the number shows how many known tracks lack the data), finds moved or renamed files again and removes missing ones from the database. BPM & key only fills empty fields. Newly found files are not added but listed under “New files”. Existing measurements are never lost, even if a switch is off.
+   - **Update** — the normal scan: measures changed files, catches up on missing measurements (the number shows how many known tracks lack the data; snippets too short to analyse are not counted), finds moved or renamed files again and removes missing ones from the database. BPM & key only fills empty fields. Newly found files are not added but listed under “New files”. Existing measurements are never lost, even if a switch is off. If an analysis fails, a notice shows how many; “Details” gives the reason per track. While new files are being added, no scan can be started and vice versa; the dialog says why.
    - **Full** — like the update, but measures every known file again (only cutoff preselected). Only needed after changes to the analysis and slow for large libraries. BPM and key are then written as set in the settings: with “Yes”, differing values are overwritten, with “Yes, only if empty” they are only filled in. If the beat grid is locked in the DJ view, only the BPM stays unchanged; the key still follows the settings. Moods edited by hand are kept.
    - TrackTab re-checks the **issues** by itself when detection changes through an update or your settings (title clean-up) — in the background, tags only.
 
@@ -648,6 +648,8 @@ A dedicated icon in the bulk bar (file with a down arrow) exports the selection 
 *Expanded track with waveform.*
 
 A click on a row in the Edit view expands it and shows the track’s waveform across the full width — still without playing. Only a click on the Play button in the waveform area (or on ▶ in the Open column) starts playback via the media player; the waveform then shows its progress live (as a coloured line), in sync with the display at the bottom of the screen.
+
+Below the waveform are the track’s measurements, each with a short assessment: **Cutoff**, **Loudness**, **True peak** and **Dynamics** (loudness range, LRA). Next to them are **Format** with the bitrate, **Sample rate** and **File size**; the encoder, if known, appears when you hover over **Format**. Only what stands out is coloured; for suspicious tracks the reasons are listed underneath. The loudness assessment is a hint, not a verdict (see [Loudness of tracks](#loudness-of-tracks)).
 
 The space bar pauses/starts playback, the arrow keys ←/→ switch to the previous/next track in the queue. In this expanded view there is also a copy icon next to the full file path to copy it to the clipboard.
 

@@ -56,10 +56,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _public_addr(host: str) -> str | None:
+def _public_addrs(host: str) -> list[str]:
     """
-    Loest host auf und liefert eine Adresse, mit der verbunden werden darf --
-    None, sobald auch nur EINE der Adressen nicht oeffentlich ist.
+    Loest host auf und liefert die Adressen, mit denen verbunden werden darf --
+    keine, sobald auch nur EINE davon nicht oeffentlich ist.
 
     Die Cover-URL kommt beim Ziehen eines Bildes aus dem Browser von einer
     beliebigen, nicht vertrauenswuerdigen Seite. Ohne diese Pruefung wuerde
@@ -68,82 +68,92 @@ def _public_addr(host: str) -> str | None:
     sich sogar zurueckholen -- es landet als Cover in der Datei und ist
     danach ueber /api/cover wieder lesbar.
 
-    Die Verbindung MUSS danach mit genau dieser Adresse aufgebaut werden
+    Die Verbindung MUSS danach mit genau diesen Adressen aufgebaut werden
     (_open_public()), nicht erneut ueber den Namen: ein Angreifer mit eigenem
     DNS (TTL 0) liefert sonst bei der Pruefung eine oeffentliche Adresse und
     beim Verbinden 127.0.0.1 (DNS-Rebinding).
     """
     if not host:
-        return None
+        return []
     try:
         infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError):
-        return None
+        return []
     for info in infos:
         try:
             ip = ipaddress.ip_address(info[4][0])
         except ValueError:
-            return None
+            return []
         if (ip.is_private or ip.is_loopback or ip.is_link_local
                 or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
-            return None
-    return infos[0][4][0] if infos else None
+            return []
+    return list(dict.fromkeys(info[4][0] for info in infos))
 
 
 def _is_public_host(host: str) -> bool:
     """Nur fuer Ja/Nein-Fragen. Wer danach verbindet, nimmt _open_public()."""
-    return _public_addr(host) is not None
+    return bool(_public_addrs(host))
+
+
+def _connect_pinned(conn, ips: list[str]) -> socket.socket:
+    """Der Reihe nach versuchen, wie es http.client mit einem Namen auch tut:
+    ist IPv6 gestoert, kommt die Verbindung ueber IPv4 zustande."""
+    error: OSError | None = None
+    for ip in ips:
+        try:
+            return socket.create_connection((ip, conn.port), conn.timeout, conn.source_address)
+        except OSError as exc:
+            error = exc
+    raise error or OSError("keine Adresse")
 
 
 class _PinnedHTTPConnection(http.client.HTTPConnection):
-    """Verbindet mit einer vorab geprueften Adresse statt erneut aufzuloesen.
+    """Verbindet mit den vorab geprueften Adressen statt erneut aufzuloesen.
     Host-Kopfzeile bleibt der Name."""
 
-    def __init__(self, *args, pinned_ip: str, **kwargs):
+    def __init__(self, *args, pinned_ips: list[str], **kwargs):
         super().__init__(*args, **kwargs)
-        self._pinned_ip = pinned_ip
+        self._pinned_ips = pinned_ips
 
     def connect(self):
-        self.sock = socket.create_connection(
-            (self._pinned_ip, self.port), self.timeout, self.source_address)
+        self.sock = _connect_pinned(self, self._pinned_ips)
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """Wie _PinnedHTTPConnection; Zertifikat und SNI gelten weiter dem Namen."""
 
-    def __init__(self, *args, pinned_ip: str, **kwargs):
+    def __init__(self, *args, pinned_ips: list[str], **kwargs):
         super().__init__(*args, **kwargs)
-        self._pinned_ip = pinned_ip
+        self._pinned_ips = pinned_ips
 
     def connect(self):
-        sock = socket.create_connection(
-            (self._pinned_ip, self.port), self.timeout, self.source_address)
+        sock = _connect_pinned(self, self._pinned_ips)
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
 class _PinnedHTTPHandler(urllib.request.HTTPHandler):
-    def __init__(self, ip: str):
+    def __init__(self, ips: list[str]):
         super().__init__()
-        self._ip = ip
+        self._ips = ips
 
     def http_open(self, req):
-        return self.do_open(functools.partial(_PinnedHTTPConnection, pinned_ip=self._ip), req)
+        return self.do_open(functools.partial(_PinnedHTTPConnection, pinned_ips=self._ips), req)
 
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, ip: str):
+    def __init__(self, ips: list[str]):
         super().__init__()
-        self._ip = ip
+        self._ips = ips
 
     def https_open(self, req):
-        return self.do_open(functools.partial(_PinnedHTTPSConnection, pinned_ip=self._ip),
+        return self.do_open(functools.partial(_PinnedHTTPSConnection, pinned_ips=self._ips),
                             req, context=self._context)
 
 
 def _open_public(url: str, headers: dict, timeout: float):
     """
     Oeffnet url nur, wenn das Ziel oeffentlich ist -- und verbindet dann mit
-    genau der geprueften Adresse (siehe _public_addr()). Folgt keinen
+    genau den geprueften Adressen (siehe _public_addrs()). Folgt keinen
     Umleitungen (HTTPError mit Location an den Aufrufer, der das Ziel selbst
     erneut hierueber oeffnet). None = Ziel nicht erlaubt.
 
@@ -154,14 +164,14 @@ def _open_public(url: str, headers: dict, timeout: float):
     if parts.scheme not in ("http", "https"):
         return None
     try:
-        ip = _public_addr(parts.hostname or "")
+        ips = _public_addrs(parts.hostname or "")
     except ValueError:
         return None
-    if ip is None:
+    if not ips:
         return None
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), _NoRedirect,
-        _PinnedHTTPHandler(ip), _PinnedHTTPSHandler(ip))
+        _PinnedHTTPHandler(ips), _PinnedHTTPSHandler(ips))
     return opener.open(urllib.request.Request(url, headers=headers), timeout=timeout)
 
 

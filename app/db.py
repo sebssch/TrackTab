@@ -1358,13 +1358,14 @@ def genremood_parse(raw: tuple) -> dict:
     return {"g": genres, "m": moods, "e": float(raw[2] or 0)}
 
 
-def paths_needing_genremood(conn: sqlite3.Connection, max_seconds: float,
+def paths_needing_genremood(conn: sqlite3.Connection, min_seconds: float, max_seconds: float,
                             version: str, force: bool = False) -> list[str]:
     """Erfolgreich gescannte Dateien ohne Genre-/Stimmungs-Analyse oder mit
     einem aelteren Analysestand (Spalte model != version, z. B. vor einem neu
     hinzugekommenen Modell), nicht laenger als max_seconds -- Kandidaten fuer
-    den Scan-Schritt jobs._analyse_genremood(). Zu lange Dateien bleiben schon
-    hier draussen, sonst kaeme jede bei jedem Scan erneut als Kandidat.
+    den Scan-Schritt jobs._analyse_genremood(). Zu lange und zu kurze Dateien
+    (unter min_seconds) bleiben schon hier draussen, sonst kaeme jede bei jedem
+    Scan erneut als Kandidat und stuende im Dialog fuer immer als "ohne Daten".
 
     force=True (vollstaendiger Scan): alle diese Dateien, fehlende zuerst, dann
     die am laengsten nicht gemessenen -- ein abgebrochener und neu gestarteter
@@ -1372,19 +1373,19 @@ def paths_needing_genremood(conn: sqlite3.Connection, max_seconds: float,
     if force:
         return [r["path"] for r in conn.execute(
             "SELECT f.path FROM files f LEFT JOIN genremood g ON g.path = f.path "
-            "WHERE f.status = 'ok' AND f.duration_s <= ? "
-            "ORDER BY g.ts IS NOT NULL, g.ts, f.path", (max_seconds,))]
+            "WHERE f.status = 'ok' AND f.duration_s BETWEEN ? AND ? "
+            "ORDER BY g.ts IS NOT NULL, g.ts, f.path", (min_seconds, max_seconds))]
     return [r["path"] for r in conn.execute(
-        "SELECT path FROM files WHERE status = 'ok' AND duration_s <= ? "
+        "SELECT path FROM files WHERE status = 'ok' AND duration_s BETWEEN ? AND ? "
         "AND path NOT IN (SELECT path FROM genremood WHERE model = ?) ORDER BY path",
-        (max_seconds, version))]
+        (min_seconds, max_seconds, version))]
 
 
-def paths_needing_bpmkey(conn: sqlite3.Connection, max_seconds: float,
+def paths_needing_bpmkey(conn: sqlite3.Connection, min_seconds: float, max_seconds: float,
                          need_bpm: bool, need_key: bool,
                          all_bpm: bool = False, all_key: bool = False) -> list[str]:
-    """Erfolgreich gescannte Dateien, denen BPM und/oder Tonart fehlt (nicht
-    laenger als max_seconds) -- Kandidaten fuer jobs._analyse_genremood().
+    """Erfolgreich gescannte Dateien, denen BPM und/oder Tonart fehlt (Laenge
+    zwischen min_seconds und max_seconds) -- Kandidaten fuer jobs._analyse_genremood().
     all_bpm/all_key (vollstaendiger Scan mit "Ueberschreiben"): alle Dateien."""
     cond = []
     if all_bpm or all_key:
@@ -1396,8 +1397,8 @@ def paths_needing_bpmkey(conn: sqlite3.Connection, max_seconds: float,
     if not cond:
         return []
     return [r["path"] for r in conn.execute(
-        "SELECT path FROM files WHERE status = 'ok' AND duration_s <= ? AND ("
-        + " OR ".join(cond) + ") ORDER BY path", (max_seconds,))]
+        "SELECT path FROM files WHERE status = 'ok' AND duration_s BETWEEN ? AND ? AND ("
+        + " OR ".join(cond) + ") ORDER BY path", (min_seconds, max_seconds))]
 
 
 def mood_edits_map(conn: sqlite3.Connection) -> dict[str, list[str]]:

@@ -18642,7 +18642,10 @@ async function pollAcTrain() {
   let s;
   try {
     s = await (await fetch("/api/autocue/train-status")).json();
-  } catch (err) { return; }
+  } catch (err) {
+    if (was) acTrainTimer = setTimeout(pollAcTrain, STATUS_RETRY_MS);   // Aussetzer, Training laeuft weiter
+    return;
+  }
   if (!s || !s.ok) return;
   if (acTrainState.dismissed && acTrainState.id === s.id) s.dismissed = true;
   acTrainState = s;
@@ -19250,7 +19253,11 @@ async function pollStemsModel() {
   try {
     const res = await fetch("/api/stems/model");
     renderStemsModelBox(await res.json());
-  } catch (e) { /* naechster Versuch beim erneuten Oeffnen */ }
+  } catch (e) {
+    // Aussetzer waehrend des Downloads (Abbrechen-Knopf steht da): weiter fragen.
+    clearTimeout(_stemsModelTimer);
+    if (document.getElementById("stemsModelCancel")) _stemsModelTimer = setTimeout(pollStemsModel, STATUS_RETRY_MS);
+  }
 }
 
 function initStemsModelBox() {
@@ -19363,6 +19370,8 @@ async function startScan(force, extra = {}) {
       body: JSON.stringify({force: !!force, prune: true, ...extra})});
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || t("error.unknown"));
+    // Schon vor der ersten Abfrage: scheitert sie, fragt pollScan() so weiter.
+    scanRunning = true;
     pollScan();
   } catch (err) {
     scanLine(esc(t("scan.start_failed", {error: err.message})), true);
@@ -19394,6 +19403,14 @@ function sourceDone() {
   if (!scanRunning) { scanLine(""); renderNewFilesHint(); }
 }
 
+// Genre/Stimmung bzw. BPM/Tonart fehlgeschlagen (Scan, Aufnehmen): Zahl als
+// Hinweis, "Details" nennt je Track den Grund. errors ist serverseitig gekappt.
+function noteAnalysisErrors(count, errors) {
+  if (!count) return;
+  note(t(count === 1 ? "scan.analysis_failed_one" : "scan.analysis_failed", {count}), "soft", false, 0,
+    {failures: errors || [], failTotal: count, failName: t("faillist.name.analysis")});
+}
+
 function scanLine(html, warn) {
   const el = document.getElementById("scanLine");
   el.innerHTML = html;
@@ -19402,16 +19419,48 @@ function scanLine(html, warn) {
   delete el.dataset.nfkey;
 }
 
+// Stand eines Hintergrundlaufs im Server holen. Ein Aussetzer heisst nicht, dass
+// der Lauf zu Ende ist: erneut versuchen, erst nach STATUS_RETRIES aufgeben.
+// Wirft dann (bzw. bei {ok: false}) -- der Aufrufer darf das nie als "fertig" melden.
+const STATUS_RETRY_MS = 2000, STATUS_RETRIES = 30;
+async function fetchStatus(url) {
+  for (let n = 1; ; n++) {
+    let data;
+    try {
+      data = await (await fetch(url, {cache: "no-store"})).json();
+    } catch (err) {
+      if (n >= STATUS_RETRIES) throw new Error(t("scan.lost_connection"));
+      await new Promise(r => setTimeout(r, STATUS_RETRY_MS));
+      continue;
+    }
+    if (!data.ok) throw new Error(data.error || t("error.unknown"));
+    return data;
+  }
+}
+
 async function pollScan() {
   clearTimeout(scanTimer);
   let s;
   try {
     s = await (await fetch("/api/scan/status")).json();
-  } catch (err) { scanLine(esc(t("scan.lost_connection")), true); return; }
-  scanRunning = !!s.running;
+  } catch (err) {
+    scanLine(esc(t("scan.lost_connection")), true);
+    // Ein Aussetzer beendet die Abfrage nicht -- sonst bliebe scanRunning fuer
+    // immer stehen und sperrte Scan-Dialog, Player und DJ bis zum Neuladen.
+    if (scanRunning) scanTimer = setTimeout(pollScan, 2000);
+    return;
+  }
+  const wasRunning = scanRunning;
+  // followup: der Server baut nach dem Scan noch die Ansicht (server._after_scan()),
+  // ein Fehler dabei kommt erst danach -- so lange weiter fragen.
+  const active = !!(s.running || s.followup);
+  scanRunning = active;
   syncLayoutSwitch();
+  // Offener Scan-Dialog: Startknopf nachziehen, nach dem Ende mit neuen Zaehlern.
+  if (SCAN_DLG && scanRunning) renderScanFoot();
+  else if (SCAN_DLG && wasRunning) loadScanDialogData();
 
-  if (s.running) {
+  if (active) {
     const pct = s.total ? Math.round(100 * s.done / s.total) : 0;
     scanLine(`<span class="bar"><i style="width:${pct}%"></i></span>` +
       `<span class="phase">${esc(s.phase)}</span>` +
@@ -19423,7 +19472,12 @@ async function pollScan() {
     return;
   }
 
-  if (s.error) { scanLine(esc(t("scan.failed", {error: s.error})), true); return; }
+  if (s.error) {
+    scanLine(esc(t("scan.failed", {error: s.error})), true);
+    // Gescannt wurde trotzdem (nur die Nacharbeit schlug fehl).
+    if (s.finished) { clearUndoStacks(); setTimeout(pollNewFiles, 600); }
+    return;
+  }
   if (s.finished) {
     // Der Server haelt das Ergebnis bis zum naechsten Scan vor. Ohne diese
     // Merkung zeichnet jedes Neuladen (auch ueber "Seite neu laden") dieselbe
@@ -19448,6 +19502,7 @@ async function pollScan() {
       ` — <a href="#" id="reloadScan">${esc(t("scan.reload_page"))}</a>`);
     const rl = document.getElementById("reloadScan");
     if (rl) rl.onclick = e => { e.preventDefault(); reloadPage(); };
+    noteAnalysisErrors((f.genremood_failed || 0) + (f.bpmkey_failed || 0), f.analysis_errors);
     clearUndoStacks();
     // Vorgemerkte neue Dateien (jobs.run_scan(defer_new)) sofort am Quellen-Punkt.
     if (f.deferred_new && f.deferred_new.length) setTimeout(pollNewFiles, 600);
@@ -19456,21 +19511,80 @@ async function pollScan() {
 
 // ── Detailansicht (geteilt von Tabelle und Einzelprüfungen) ──────────────
 const detailNum = n => n.toLocaleString(LANG, {minimumFractionDigits: 1, maximumFractionDigits: 1});
+// Eine Kachel unter der Wellenform. tone = "" | "susp" | "fake" faerbt nur die
+// Einordnung, nie den Messwert selbst.
+function detailFact(label, value, unit, note, {tone = "", title = ""} = {}) {
+  const icon = tone ? SVG(LUCIDE_ICONS["triangle-alert"]) : "";
+  return `<div class="dfact"${title ? ` title="${esc(title)}"` : ""}>
+    <div class="dfact-label">${esc(label)}</div>
+    <div class="dfact-value">${esc(value)}${unit ? ` <small>${esc(unit)}</small>` : ""}</div>
+    ${note ? `<div class="dfact-note${tone ? " " + tone : ""}">${icon}${esc(note)}</div>` : ""}
+  </div>`;
+}
+
+// Gruppe gleich breiter Kacheln; die Gruppen teilen sich die Zeile nach ihrer
+// Anzahl, damit alle Kacheln gleich breit bleiben (Lautheit kann fehlen).
+const detailFactGroup = (facts, cls = "") =>
+  `<div class="dfacts-group${cls}" style="flex-grow:${facts.length}">${facts.join("")}</div>`;
+
+// Einordnung des Cutoffs in Kurzform; die ausfuehrliche Begruendung steht bei
+// auffaelligen Tracks als Liste unter den Kacheln (detailReasons()).
+function cutoffNote(r) {
+  if (r.mc) return {note: t("detail.cutoff_confirmed")};
+  const flagged = r.v === "FAKE" || r.v === "VERDAECHTIG";
+  if (!flagged) {
+    if (r.v !== "OK") return {note: t("detail.cutoff_unknown")};
+    return {note: r.fam === "lossless" || !r.kb ? t("detail.unremarkable")
+                                                : t("detail.cutoff_ok", {kbps: r.kb})};
+  }
+  const tone = r.v === "FAKE" ? "fake" : "susp";
+  if (r.fam === "lossless") return {note: t("detail.cutoff_edge", {kbps: r.mk}), tone};
+  // Verdacht allein aus dem LAME-Header: die Klasse passt, es gibt nichts zu vergleichen.
+  return {note: r.mk && r.mk < r.kb ? t("detail.cutoff_class", {kbps: r.mk})
+                                    : t("detail.cutoff_flagged"), tone};
+}
+
+// Begruendungen nur, wenn sie mehr sagen als die Kacheln. Bibliothekszeilen ohne
+// Befund haben keine (report.py laesst sie weg); Einzelpruefungen liefern sie
+// immer mit, dort steht bei "OK" zuerst "Cutoff passt zur Deklaration".
+function detailReasons(r) {
+  if (r.mc) return reasonsOf(r);
+  return r.v === "OK" && r.fam !== "lossless" ? r.rs.slice(1) : r.rs;
+}
+
 function detailHTML(r) {
+  const cut = cutoffNote(r);
+  const facts = [detailFact(t("col.cutoff"),
+    r.co ? r.co.toLocaleString(LANG, {minimumFractionDigits: 2, maximumFractionDigits: 2}) : "–",
+    r.co ? "kHz" : "", cut.note, {tone: cut.tone})];
+  if (r.lu) {
+    const clip = r.tp > META.loudClip;
+    facts.push(
+      detailFact(t("col.loudness"), detailNum(r.lu), "LUFS", loudnessHint(r.lu),
+        {title: t("detail.loudness_title", {low: detailNum(META.loudRefLow), high: detailNum(META.loudRefHigh)})}),
+      detailFact(t("detail.true_peak"), (r.tp > 0 ? "+" : "") + detailNum(r.tp), "dBTP",
+        clip ? t("detail.clip_risk") : t("detail.unremarkable"),
+        {tone: clip ? "susp" : "", title: clip ? t("detail.true_peak_clip_title", {tp: detailNum(r.tp)}) : ""}),
+      detailFact(t("detail.loudness_range"), detailNum(r.lra), "LU", "LRA"));
+  }
+  const reasons = detailReasons(r);
+  // Encoder und LAME-Lowpass sind Nebensache: nur im Tooltip der Format-Kachel
+  // (" — " trennt dort Titel und Erklaerung, siehe armTip()).
+  const encoder = [
+    r.en ? t("detail.encoder", {name: r.en}) : "",
+    r.lp ? t("detail.lame_lowpass", {khz: detailNum(r.lp)}) : "",
+  ].filter(Boolean).join(" — ");
+  const file = [detailFact(t("col.format"), formatLabel(r) || "–", "",
+    r.fam === "lossless" ? t("field.lossless") : r.kb ? `${r.kb} kbps ${r.mo}`.trim() : "",
+    {title: encoder})];
+  if (r.sr) file.push(detailFact(t("col.sample_rate"),
+    (r.sr / 1000).toLocaleString(LANG, {maximumFractionDigits: 1}), "kHz", ""));
+  file.push(detailFact(t("col.size"), detailNum(r.sz / 1048576), "MB", ""));
   return `<div class="grid">
     <div class="detailbody">
-      <ul class="reasons">${reasonsOf(r).map(x => "<li>"+esc(x)+"</li>").join("")}</ul>
       ${playerHTML(r)}
-      ${r.lu ? `<div class="path" style="margin-top:8px">
-        ${esc(t("detail.loudness", {lufs: detailNum(r.lu), peak: detailNum(r.tp), lra: detailNum(r.lra)}))} —
-        ${esc(loudnessHint(r.lu))}${r.tp > META.loudClip ? esc(t("detail.clip_risk")) : ""}
-        <span style="opacity:.7"> ${esc(t("detail.hint_note"))}</span>
-      </div>` : ""}
-      <div class="path" style="margin-top:8px">
-        ${r.en ? esc(t("detail.encoder_prefix", {name: r.en})) : ""}
-        ${r.lp ? esc(t("detail.lame_lowpass_prefix", {khz: String(r.lp).replace(".",",")})) : ""}
-        ${(r.sz/1048576).toFixed(1).replace(".",",")} MB · ${r.sr} Hz
-      </div>
+      <div class="dfacts"><div class="dfacts-row">${detailFactGroup(facts)}${detailFactGroup(file, " file")}</div></div>
+      ${reasons.length ? `<ul class="reasons">${reasons.map(x => "<li>" + esc(x) + "</li>").join("")}</ul>` : ""}
     </div></div>`;
 }
 
@@ -20633,6 +20747,7 @@ function setQueueContext(rows, start, key, label) {
 function rebuildContextRest() {
   const ctx = queueState.ctx;
   if (!ctx) return;
+  ctx.pin = new Set();
   if (queueState.shuffle) {
     ctx.rest = shuffleRows(ctx.all.filter(x => !ctx.done.has(x.i)));
   } else {
@@ -20905,7 +21020,9 @@ const queuePlayable = r => !!r && !r.removed && !r.gone;
 // dann einer, der wenigstens keine Fassung ist, sonst der vorderste. Gesucht
 // wird nur in den naechsten QUEUE_SPREAD_LOOKAHEAD Eintraegen -- ein paar
 // hundert Vergleiche je Trackwechsel statt alle gegen alle (die fruehere
-// pickDistinct()-Pruefung waere bei 11.000 Tracks quadratisch).
+// pickDistinct()-Pruefung waere bei 11.000 Tracks quadratisch). Von Hand
+// Gesetztes (ctx.pin: gezogen oder mit "Vorheriger" zurueckgelegt) behaelt
+// seinen Platz: gestreut wird nur unter den Tracks davor.
 function takeFromContext() {
   const ctx = queueState.ctx;
   if (!ctx) return null;
@@ -20921,7 +21038,8 @@ function takeFromContext() {
   if (queueState.shuffle && ctx.rest.length > 1) {
     const recent = recentQueueTracks();
     const artist = queueArtistKey(queueState.current);
-    const n = Math.min(ctx.rest.length, QUEUE_SPREAD_LOOKAHEAD);
+    const pinned = ctx.pin.size ? ctx.rest.findIndex(r => ctx.pin.has(r.i)) : -1;
+    const n = Math.min(pinned < 0 ? ctx.rest.length : pinned, QUEUE_SPREAD_LOOKAHEAD);
     let fallback = -1;
     k = -1;
     for (let j = 0; j < n; j++) {
@@ -20934,6 +21052,7 @@ function takeFromContext() {
     if (k < 0) k = fallback >= 0 ? fallback : 0;
   }
   const next = ctx.rest.splice(k, 1)[0];
+  ctx.pin.delete(next.i);
   ctx.done.add(next.i);
   ctx.posRow = next;
   return next;
@@ -21021,6 +21140,7 @@ function requeueCurrent() {
   if (queueState.currentSrc === "ctx" && ctx && ctx.idx.has(cur.i)) {
     ctx.done.delete(cur.i);
     ctx.rest.unshift(cur);
+    ctx.pin.add(cur.i);
     // posRow darf nicht auf dem zurueckgelegten Track stehen bleiben, sonst
     // liesse ein Umschalten von Shuffle ihn aus (Rest beginnt NACH posRow).
     if (ctx.posRow === cur) {
@@ -21137,6 +21257,7 @@ function reorderQueue(sec, fromIdx, toIdx) {
   const [moved] = list.splice(fromIdx, 1);
   if (!moved) return;
   list.splice(toIdx, 0, moved);
+  if (sec === "c") queueState.ctx.pin.add(moved.i);
   renderPlayerBar();
   renderQueuePopup();
 }
@@ -21164,6 +21285,7 @@ function queueContextPlaylistChanged(payload) {
     const before = ctx.all.length;
     ctx.all = ctx.all.filter(r => !paths.has(r.p));
     if (ctx.all.length === before) return;
+    for (const r of ctx.rest) if (paths.has(r.p)) ctx.pin.delete(r.i);
     ctx.rest = ctx.rest.filter(r => !paths.has(r.p));
     ctx.idx = new Map();
     ctx.all.forEach((x, k) => ctx.idx.set(x.i, k));
@@ -21665,6 +21787,7 @@ function saveQueueState() {
       ctx: ctx && ctx.saveId ? {
         id: ctx.saveId,
         rest: ctx.rest.map(pos),
+        pin: ctx.rest.filter(r => ctx.pin.has(r.i)).map(pos),
         done: [...ctx.done].map(i => ctx.idx.has(i) ? ctx.idx.get(i) : -1),
         pos: pos(ctx.posRow),
       } : null,
@@ -21685,9 +21808,10 @@ function loadQueueContext(state, byPath) {
   const all = at.filter(Boolean);
   if (!all.length) return null;
   const ctx = {key: saved.key || null, label: saved.label || "", all, idx: new Map(),
-               done: new Set(), rest: [], posRow: at[state.pos] || null, saveId: saved.id};
+               done: new Set(), rest: [], pin: new Set(), posRow: at[state.pos] || null, saveId: saved.id};
   all.forEach((x, k) => ctx.idx.set(x.i, k));
   for (const k of state.done || []) if (at[k]) ctx.done.add(at[k].i);
+  for (const k of state.pin || []) if (at[k]) ctx.pin.add(at[k].i);
   ctx.rest = (state.rest || []).map(k => at[k]).filter(Boolean);
   return ctx;
 }
@@ -21714,7 +21838,7 @@ function loadQueueState() {
     if (!("ctx" in s) && !s.manual && pool.length) {
       const all = current && !pool.includes(current) ? [current, ...pool] : pool.slice();
       ctx = {key: null, label: t("queue.source_view"), all, idx: new Map(), done: new Set(),
-             rest: pool.slice(), posRow: current || null, saveId: null};
+             rest: pool.slice(), pin: new Set(), posRow: current || null, saveId: null};
       all.forEach((x, k) => ctx.idx.set(x.i, k));
       if (current) ctx.done.add(current.i);
       manualPool = [];
@@ -23124,7 +23248,8 @@ async function ingestNewFiles(paths, steps) {
   const total = paths.length;
   const idx = [];
   let done = 0, inRb = 0, rbRunning = false, stopped = null, musicError = "";
-  let relinked = 0;
+  let relinked = 0, failedCount = 0;
+  const failedItems = [];
   const progress = () => {
     // Vor dem ersten Ergebnis ein laufender Balken statt 0 %.
     sourceBusy(t("newfiles.progress", {done, total}), done ? 100 * done / total : null);
@@ -23169,6 +23294,8 @@ async function ingestNewFiles(paths, steps) {
       inRb += data.in_rekordbox || 0;
       rbRunning = rbRunning || !!(data.rekordbox && data.rekordbox.running);
       if (data.music_error) musicError = data.music_error;
+      failedCount += data.analysis_failed || 0;
+      failedItems.push(...(data.analysis_errors || []));
       done += chunk.length;
       // Zeilen sofort sichtbar machen, nicht erst am Ende.
       if (got.length) { recomputeAllSmart(); updateCards(); render(); }
@@ -23186,7 +23313,10 @@ async function ingestNewFiles(paths, steps) {
     // Menueeintrag bleiben, neue Dateien zeigen ihn wieder.
     NEW_FILES_HIDDEN = newFilesKey();
     renderNewFiles();
+    // Offener Scan-Dialog: wieder freigeben, mit neuen Zaehlern.
+    if (SCAN_DLG) loadScanDialogData();
   }
+  noteAnalysisErrors(failedCount, failedItems);
   if (stopped && stopped !== "cancel") note(stopped, stopped === t("newfiles.scan_running") ? "soft" : true);
   if (musicError) note(t("ingest.music_failed", {error: musicError}), "soft");
   // Rekordbox lief: nicht nachgesehen (Grid/Phrasen fehlen) -- eigener gelber Hinweis neben dem gruenen Toast.
@@ -25033,6 +25163,8 @@ async function loadScanDialogData() {
   SCAN_COUNTS = c && c.ok && typeof c.total === "number" ? c : null;
   SCAN_PLAN = p && p.ok ? p : {paths: [], steps: {}, workers: 1, outside_media: []};
   renderScanDialog();
+  // Weicht der gemerkte Stand vom Server ab (woanders gestartet, Abfrage verpasst): nachfragen.
+  if (p && p.ok && !!p.scan_running !== scanRunning) pollScan();
 }
 
 // Was ein Tab anbietet: [{key, count, def}] in fester Reihenfolge.
@@ -25136,12 +25268,15 @@ function renderScanFoot() {
   const loading = SCAN_COUNTS === "loading" || SCAN_PLAN === "loading";
   const plan = SCAN_PLAN && SCAN_PLAN !== "loading" ? SCAN_PLAN : null;
   const nNew = plan ? plan.paths.length : NEW_FILES.count;
-  document.getElementById("scanEstimate").textContent = scanEstimateText(tab, on);
+  // Scan und Aufnehmen schliessen sich aus (der Server bricht das Aufnehmen sonst
+  // mittendrin ab): sperren und den Grund nennen statt der Dauer.
+  const blocked = scanRunning ? t("scanopts.scan_running") : NEW_FILES_BUSY ? t("ingest.busy") : "";
+  document.getElementById("scanEstimate").textContent = blocked || scanEstimateText(tab, on);
   const warn = document.getElementById("scanFullWarn");
   if (warn) warn.hidden = !on.bpmkey;
   const start = document.getElementById("scanOptionsStart");
   start.textContent = t("scanopts.start_" + tab);
-  start.disabled = loading || (tab === "new" && (!nNew || NEW_FILES_BUSY)) || (scanRunning && tab !== "new");
+  start.disabled = loading || !!blocked || (tab === "new" && !nNew);
 }
 
 function renderScanDialog() {
@@ -25392,7 +25527,7 @@ async function runRekordboxTagsSync() {
       }
       if (!data.running) break;
       await new Promise(r => setTimeout(r, 1000));
-      data = await (await fetch("/api/rekordbox-tags-sync/status")).json();
+      data = await fetchStatus("/api/rekordbox-tags-sync/status");
     }
     if (data.error) throw new Error(data.error);
     await syncMarks();
@@ -25980,7 +26115,8 @@ async function runGridSeed() {
     if (s.total) pt.update(100 * s.done / s.total, t("toast.bpmkey_progress", {done: s.done, total: s.total}));
     if (!s.running) break;
     await new Promise(r => setTimeout(r, 1000));
-    try { s = await (await fetch("/api/grid-seed/status")).json(); } catch (_) { break; }
+    try { s = await fetchStatus("/api/grid-seed/status"); }
+    catch (err) { s = {error: err.message}; break; }
   }
   if (s.error) pt.fail(t("sync.grid_seed.failed", {error: s.error}));
   else pt.done(s.total ? t("sync.grid_seed.done", {seeded: s.seeded}) : null);
