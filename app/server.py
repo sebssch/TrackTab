@@ -52,12 +52,12 @@ from . import genremood as genremood_mod
 from . import gridstore
 from . import vocals as vocals_mod
 from .gridstore import (beats_with_tempo as _dj_beats_with_tempo, dj_hash as _dj_hash,
-                        phrases_from_first_beat as _phrases_from_first_beat,
                         segment_tempo as _dj_segment_tempo, snap_phrases as _snap_phrases)
 from . import phrases as phrases_mod
 from . import playlistsync
 from . import autocue as autocue_mod
 from .autocue import package as autocue_package
+from .autocue import runlog as autocue_runlog
 from .autocue import sources as autocue_sources
 from . import probe as probe_mod
 from . import wavedetail as wavedetail_mod
@@ -2366,6 +2366,21 @@ def _base_follow_reread(base: dict | None, snap: dict | None, state: dict, rb_st
     return done
 
 
+def _phrases_follow_reread(conn, path: str, snap: dict | None, state: dict) -> dict:
+    """Bearbeitete Phrasen, die nur die ALTE Lesart mitgespeichert haben (Grid bearbeitet,
+    Phrasen nie), folgen der neuen -- sonst blieben falsch gelesene Phrasen (phrasefit.py)
+    an bearbeiteten Tracks haengen. snap wie bei _base_follow_reread() vor dem Speichern.
+    Rueckgabe: Felder fuer db.save_dj_track(), leer = nichts zu tun."""
+    if not snap or not snap.get("phrases") or "phrases" in (snap.get("changed") or []):
+        return {}
+    edits = db_mod.get_dj_track(conn, path)
+    moved = gridstore.follow_phrases(edits["phrases"], snap["phrases"], state.get("phrases"))
+    if moved is None:
+        return {}
+    beats = gridstore.own_inputs(conn, path)["beats"]
+    return {"phrases": _snap_phrases(moved, beats, False) if beats else moved}
+
+
 def _dj_rb_hashes(state: dict) -> dict:
     """Pruefsummen dessen, was Rekordbox zu einem Track hat, je Feld auf SEINER
     Zeitachse. Daran haengt die Rueckfrage bei Abweichungen."""
@@ -2891,7 +2906,8 @@ def _dj_time(value, lo: float = 0) -> float:
 def _clean_dj_ramp(ramp) -> dict:
     """Tempo-Rampe eines Abschnitts (dj.js, djRampTimes()): Schlagzahl, Anker [[k, s]] bzw.
     [[k, s, 1]] (von Hand gesetzt, "An Audio anpassen" laesst ihn stehen) und das Tempo je
-    Schlag, das der Client aus den ungerundeten Zeiten rechnet."""
+    Schlag, das der Client aus den ungerundeten Zeiten rechnet. octave: Randtempi nach
+    djRampPeriods(); fehlt bei Rampen, die vor dieser Regel gespeichert wurden."""
     beats = int(ramp["beats"])               # 0 = offen ("Rampe Start" ohne Ende)
     if not 0 <= beats <= 4096:
         raise ValueError("Ungültige Rampe")
@@ -2905,7 +2921,7 @@ def _clean_dj_ramp(ramp) -> dict:
     tempos = [round(float(b), 3) for b in ramp.get("tempos") or []]
     if len(anchors) > beats or len(tempos) > beats or any(not 20 <= b <= 400 for b in tempos):
         raise ValueError("Ungültige Rampe")
-    return {"beats": beats, "anchors": anchors, "tempos": tempos}
+    return {"beats": beats, "anchors": anchors, "tempos": tempos, **({"octave": True} if ramp.get("octave") else {})}
 
 
 def _clean_dj_grid(grid) -> dict | None:
@@ -2939,6 +2955,34 @@ def _clean_dj_phrases(phrases) -> list | None:
             raise ValueError("Ungültige Phrase")
         out.append({"start": start, "end": end, "kind": kind, "num": max(0, min(9, int(p.get("num") or 0)))})
     return out
+
+
+def _same_cues(a: list, b: list) -> bool:
+    """Zwei Cue-Listen gleich, unabhaengig von der Reihenfolge? Zeiten auf 5 ms genau
+    (Rekordbox speichert ganze Millisekunden). Jeder Cue sucht sich seinen Partner:
+    nach Zeit sortieren reicht nicht, Cue und Loop duerfen an derselben Stelle liegen."""
+    def equal(x, y):
+        if any(x.get(k) != y.get(k) for k in ("kind", "slot")) or (x.get("name") or "") != (y.get("name") or ""):
+            return False
+        if list(x.get("color") or []) != list(y.get("color") or []) or bool(x.get("active")) != bool(y.get("active")):
+            return False
+        lx, ly = x.get("loop_s"), y.get("loop_s")
+        return (abs(float(x["position_s"]) - float(y["position_s"])) <= 0.005 and (lx is None) == (ly is None)
+                and (lx is None or abs(float(lx) - float(ly)) <= 0.005))
+
+    if len(a) != len(b):
+        return False
+    rest = list(b)
+    for x in a:
+        hit = next((i for i, y in enumerate(rest) if equal(x, y)), None)
+        if hit is None:
+            return False
+        del rest[hit]
+    return True
+
+
+def _same_spot(a: dict, b: dict) -> bool:
+    return (a["kind"], a.get("slot")) == (b["kind"], b.get("slot")) and abs(a["position_s"] - b["position_s"]) < 0.002
 
 
 def _clean_dj_cues(cues) -> list | None:
@@ -3669,6 +3713,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._get_stems_download()
         elif route == "/api/stems/model":
             self._json({"ok": True, **self._stems_model_info()})
+        elif route == "/api/autocue/proposals":
+            self._get_autocue_proposals()
         elif route == "/api/autocue/models":
             self._json({"ok": True, "models": settings_mod.autocue_models_info()})
         elif route == "/api/autocue/model-export":
@@ -5014,6 +5060,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._post_phrases()
         elif route == "/api/autocue":
             self._post_autocue()
+        elif route == "/api/autocue/discard":
+            self._post_autocue_discard()
         elif route == "/api/dj-track":
             self._post_dj_track()
         elif route == "/api/dj-tempo":
@@ -6827,9 +6875,10 @@ class _Handler(BaseHTTPRequestHandler):
                 # Abgleich-Stand bearbeiteter Tracks folgt der neuen Lesart -- VOR dem
                 # Speichern der Snapshots, deren alte Fassung ist die Bruecke.
                 for path, state, rb_stamp in follow:
-                    base = db_mod.get_dj_base(conn, path)
-                    if _base_follow_reread(base, db_mod.get_rb_snapshot(conn, path), state, rb_stamp):
-                        db_mod.save_dj_track(conn, path, {}, base)
+                    base, old = db_mod.get_dj_base(conn, path), db_mod.get_rb_snapshot(conn, path)
+                    moved = _phrases_follow_reread(conn, path, old, state)
+                    if _base_follow_reread(base, old, state, rb_stamp) or moved:
+                        db_mod.save_dj_track(conn, path, moved, base, auto_lock=False)
                 for path, out in updates:
                     db_mod.save_rb_snapshot(conn, path, out)
             finally:
@@ -8671,8 +8720,9 @@ class _Handler(BaseHTTPRequestHandler):
                         # Unter dem Lock frisch: Abgleich-Stand mit der alten Lesart als Bruecke.
                         old = db_mod.get_rb_snapshot(conn, path)
                         base = db_mod.get_dj_base(conn, path)
-                        if _base_follow_reread(base, old, state, rb_stamp):
-                            db_mod.save_dj_track(conn, path, {}, base)
+                        moved = _phrases_follow_reread(conn, path, old, state)
+                        if _base_follow_reread(base, old, state, rb_stamp) or moved:
+                            db_mod.save_dj_track(conn, path, moved, base, auto_lock=False)
                         db_mod.save_rb_snapshot(conn, path, reread)
                     finally:
                         conn.close()
@@ -8705,6 +8755,11 @@ class _Handler(BaseHTTPRequestHandler):
             locks = db_mod.dj_locks(conn, path)
             stored = db_mod.get_phrases(conn, path) if source != "rekordbox" else None
             snap = db_mod.get_rb_snapshot(conn, path)
+            duration = db_mod.duration_of(conn, path)
+            # Offener Auto-Cue-Vorschlag; gehoert er zu einem anderen Beatgrid, nur "stale".
+            proposal = db_mod.autocue_proposals(conn, path).get(path) if preview_load is None else None
+            if proposal and proposal.pop("beats", None) != _dj_hash(gridstore.own_inputs(conn, path)["beats"]):
+                proposal = {"stale": True}
         finally:
             conn.close()
         if preview_load:
@@ -8753,7 +8808,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         grid_edit = edits["grid"]
         grid_beats = (grid_edit or {}).get("beats") or [] if grid_edit is not None else beats
-        phrase_items = _phrases_from_first_beat(edits["phrases"] if edits["phrases"] is not None else phrases, grid_beats)
+        phrase_items = gridstore.phrases_within(edits["phrases"] if edits["phrases"] is not None else phrases,
+                                                grid_beats, duration)
         hashes = _dj_rb_hashes(state)
         tag_diff = rekordbox_mod.tag_diff_map(_tag_rows(cfg, path)).get(path, []) if state["present"] else []
         return {
@@ -8782,6 +8838,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "tag_fields": [f for f in tag_diff if f != "bpm_half"] if state["present"] else [],
             },
             "palettes": rekordbox_mod.cue_palettes(),
+            "autocue": proposal,
         }
 
     def _get_dj_track(self) -> None:
@@ -8996,6 +9053,10 @@ class _Handler(BaseHTTPRequestHandler):
                 if not (0 < k < beats and t0 < sec < t1):
                     raise ValueError("Ungültiger Anker")
                 fixed[k] = sec
+            # Nach "Rampe Ende": Schlagzahl mit verdoppeltem langsameren Tempo zur Auswahl.
+            double = int(payload.get("double") or 0)
+            if double and (fixed or not 2 <= double <= 4096):
+                raise ValueError("Ungültige Schlagzahl")
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
@@ -9004,11 +9065,16 @@ class _Handler(BaseHTTPRequestHandler):
             self._reject_missing(path)
             return
         try:
-            fitted = beatgrid_mod.fit_ramp(path, t0, t1, bpm0, bpm1, beats, fixed=fixed)
+            decoded = beatgrid_mod._decode(path)
+            if double:
+                beats = beatgrid_mod.ramp_count(path, t0, t1, bpm0, bpm1, beats, double, decoded)
+            fitted = beatgrid_mod.fit_ramp(path, t0, t1, bpm0, bpm1, beats, decoded, fixed)
+            supports = beatgrid_mod.ramp_supports(t0, t1, bpm0, bpm1, beats, fitted, fixed)
         except Exception as exc:                       # noqa: BLE001
             self._fail(f"Rampe einpassen fehlgeschlagen: {exc}", 500)
             return
-        self._json({"ok": True, "beats": [list(b) for b in fitted]})
+        self._json({"ok": True, "count": beats, "beats": [list(b) for b in fitted],
+                    "supports": [list(b) for b in supports]})
 
     def _post_dj_track(self) -> None:
         """Bearbeitungen aus der DJ-Ansicht speichern. Nur die mitgeschickten
@@ -9030,6 +9096,9 @@ class _Handler(BaseHTTPRequestHandler):
             locks = payload.get("locks")
             if locks is not None and not isinstance(locks, dict):
                 raise ValueError("locks")
+            # Von Auto Cue uebernommen (Editor): was davon in den gespeicherten Cues steht.
+            auto = _clean_dj_cues(payload.get("autocue")) or []
+            auto = [c for c in auto if any(_same_spot(c, k) for k in fields.get("cues") or [])]
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
@@ -9052,15 +9121,27 @@ class _Handler(BaseHTTPRequestHandler):
             if v is None:
                 _base_drop_rb(base, f)
                 base["pushed"].pop(f, None)
+        logged = self._autocue_log_new(path, auto, self._own_beats(path, cfg), cfg) if auto else []
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
                 db_mod.save_dj_track(conn, path, fields, base)
+                if auto:
+                    db_mod.save_autocue_log(conn, path, logged)
+                    db_mod.drop_autocue_proposals(conn, [path])
                 if locks is not None:
                     db_mod.set_dj_locks(conn, path, locks)
             finally:
                 conn.close()
         self._json({"ok": True, "path": path})
+
+    @staticmethod
+    def _own_beats(path: str, cfg: dict) -> list:
+        conn = db_mod.connect(cfg)
+        try:
+            return gridstore.own_inputs(conn, path)["beats"]
+        finally:
+            conn.close()
 
     def _analysis_locks(self, path: str, cfg: dict) -> dict:
         """In der DJ-Ansicht bearbeitet oder von Hand gesperrt, je Beatgrid und Phrasen:
@@ -9127,6 +9208,9 @@ class _Handler(BaseHTTPRequestHandler):
         # in changed fest, die gehen dadurch nicht verloren.
         rb_stamp = _rb_stamp(rekordbox_mod.track_stamp(path))
         hashes = _dj_rb_hashes(state)
+        # Beim Schreiben des Grids mitgenommene Phrasen (rekordbox._carry_pssi()) sind
+        # TrackTabs Werk, keine Aenderung in Rekordbox -- ausser dort ist schon eine offen.
+        carried = [f for f in result.get("carried", []) if f not in result.get("written", [])]
         if "vocals" in result.get("written", []):
             # Vocal-Daten fuehren ihren Abgleich-Stand selbst (Tabelle vocals, Spalte pushed).
             vocals_mod.after_push(cfg, path, self.lock)
@@ -9154,6 +9238,12 @@ class _Handler(BaseHTTPRequestHandler):
                         _base_note_rb(base, f, state)
                         if edits[f] is not None:
                             base["pushed"][f] = _dj_hash(edits[f])
+                    if carried:
+                        held = db_mod.get_rb_snapshot(conn, path)
+                        carried = [f for f in carried if f not in ((held or {}).get("changed") or [])]
+                    for f in carried:
+                        if f in base["rb"]:
+                            _base_note_rb(base, f, state)
                     db_mod.save_dj_track(conn, path, {}, base)
                     # Was in Rekordbox steht, soll keine Analyse mehr ueberschreiben.
                     if [w for w in result.get("written", []) if w not in ("tags", "vocals")] and state["analysed"]:
@@ -9163,7 +9253,7 @@ class _Handler(BaseHTTPRequestHandler):
                     if snap or action == "load":
                         out = _rb_snapshot_sync(
                             snap, state,
-                            take=names if action == "load" else result.get("written", []),
+                            take=names if action == "load" else [*result.get("written", []), *carried],
                             seen=names if action == "keep" else [])
                         if rb_stamp is not None and action != "keep":
                             out["stamp"] = rb_stamp
@@ -9326,6 +9416,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             edits = db_mod.get_dj_track(conn, path)
             stored = db_mod.get_phrases(conn, path)
+            length = db_mod.duration_of(conn, path)
         finally:
             conn.close()
         # Beim Neuanlegen gibt es nichts zu messen, dort gilt die Regel aus dem Dateikopf.
@@ -9363,7 +9454,7 @@ class _Handler(BaseHTTPRequestHandler):
         phrase_items = None
         if "phrases" in names and phrases:
             own_beats = (grid or {}).get("beats") if grid is not None else (stored or {}).get("beats")
-            phrases = _phrases_from_first_beat(phrases, own_beats or [])
+            phrases = gridstore.phrases_within(phrases, own_beats or [], length)
             phrase_items = [{**p, "start": rb_time(p["start"]), "end": rb_time(p["end"])} for p in phrases]
         cue_items = None
         # own_cues: Cues auf TrackTabs Achse, wenn es keine Bearbeitung gibt (Ersetzen
@@ -9527,11 +9618,13 @@ class _Handler(BaseHTTPRequestHandler):
             return []
 
     def _post_autocue(self) -> None:
-        """Auto Cue fuer EINEN Pfad (app/autocue/). apply: Ergebnis gleich als Cues des
-        Tracks speichern (Sammelaktion); ohne apply nur zurueckgeben, der DJ-Editor
-        uebernimmt es mit Rueckgaengig. Ersetzt die Cue-Liste komplett -- aber nur,
-        wenn Cues entstanden sind: eine leere Liste loeschte beim naechsten
-        Rekordbox-Update dort alle Cues. Fehlt jedes Grid, misst es vorher
+        """Auto Cue fuer EINEN Pfad (app/autocue/). apply (Sammelaktion): hat der Track noch
+        keine Cues, gleich speichern ("saved"), sonst als Vorschlag ablegen ("proposed") --
+        vorhandene Cues ersetzt nur der Nutzer selbst. Ohne apply nur zurueckgeben, der
+        DJ-Editor zeigt die Vorschau und uebernimmt mit Rueckgaengig (/api/dj-track,
+        Feld autocue). "unchanged": der Track hat genau diese Cues schon. Gespeichert wird
+        die Cue-Liste komplett, aber nur bei Ergebnissen: eine leere Liste loeschte beim
+        naechsten Rekordbox-Update dort alle Cues. Fehlt jedes Grid, misst es vorher
         (wie /api/phrases). dj_track steckt nicht im Report, also kein _rebuild().
         Messen und Analyse laufen AUSSERHALB von self.lock."""
         try:
@@ -9577,31 +9670,113 @@ class _Handler(BaseHTTPRequestHandler):
             return
         out = {"ok": True, "path": path, "measured": measured, "loaded": inputs["loaded"], **result}
         if result["status"] == "done":
-            # Herkunftsnachweis fuers Training, auch ohne apply (der Editor uebernimmt es meist).
-            # Nur Stellen, an denen der Track noch keinen Cue hat: eine verworfene Vorschau
-            # darf vorhandene Hand-Cues nicht zu "von Auto Cue" machen.
-            from .autocue.training import labels as autocue_labels
-            logged = autocue_labels.new_auto_cues(result["cues"], self._autocue_existing_cues(path, cfg),
-                                                  autocue_labels.beat_seconds(inputs["beats"]))
-            with self.lock:
-                conn = db_mod.connect(cfg)
-                try:
-                    db_mod.save_autocue_log(conn, path, logged)
-                finally:
-                    conn.close()
-        if apply and result["status"] == "done":
-            hashes = _dj_rb_hashes(rekordbox_mod.track_state(path))
-            with self.lock:
-                conn = db_mod.connect(cfg)
-                try:
-                    base = db_mod.get_dj_base(conn, path)
-                    base["rb"].setdefault("cues", hashes["cues"])
-                    db_mod.save_dj_track(conn, path, {"cues": _clean_dj_cues(result["cues"])}, base,
-                                         auto_lock=False)
-                finally:
-                    conn.close()
-            out["saved"] = True
+            cues = _clean_dj_cues(result["cues"])
+            out["unchanged"] = _same_cues(cues, self._autocue_existing_cues(path, cfg))
+            if out["unchanged"]:
+                self._autocue_drop_proposals([path], cfg)
+            elif not apply:
+                # Ein frueher abgelegter Vorschlag ist ueberholt, der neue tritt an seine Stelle.
+                self._autocue_propose(path, cues, inputs["beats"], cfg, replace_only=True)
+            elif not self._autocue_has_cues(path, cfg) and self._autocue_save(path, cues, inputs["beats"], cfg):
+                out["saved"] = True
+            else:
+                # Vorhandene Cues ueberschreibt die Sammelaktion nie: Vorschlag ablegen.
+                self._autocue_propose(path, cues, inputs["beats"], cfg)
+                out["proposed"] = True
+        elif result["status"] in ("none", "badgrid"):
+            # Ein frueherer Vorschlag gilt nicht mehr, auch wenn der Editor gerechnet hat.
+            self._autocue_drop_proposals([path], cfg)
+        outcome = next((k for k in ("unchanged", "proposed", "saved") if out.get(k)),
+                       "preview" if result["status"] == "done" else result["status"])
+        autocue_runlog.write(path, outcome, result, autocue_mod.model_dir(cfg), cfg)
         self._json(out)
+
+    def _autocue_has_cues(self, path: str, cfg: dict) -> bool:
+        """Hat der Track schon Cues, in TrackTab oder in Rekordbox? Bewusst ohne
+        beatgrid_source und ohne den Versatz: im Zweifel gibt es einen Vorschlag statt
+        eines Ueberschreibens."""
+        conn = db_mod.connect(cfg)
+        try:
+            edits = db_mod.get_dj_track(conn, path)["cues"]
+            snap = db_mod.get_rb_snapshot(conn, path)
+            in_rb = conn.execute("SELECT 1 FROM rekordbox WHERE path = ?", (path,)).fetchone() is not None
+        finally:
+            conn.close()
+        if edits is not None:
+            return bool(edits)
+        if (snap or {}).get("cues"):
+            return True
+        state = rekordbox_mod.track_state(path)
+        return bool(state["cues"]) or (in_rb and not state["available"])
+
+    def _autocue_log_new(self, path: str, cues: list, beats: list, cfg: dict) -> list:
+        """Welche der jetzt uebernommenen Auto-Cues ins Protokoll (autocue_log) gehoeren:
+        nur Stellen, an denen der Track vorher noch keinen Cue hatte. VOR dem Speichern rufen."""
+        from .autocue.training import labels as autocue_labels
+        return autocue_labels.new_auto_cues(cues, self._autocue_existing_cues(path, cfg),
+                                            autocue_labels.beat_seconds(beats))
+
+    def _autocue_propose(self, path: str, cues: list, beats: list, cfg: dict, replace_only: bool = False) -> None:
+        """Ergebnis als Vorschlag ablegen. replace_only: nur, wenn schon einer offen ist."""
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                if not replace_only or db_mod.autocue_proposals(conn, path):
+                    db_mod.save_autocue_proposal(conn, path, {"cues": cues, "beats": _dj_hash(beats)})
+            finally:
+                conn.close()
+
+    def _autocue_save(self, path: str, cues: list, beats: list, cfg: dict) -> bool:
+        """Auto-Cue-Ergebnis als Cues des Tracks speichern, samt Herkunftsnachweis fuers
+        Training. Ein offener Vorschlag ist damit erledigt. Rekordbox lesen laeuft
+        ausserhalb von self.lock -- deshalb unter der Sperre noch einmal nachsehen: hat der
+        Nutzer inzwischen im Editor Cues gesetzt, bleibt alles, wie es ist (False)."""
+        hashes = _dj_rb_hashes(rekordbox_mod.track_state(path))
+        logged = self._autocue_log_new(path, cues, beats, cfg)
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                if db_mod.get_dj_track(conn, path)["cues"]:
+                    return False
+                base = db_mod.get_dj_base(conn, path)
+                base["rb"].setdefault("cues", hashes["cues"])
+                db_mod.save_dj_track(conn, path, {"cues": cues}, base, auto_lock=False)
+                db_mod.save_autocue_log(conn, path, logged)
+                db_mod.drop_autocue_proposals(conn, [path])
+                return True
+            finally:
+                conn.close()
+
+    def _autocue_drop_proposals(self, paths: list, cfg: dict) -> None:
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                db_mod.drop_autocue_proposals(conn, paths)
+            finally:
+                conn.close()
+
+    def _get_autocue_proposals(self) -> None:
+        """Offene Auto-Cue-Vorschlaege aller Tracks, fuer den Zeilen-Hinweis. Ohne
+        Pruefung gegen das Beatgrid (die laeuft beim Oeffnen)."""
+        conn = db_mod.connect(cfgmod.load())
+        try:
+            found = db_mod.autocue_proposals(conn)
+        finally:
+            conn.close()
+        self._json({"ok": True, "proposals": [
+            {"path": p, "hot": sum(c["kind"] == "hot" for c in d["cues"]),
+             "memory": sum(c["kind"] != "hot" for c in d["cues"])} for p, d in found.items()]})
+
+    def _post_autocue_discard(self) -> None:
+        """Vorschlag eines Tracks verwerfen, seine Cues bleiben. Uebernommen wird nur im
+        DJ-Editor (/api/dj-track, Feld autocue)."""
+        try:
+            path = str(json.loads(self._body(100_000).decode("utf-8"))["path"])
+        except (ValueError, KeyError, TypeError) as exc:
+            self._fail(f"Ungültige Anfrage: {exc}")
+            return
+        self._autocue_drop_proposals([path], cfgmod.load())
+        self._json({"ok": True})
 
     def _post_genremood(self) -> None:
         """Genre-Vorschlaege, Stimmung und Energie messen (genremood.py) --
@@ -12147,4 +12322,16 @@ def serve(console, port: int = 8756, open_browser: bool = True) -> int:
             backup_mod.backup_on_close(cfg)
         except Exception as exc:                       # noqa: BLE001
             console.print(f"[dim]Automatisches Backup uebersprungen: {exc}[/dim]")
+        # Ganz zum Schluss: VACUUM sperrt die Datenbank fuer Sekunden, im Betrieb
+        # scheiterten daran Speichervorgaenge. Laeuft schon die naechste Instanz oder
+        # ein Scan im Terminal, laesst shrink() es aus. Wird es abgebrochen, bleibt der alte
+        # Stand, das naechste Beenden versucht es wieder.
+        try:
+            conn = db_mod.connect(cfg)
+            try:
+                db_mod.shrink(conn)
+            finally:
+                conn.close()
+        except Exception as exc:                       # noqa: BLE001
+            errlog.quiet("Datenbank verkleinern", exc)
     return 0

@@ -210,3 +210,5 @@ class CuePoint:
     color: object = None      # [r, g, b] oder None (keine Farbe)
     priority: int = 99        # Memory-Budget: niedrig = wichtig
     role: str = ""            # Rolle oder Slot-ID ("hot_b", "memory_3")
+    loop_end: float | None = None   # Loop-Ende in Sekunden, None = kein Loop
+    loop_active: bool = False       # Active Memory Loop (nur Memory)

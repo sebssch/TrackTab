@@ -2,12 +2,16 @@
 import json
 import os
 import subprocess
+import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from app import errlog, media, safewrite, tags
 from tests import BASE, make_audio
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class SafeWrite(unittest.TestCase):
@@ -72,22 +76,15 @@ class SafeWrite(unittest.TestCase):
         safewrite._drop({**entry, "clone": "/Volumes/gibt es nicht/x.tracktab-journal"})
         self.assertTrue(os.path.exists(entry["note"]))
         safewrite._drop({**entry, "clone": real})
+        safewrite._release(entry)
         self.assertEqual(self.left_over(), [])
-
-    def set_pid(self, entry, pid):
-        note = Path(entry["note"])
-        note.write_text(json.dumps({**json.loads(note.read_text()), "pid": pid}))
-
-    def dead_pid(self):
-        p = subprocess.Popen(["/usr/bin/true"])
-        p.wait()
-        return p.pid
 
     def crash(self, path, damage):
         entry = safewrite._begin(str(path))
         self.assertIsNotNone(entry)
         damage()
-        self.set_pid(entry, self.dead_pid())
+        safewrite._release(entry)          # macht das System, wenn der Prozess endet
+        return entry
 
     def test_recover_after_crash(self):
         before = self.mp3.read_bytes()
@@ -108,12 +105,58 @@ class SafeWrite(unittest.TestCase):
         self.assertEqual((out["restored"], out["intact"]), ([], 1))
         self.assertEqual(tags.read_identity(str(self.mp3))["title"], "fertig")
 
-    def test_running_process_is_left_alone(self):
+    def test_killed_process_is_recovered(self):
+        """Echter Abbruch, und die Prozess-Nummer im Vermerk (alte Fassung) lebt noch."""
+        before = self.mp3.read_bytes()
+        code = ("import os, sys\nfrom app import config, safewrite\n"
+                "config.use_base_dir(sys.argv[1])\n"
+                "with safewrite.guarded(sys.argv[2]):\n"
+                "    os.truncate(sys.argv[2], 6000)\n    os._exit(9)\n")
+        p = subprocess.run([sys.executable, "-c", code, str(BASE), str(self.mp3)], cwd=ROOT)
+        self.assertEqual(p.returncode, 9)
+        note = next(f for f in self.left_over() if f.suffix == ".json")
+        note.write_text(json.dumps({**json.loads(note.read_text()), "pid": 1}))
+        self.assertEqual(safewrite.recover()["restored"], [str(self.mp3)])
+        self.assertEqual((self.mp3.read_bytes(), self.left_over()), (before, []))
+
+    def test_running_write_is_left_alone(self):
         entry = safewrite._begin(str(self.mp3))
-        self.set_pid(entry, os.getppid())
         safewrite.recover()
         self.assertEqual(len(self.left_over()), 2)
         safewrite._drop(entry)
+        safewrite._release(entry)
+
+    def test_new_write_settles_the_crash_first(self):
+        """Neue Tags nach dem Absturz ueberleben die Wiederherstellung beim Start."""
+        audio = media.audio_fingerprint(str(self.mp3))
+        self.crash(self.mp3, lambda: os.truncate(self.mp3, self.mp3.stat().st_size // 2))
+        tags.write_tags(str(self.mp3), {"title": "danach"})
+        self.assertEqual(safewrite.recover(), {"restored": [], "intact": 0, "kept": 0})
+        self.assertEqual(tags.read_identity(str(self.mp3))["title"], "danach")
+        self.assertEqual(media.audio_fingerprint(str(self.mp3)), audio)
+
+    def test_new_write_waits_for_recovery(self):
+        self.crash(self.mp3, lambda: os.truncate(self.mp3, self.mp3.stat().st_size // 2))
+        inside, go, real = threading.Event(), threading.Event(), safewrite._restore
+
+        def slow(entry):
+            inside.set()
+            go.wait(10)
+            real(entry)
+
+        with mock.patch.object(safewrite, "_restore", slow):
+            first = threading.Thread(target=safewrite.recover)
+            first.start()
+            self.assertTrue(inside.wait(10))
+            second = threading.Thread(target=tags.write_tags, args=(str(self.mp3), {"title": "danach"}))
+            second.start()
+            second.join(0.3)
+            self.assertTrue(second.is_alive())
+            go.set()
+            first.join(10)
+            second.join(10)
+        self.assertEqual(tags.read_identity(str(self.mp3))["title"], "danach")
+        self.assertEqual((self.left_over(), safewrite._LOCKS), ([], {}))
 
     def test_without_clone_support(self):
         with mock.patch.object(safewrite, "_clonefile", return_value=45):

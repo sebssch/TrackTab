@@ -2807,6 +2807,7 @@ function renderTree() {
 // getrennte Typen, damit ein Knoten-Zug nie als Track-Zug missverstanden wird
 // (beim dragover ist der INHALT noch nicht lesbar, nur die Typliste).
 const DND_TRACKS = "application/x-tracktab-tracks";
+const DND_QUEUE = "application/x-tracktab-queue";     // Umsortieren in der Warteschlange
 const DND_NODE = "application/x-tracktab-node";
 // Zeilen-Indizes (DATA) -- nur fuers Umsortieren in einer Rekordbox-Playlist.
 const DND_ROWS = "application/x-tracktab-rows";
@@ -6285,7 +6286,7 @@ async function syncMarks(opts) {
   }
   try {
     const plMark = playlistReadMark();
-    const [ign, cor, ddm, rbx, mad, pls, mgd, djb, igi, utg, mde] = await Promise.all([
+    const [ign, cor, ddm, rbx, mad, pls, mgd, djb, igi, utg, mde, acp] = await Promise.all([
       fetch("/api/ignored", {cache: "no-store"}).then(r => r.json()),
       fetch("/api/corrected", {cache: "no-store"}).then(r => r.json()),
       fetch("/api/dup-dismissed", {cache: "no-store"}).then(r => r.json()),
@@ -6301,7 +6302,9 @@ async function syncMarks(opts) {
       // kommen (server._mytag_pull()), nicht nur aus diesem Fenster.
       fetch("/api/user-tags", {cache: "no-store"}).then(r => r.json()),
       fetch("/api/mood-edit", {cache: "no-store"}).then(r => r.json()),
+      fetch("/api/autocue/proposals", {cache: "no-store"}).then(r => r.json()),
     ]);
+    adoptAutoCueProposals(acp);
     if (utg && utg.ok) adoptUserTags(utg.tags);
     if (mde && mde.ok) adoptMoodEdits(mde.edits);
     IGN_ISSUES.clear(); albumOpenCache = null;
@@ -9606,6 +9609,13 @@ let dupGroupsDirty = false;
 // dupLibraryMatches()).
 const ROW_FLAG_PROVIDERS = [];
 const ROW_FLAG_ACTIONS = {};
+// Offene Auto-Cue-Vorschlaege: Pfad -> {hot, memory} (syncMarks(),
+// /api/autocue/proposals). Etikett und Vorschau in dj.js.
+const AUTOCUE_PROPOSALS = new Map();
+function adoptAutoCueProposals(data) {
+  AUTOCUE_PROPOSALS.clear();
+  for (const p of (data && data.proposals) || []) AUTOCUE_PROPOSALS.set(p.path, p);
+}
 function rowFlags(r) {
   const out = [];
   for (const p of ROW_FLAG_PROVIDERS) { const f = p(r); if (f) out.push(f); }
@@ -13266,8 +13276,17 @@ function moveClientPath(oldPath, newPath) {
     USER_TAGS.set(newPath, USER_TAGS.get(oldPath));
     USER_TAGS.delete(oldPath);
   }
+  const proposal = AUTOCUE_PROPOSALS.get(oldPath);
+  if (proposal) {
+    AUTOCUE_PROPOSALS.delete(oldPath);
+    AUTOCUE_PROPOSALS.set(newPath, {...proposal, path: newPath});
+  }
+  if (DJ && DJ.path === oldPath) djMovePath(DJ, newPath);
   const row = ROW_BY_PATH.get(oldPath);
   if (row) { ROW_BY_PATH.delete(oldPath); ROW_BY_PATH.set(newPath, row); }
+  // Die gemerkte Warteschlange steht mit Pfaden im Browser-Speicher; ihre Quelle
+  // schreibt saveQueueState() nicht mit. Gebuendelt, auch bei vielen Tracks.
+  if (queueState.ctx || queueState.tracks.length || queueState.history.length) scheduleQueueContextSave();
 }
 
 // Misst die angegebenen Tracks neu und schreibt das Ergebnis in DATA zurueck.
@@ -17973,6 +17992,53 @@ function autocueOptions(values, current, label) {
     esc(label(v))}</option>`).join("");
 }
 
+// Gespeichert wird der Abstand in Takten (slots.py), angezeigt in Schlaegen wie die Loop-Laenge.
+function autocueOffsetLabel(bars) {
+  return bars === "auto" ? t("autocue.offset_auto") : t("autocue.offset_beats", {n: bars * 4});
+}
+
+// Loop je Zeile: an/aus, Laenge in Schlaegen und -- nur Memory, hoechstens eine Zeile --
+// "automatisch aktiv" (Active Memory Loop). Der Schalter steht in jeder Memory-Zeile; wo er
+// nicht geht, ist er gesperrt und der Tooltip nennt den Grund (Nutzervorgabe).
+function autocueLoopHTML(group, slot, i) {
+  const toggle = (field, on, key, blocked = "") => `<label class="toggle${blocked ? " disabled" : ""}" title="${
+      esc(blocked || t(`autocue.${key}_title`))}">
+      <input type="checkbox" data-aclf="${field}"${on ? " checked" : ""}${blocked ? " disabled" : ""}><span class="toggle-track"><span class="toggle-thumb"></span></span>
+      ${esc(t("autocue." + key))}</label>`;
+  const loops = (schema.autocue_choices || {}).loops || [];
+  return `<div class="acslot-loop">${toggle("loop", !!slot.loop, "loop")}
+    ${slot.loop ? `<select data-acf="loop" aria-label="${esc(t("autocue.loop_length"))}">${autocueOptions(loops, slot.loop,
+      n => t("autocue.loop_beats", {n}))}</select>` : ""}
+    ${group === "memory" ? toggle("active", !!slot.active, "loop_active", autocueActiveBlocked(autocueDraft.memory, i)) : ""}
+  </div>`;
+}
+
+// Mit automatischem Abstand nicht: aus so einer Zeile koennen mehrere Cues entstehen.
+function autocueLoopCanBeActive(group, slot) {
+  return group === "memory" && !(slot.mode === "rule" && slot.offset === "auto");
+}
+
+// Warum sich "Automatisch aktiv" in dieser Memory-Zeile nicht einschalten laesst, "" = geht.
+function autocueActiveBlocked(rows, i) {
+  if (!autocueLoopCanBeActive("memory", rows[i])) return t("autocue.loop_active_auto");
+  const other = rows.findIndex((s, k) => k !== i && s.active);
+  return other < 0 ? "" : t("autocue.loop_active_taken", {n: autocueSlotKey("memory", other)});
+}
+
+// Schalter "Loop" bzw. "Automatisch aktiv" umlegen. Die Felder fehlen, wenn sie aus sind
+// (wie in slots.py), sonst gaelte eine unveraenderte Belegung als geaendert. "Automatisch
+// aktiv" schaltet den Loop mit ein und nimmt ihn nie einer anderen Zeile weg.
+function autocueSetLoop(rows, i, field, on) {
+  const slot = rows[i];
+  if (field === "active") {
+    delete slot.active;
+    if (on && !autocueActiveBlocked(rows, i)) { slot.loop = slot.loop || 16; slot.active = true; }
+  } else {
+    delete slot.loop; delete slot.active;
+    if (on) slot.loop = 16;
+  }
+}
+
 function autocueRowHTML(group, i, slot) {
   const ch = schema.autocue_choices || {roles: [], anchors: [], offsets: []};
   const palette = (schema.cue_palettes || {})[group === "hot" ? "hot" : "memory"] || [];
@@ -17986,7 +18052,7 @@ function autocueRowHTML(group, i, slot) {
   const what = mode === "role"
     ? `<select data-acf="role">${autocueOptions(ch.roles, slot.role || ch.roles[0], role)}</select>`
     : `<select data-acf="offset" class="acslot-offset">${autocueOptions(offsets, slot.offset ?? 8,
-        o => o === "auto" ? t("autocue.offset_auto") : t("autocue.offset_bars", {n: o}))}</select>
+        autocueOffsetLabel)}</select>
       <select data-acf="direction" class="acslot-dir">${autocueOptions(["before", "after"], slot.direction || "before",
         d => t("autocue.dir." + d))}</select>
       <select data-acf="anchor">${autocueOptions(ch.anchors, slot.anchor || "drop2", role)}</select>`;
@@ -17997,6 +18063,7 @@ function autocueRowHTML(group, i, slot) {
       ${mode === "off" ? "" : `<div class="acslot-what">${what}</div>
       <input type="text" data-acf="name" value="${esc(slot.name || "")}" placeholder="${esc(t("autocue.name_placeholder"))}">`}
     </div>
+    ${mode === "off" ? "" : autocueLoopHTML(group, slot, i)}
     ${mode === "off" ? "" : `<div class="acslot-colors">${palette.map((c, k) =>
       `<button type="button" class="acswatch${sameColor(c) ? " on" : ""}" data-acc="${k}"
         style="background:rgb(${c.join(",")})" title="${esc(t("autocue.color_title"))}"></button>`).join("")}</div>`}
@@ -18064,6 +18131,7 @@ function wireAutocueSlotRows(group) {
       const field = el.dataset.acf;
       const read = () => {
         if (field === "offset") slot.offset = el.value === "auto" ? "auto" : +el.value;
+        else if (field === "loop") slot.loop = +el.value;
         else slot[field] = el.value;
       };
       if (field === "mode") {
@@ -18079,11 +18147,23 @@ function wireAutocueSlotRows(group) {
             slot.direction = slot.direction || "before";
           }
           if (slot.mode !== "off" && !slot.color) slot.color = palette[0];
+          // Eine ausgeschaltete Zeile darf den einen aktiven Loop nicht behalten.
+          if (slot.mode === "off" || !autocueLoopCanBeActive(group, slot)) delete slot.active;
+          redrawAutocueSlotRows(group);
+        };
+      } else if (field === "offset") {
+        el.onchange = () => {
+          read();
+          if (!autocueLoopCanBeActive(group, slot)) delete slot.active;
           redrawAutocueSlotRows(group);
         };
       } else {
         el.oninput = el.onchange = read;
       }
+    });
+    row.querySelectorAll("[data-aclf]").forEach(el => el.onchange = () => {
+      autocueSetLoop(autocueDraft[group], i, el.dataset.aclf, el.checked);
+      redrawAutocueSlotRows(group);
     });
     row.querySelectorAll("[data-acc]").forEach(btn => btn.onclick = () => {
       slot.color = palette[+btn.dataset.acc];
@@ -19522,10 +19602,10 @@ function detailFact(label, value, unit, note, {tone = "", title = ""} = {}) {
   </div>`;
 }
 
-// Gruppe gleich breiter Kacheln; die Gruppen teilen sich die Zeile nach ihrer
-// Anzahl, damit alle Kacheln gleich breit bleiben (Lautheit kann fehlen).
+// Messwerte bzw. Datei: Auf breiter Flaeche stehen alle Kacheln gleich breit in
+// einer Reihe, erst beim Umbruch bekommt jede Gruppe ihre eigene (app.css).
 const detailFactGroup = (facts, cls = "") =>
-  `<div class="dfacts-group${cls}" style="flex-grow:${facts.length}">${facts.join("")}</div>`;
+  `<div class="dfacts-group${cls}">${facts.join("")}</div>`;
 
 // Einordnung des Cutoffs in Kurzform; die ausfuehrliche Begruendung steht bei
 // auffaelligen Tracks als Liste unter den Kacheln (detailReasons()).
@@ -19784,6 +19864,7 @@ function wavePump() {
     entry.sync();
     paintWaveEntry(entry);
     if (entry.syncLabels) entry.syncLabels();
+    if (entry.timeEl) placeWaveTime(entry);
     if (entry.loadingAnim) loading = true;
   }
   renderPlayerProgress();
@@ -19858,8 +19939,27 @@ function playerHTML(r) {
   return `<div class="player">
     <button class="pbtn" data-act="toggle" title="${esc(t("action.play_space"))}">${ICONS.play}</button>
     <canvas class="wave" height="80" title="${esc(t("action.seek"))}"></canvas>
-    <span class="ptime">–:––</span>
+    <span class="ptime">${esc(waveTimeLabel(-1, r.du, r.du))}</span>
   </div>`;
+}
+
+// Zeit auf der Wellenform: ruhend (sec < 0) nur die Dauer, sonst Position / Dauer.
+// Solange der Browser die Dauer nicht kennt, gilt die gemessene.
+function waveTimeLabel(sec, duration, measured) {
+  const total = fmtTime(isFinite(duration) ? Math.floor(duration) : measured);
+  return sec < 0 ? total : fmtTime(sec) + " / " + total;
+}
+
+// Liegt ein Cue-Marker unter der Zeitanzeige, rueckt sie unter dessen Faehnchen.
+// Gemessen wird nur, wenn sich Daten, Breite, Dauer oder Textlaenge aendern.
+function placeWaveTime(entry) {
+  const el = entry.timeEl, d = entry.duration;
+  const key = `${entry.dataRev}|${entry.w}|${d}|${el.textContent.length}`;
+  if (entry._timeKey === key) return;
+  entry._timeKey = key;
+  const left = el.offsetLeft - 9;   // halbe Faehnchenbreite, siehe drawCueMarkers()
+  el.classList.toggle("below", isFinite(d) && d > 0 &&
+    (entry.cues || []).some(c => c.position_s / d * entry.w >= left));
 }
 
 // entry = Player-Eintrag aus players/waveViews (siehe mountDropPlayer/
@@ -20524,7 +20624,7 @@ function mountDropPlayer(root, r) {
   const audio = new Audio(r.blobUrl || ("/api/audio?path=" + encodeURIComponent(r.p)));
   audio.preload = "metadata";
   const entry = registerWaveEntry({
-    root: root, canvas: canvas, audio: audio,
+    root: root, canvas: canvas, audio: audio, timeEl: time,
     peaks: null, cues: null, waveform: null,
     // Holt Position und Dauer aus der eigenen Quelle (siehe wavePump()).
     sync() { this.currentTime = audio.currentTime; this.duration = audio.duration; },
@@ -20532,11 +20632,10 @@ function mountDropPlayer(root, r) {
     // textContent-Schreiben pro Bild waere 60 Layout-Invalidierungen je
     // Sekunde fuer eine Anzeige, die sich einmal pro Sekunde aendert.
     syncLabels() {
-      const sec = Math.floor(audio.currentTime);
+      const sec = audio.paused && !audio.currentTime ? -1 : Math.floor(audio.currentTime);
       if (sec === this._sec) return;
       this._sec = sec;
-      time.textContent = fmtTime(sec) + " / " +
-        (isFinite(audio.duration) ? fmtTime(Math.floor(audio.duration)) : fmtTime(r.du));
+      time.textContent = waveTimeLabel(sec, audio.duration, r.du);
     },
     // Wird die Zeile zugeklappt, muss die Wiedergabe enden (siehe
     // _waveUnmountObserver).
@@ -21282,9 +21381,16 @@ function queueContextPlaylistChanged(payload) {
     }
     if (!rows.length) return;
   } else {
-    const before = ctx.all.length;
-    ctx.all = ctx.all.filter(r => !paths.has(r.p));
+    const all = ctx.all, before = all.length;
+    ctx.all = all.filter(r => !paths.has(r.p));
     if (ctx.all.length === before) return;
+    // posRow nicht auf einem entfernten Track stehen lassen (wie requeueCurrent()):
+    // sonst begaenne der Rest beim Umschalten von Shuffle wieder am Listenanfang.
+    if (ctx.posRow && paths.has(ctx.posRow.p) && ctx.idx.has(ctx.posRow.i)) {
+      let pos = ctx.idx.get(ctx.posRow.i) - 1;
+      while (pos >= 0 && paths.has(all[pos].p)) pos--;
+      ctx.posRow = pos >= 0 ? all[pos] : null;
+    }
     for (const r of ctx.rest) if (paths.has(r.p)) ctx.pin.delete(r.i);
     ctx.rest = ctx.rest.filter(r => !paths.has(r.p));
     ctx.idx = new Map();
@@ -21340,9 +21446,7 @@ function mountLibraryPlayer(root, r) {
       const sec = cur ? Math.floor(this.currentTime) : -1;
       if (sec === this._sec) return;
       this._sec = sec;
-      time.textContent = cur
-        ? fmtTime(sec) + " / " + (isFinite(this.duration) ? fmtTime(Math.floor(this.duration)) : fmtTime(r.du))
-        : "–:–– / " + fmtTime(r.du);
+      time.textContent = waveTimeLabel(sec, this.duration, r.du);
     },
     // Wird die Zeile wieder zugeklappt, bleibt die (globale) Wiedergabe
     // bestehen -- nur die Wellenform-Ansicht selbst verschwindet.
@@ -21945,6 +22049,15 @@ function showMoreQueueItems() {
 // Klicks und Ziehen finden ihr Ziel ueber data-qsec/data-qidx/data-qhidx.
 // Vorher hingen an jeder Zeile eigene Handler, neu bei jedem Trackwechsel.
 let queueDragFrom = null;
+// Heutige Stelle des gezogenen Eintrags, -1 = nicht mehr in der Liste (laeuft inzwischen). Ein
+// Track kann mehrfach eingereiht sein: dann der Eintrag, der der alten Stelle am naechsten ist.
+function queueDragIndex(from) {
+  let best = -1;
+  queueSection(from.sec).forEach((r, k) => {
+    if (r === from.row && (best < 0 || Math.abs(k - from.idx) < Math.abs(best - from.idx))) best = k;
+  });
+  return best;
+}
 function wireQueueListOnce(list, popup) {
   if (list._wired) return;
   list._wired = true;
@@ -21963,14 +22076,22 @@ function wireQueueListOnce(list, popup) {
     if (ev.target.closest(".queueitem-grip")) return;
     playFromQueue(item.dataset.qsec, +item.dataset.qidx);
   });
-  // Umsortieren per Drag & Drop, nur innerhalb eines Abschnitts.
+  // Umsortieren per Drag & Drop, nur innerhalb eines Abschnitts. Endet dabei der laufende
+  // Track, wird die Liste neu gezeichnet und alles rueckt auf: gemerkt wird deshalb der Track,
+  // seine Stelle erst beim Ablegen gesucht. "dragend" kommt dann nicht mehr an (das gezogene
+  // Element ist weg) -- fremde Zuege haelt der eigene Typ (DND_QUEUE) draussen.
   list.addEventListener("dragstart", ev => {
     const item = ev.target.closest && ev.target.closest("[data-qidx]");
-    queueDragFrom = item ? {sec: item.dataset.qsec, idx: +item.dataset.qidx} : null;
+    queueDragFrom = null;
+    if (!item) return;
+    const sec = item.dataset.qsec, idx = +item.dataset.qidx;
+    queueDragFrom = {sec, idx, row: queueSection(sec)[idx]};
+    ev.dataTransfer.setData(DND_QUEUE, "1");
   });
   const targetOf = ev => {
     const item = ev.target.closest && ev.target.closest("[data-qidx]");
-    return item && queueDragFrom && item.dataset.qsec === queueDragFrom.sec ? item : null;
+    return item && queueDragFrom && [...ev.dataTransfer.types].includes(DND_QUEUE)
+      && item.dataset.qsec === queueDragFrom.sec ? item : null;
   };
   list.addEventListener("dragover", ev => {
     const item = targetOf(ev);
@@ -21989,7 +22110,8 @@ function wireQueueListOnce(list, popup) {
     item.classList.remove("dragover");
     const from = queueDragFrom;
     queueDragFrom = null;
-    if (from.idx !== +item.dataset.qidx) reorderQueue(from.sec, from.idx, +item.dataset.qidx);
+    const at = queueDragIndex(from), to = +item.dataset.qidx;
+    if (at >= 0 && at !== to) reorderQueue(from.sec, at, to);
   });
   list.addEventListener("dragend", () => { queueDragFrom = null; });
   // Nachladen kurz vor dem Ende des Fensters.

@@ -89,7 +89,7 @@ Dateien außerhalb der Bibliothek lassen sich öffnen, messen, taggen, umbenenne
 <details>
 <summary><b>DJ-Ansicht</b> — Beatgrid, Rampen, Phrasen, Cues, Rekordbox-Abgleich</summary>
 
-Eigene Ansicht für TrackTab-, Music- und Rekordbox-Listen: Hot Cues, Memory Cues, lückenlose Loops, Beatgrid (inkl. Tempowechsel und Rampen für Transition-Tracks) und Phrasen bearbeiten, ähnlich wie in Rekordbox. Tempo, Takt und Phrasen (Intro, Up/Verse, Down/Bridge, Chorus, Outro) erkennt TrackTab auch selbst, ohne Rekordbox: mit festem Tempo, mit Tempowechseln oder automatisch, mit Rückgängig und Tastenkürzeln. Eine Vocal-Leiste zeigt, wo im Track gesungen wird (aus Rekordbox oder per eigener Acapella-Analyse). Speichert in der eigenen Datenbank; Abgleich mit Rekordbox in beide Richtungen auf Knopfdruck, bei Abweichungen mit Vorschau beider Stände, vor dem Schreiben mit Rückfrage und Sicherung. Waveform-Quelle, -Farbe und Metronom-Klang sind einstellbar. Die eigene Erkennung läuft nur auf Apple-Silicon-Macs ab macOS 14; vorhandene Rekordbox-Daten haben auf Wunsch Vorrang.
+Eigene Ansicht für TrackTab-, Music- und Rekordbox-Listen: Hot Cues, Memory Cues, lückenlose Loops, Beatgrid (inkl. Tempowechsel und Rampen für Transition-Tracks) und Phrasen bearbeiten, ähnlich wie in Rekordbox. Tempo, Takt und Phrasen (Intro, Up/Verse, Down/Bridge, Chorus, Outro) erkennt TrackTab auch selbst, ohne Rekordbox: mit festem Tempo, mit Tempowechseln und Rampen oder automatisch, mit Rückgängig und Tastenkürzeln. Eine Vocal-Leiste zeigt, wo im Track gesungen wird (aus Rekordbox oder per eigener Acapella-Analyse). Speichert in der eigenen Datenbank; Abgleich mit Rekordbox in beide Richtungen auf Knopfdruck, bei Abweichungen mit Vorschau beider Stände, vor dem Schreiben mit Rückfrage und Sicherung. Waveform-Quelle, -Farbe und Metronom-Klang sind einstellbar. Die eigene Erkennung läuft nur auf Apple-Silicon-Macs ab macOS 14; vorhandene Rekordbox-Daten haben auf Wunsch Vorrang.
 
 → [Details im Handbuch](manual.de.md#dj-ansicht) · [Beatgrid & Phrasen](manual.de.md#beatgrid-und-phrasen) · [Screenshot](docs/031-dj-ansicht.png) · [Screenshot: Rampe](docs/030-dj-ansicht-ramp.png) · [Screenshot: Rekordbox schreiben](docs/034-rekordbox-schreiben.png) · [Screenshot: Einstellungen](docs/040-dj-ansicht-settings.png)
 
@@ -147,7 +147,7 @@ Erkennt den Stil eines Tracks (400 Discogs-Stile, z. B. „Electro House 69 %“
 <details>
 <summary><b>Auto Cue</b> — Cues automatisch setzen, gelernt aus deinen eigenen</summary>
 
-Setzt Hot und Memory Cues eines Tracks selbst (Break 1, Build, Drop, Intro, Outro u. a.) auf Basis von Beatgrid und Phrasen. Das Modell lernt aus deinen eigenen, von Hand gesetzten Cues — du trainierst es in den Einstellungen oder importierst eines. Die Slot-Belegung (welche Stelle auf welchen Hot Cue mit welcher Farbe) legst du selbst fest.
+Setzt Hot und Memory Cues eines Tracks selbst (Break 1, Build, Drop, Intro, Outro u. a.) auf Basis von Beatgrid und Phrasen. Das Modell lernt aus deinen eigenen, von Hand gesetzten Cues — du trainierst es in den Einstellungen oder importierst eines. Die Slot-Belegung (welche Stelle auf welchen Hot Cue mit welcher Farbe, auf Wunsch als Loop) legst du selbst fest. Hat ein Track schon Cues, bleiben sie, bis du den Vorschlag nach einer Vorschau übernimmst.
 
 → [Details im Handbuch](manual.de.md#auto-cue) · [Screenshot: Modelle & Training](docs/032-dj-autocue-model.png) · [Screenshot: Slot-Belegung](docs/033-dj-autocue-setting.png)
 
@@ -295,7 +295,7 @@ Bis zu 4 eigene Playlisten lassen sich als Merkliste markieren (z. B. „Neu kau
 <details>
 <summary><b>Ansichten: Bearbeiten, Player & DJ</b> — drei Ansichten und ein Mediaplayer</summary>
 
-Umschaltbar zwischen der vollständigen Bearbeiten-Ansicht, einer reduzierten Player-Ansicht fürs reine Anhören und der DJ-Ansicht. Der Listen-Baum bleibt in beiden Ansichten vollständig bedienbar und behält seine Auswahl. Ein fixer Mediaplayer (Play/Pause, Vor/Zurück, Zufallswiedergabe, Titel-/Listen-Wiederholung, Warteschlange per Drag & Drop) läuft ansichtsübergreifend weiter, inklusive Wellenform-Anzeige mit Hot-Cue-Sprüngen in der Bearbeiten-Ansicht.
+Umschaltbar zwischen der vollständigen Bearbeiten-Ansicht, einer reduzierten Player-Ansicht fürs reine Anhören und der DJ-Ansicht. Der Listen-Baum bleibt in beiden Ansichten vollständig bedienbar und behält seine Auswahl. Ein fixer Mediaplayer (Play/Pause, Vor/Zurück, Zufallswiedergabe, Titel-/Listen-Wiederholung, Warteschlange über die ganze Liste, per Drag & Drop sortierbar) läuft ansichtsübergreifend weiter, inklusive Wellenform-Anzeige mit Hot-Cue-Sprüngen in der Bearbeiten-Ansicht.
 
 → [Details im Handbuch](manual.de.md#ansichten-bearbeiten-player-und-dj) · [Screenshot: Player-Ansicht](docs/001-player-view.png) · [Screenshot: Warteschlange](docs/012-warteschlange.png)
 
@@ -329,9 +329,18 @@ Durchsucht die konfigurierten Bibliotheksordner nach leeren Verzeichnissen (zäh
 </details>
 
 <details>
+<summary><b>Zugriffsschutz</b> — nur freigegebene Browser kommen an die Bibliothek</summary>
+
+Nur Browser, die TrackTab selbst öffnet oder die du freigibst, sehen deine Bibliothek. Andere Programme und Benutzerkonten auf demselben Mac landen auf einer Sperrseite; „Zugriff anfragen“ holt dort eine Freigabe, die du in einem macOS-Fenster bestätigst.
+
+→ [Details im Handbuch](manual.de.md#zugriff-auf-tracktab)
+
+</details>
+
+<details>
 <summary><b>Backup</b> — automatische Sicherungen</summary>
 
-Nach jedem Beenden des Tools wird automatisch ein gepacktes Backup der TrackTab-Datenbank erstellt. Aufbewahrt werden die letzten 10 Backups und zusätzlich je eines pro Tag für 7 Tage; ältere werden automatisch entfernt.
+Nach jedem Beenden des Tools wird automatisch ein gepacktes Backup der TrackTab-Datenbank erstellt. Aufbewahrt werden die letzten 10 Backups (je Stunde zählt nur das neueste) und zusätzlich je eines pro Tag für 7 Tage; ältere werden automatisch entfernt.
 
 In die Rekordbox-Bibliothek schreibt TrackTab nur, wenn Rekordbox geschlossen ist — und erst nach einem vollständigen Backup der Rekordbox-Datenbank, einmal je Aktion.
 

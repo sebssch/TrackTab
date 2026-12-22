@@ -281,8 +281,9 @@ autocue_use_phrases: true
 # Konfidenz je Rolle als Stufe: very_safe | safe | normal | risky | very_risky.
 # Darunter wird die Rolle nicht gesetzt. "normal" = an den Modellen kalibrierter
 # Wert je Rolle (Drop 2 0,18, Build vor Drop 2 0,4, uebrige 0,3, default 0,25;
-# autocue/slots.py: CONFIDENCE_CALIBRATED). default gilt fuer eigene Regeln
-# ("8 Takte vor Drop 2") und alles Uebrige.
+# autocue/slots.py: CONFIDENCE_CALIBRATED). default gilt nur fuer automatisch
+# verteilte Memory Cues; eine Regel mit festem Abstand ("8 Takte vor Drop 2")
+# nutzt die Stufe ihrer Stelle.
 autocue_conf_default: normal
 autocue_conf_intro_1: normal
 autocue_conf_break1: normal

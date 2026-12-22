@@ -716,6 +716,7 @@ function djDetailHTML(r) {
         </span>
       </div>
       <div class="dj-banner" hidden></div>
+      <div class="dj-banner dj-acbanner" hidden></div>
       <div class="dj-pads"></div>
       <div class="dj-toolbar">
         <span class="dj-modes">
@@ -939,6 +940,7 @@ function djClose(ed) {
   clearInterval(ed.metroTimer);
   if (ed.closed) return;
   ed.closed = true;
+  djPreviewLeave(ed);                // gespeichert wird der eigene Stand, nicht die Vorschau
   // Verlaesst man die DJ-Ansicht mit dem Track des Player-Balkens, steht der
   // Player-Balken danach an der Stelle des Editors, angehalten (Gegenstueck zu
   // djMount()). Zuklappen innerhalb von DJ laesst den Player-Balken unberuehrt.
@@ -956,6 +958,14 @@ function djClose(ed) {
   if (DJ === ed) DJ = undefined;
 }
 
+// Die Datei des offenen Tracks heisst jetzt anders (Umbenennen, Music.app).
+function djMovePath(ed, path) {
+  if (ed.path === path) return;
+  if (players.get(ed.path) === ed.zoomEntry) { players.delete(ed.path); players.set(path, ed.zoomEntry); }
+  if (activeKey === ed.path) activeKey = path;
+  ed.path = path;
+}
+
 // ── Laden und Speichern ─────────────────────────────────
 
 async function djLoad(ed) {
@@ -967,6 +977,8 @@ async function djLoad(ed) {
   } catch (err) {
     if (!ed.closed) note(t("dj.load_failed"), "soft");
   }
+  // Offener Vorschlag der Sammelaktion: gleich als Vorschau zeigen, je Editor einmal.
+  if (!ed.closed && ed.autocue && !ed.autocueShown) { ed.autocueShown = true; djPreview(ed, "autocue"); }
   if (!ed.closed) djLoadVocals(ed);
 }
 
@@ -1207,6 +1219,12 @@ function djCueFromServer(c) {
 function djAdopt(ed, data) {
   ed.preview = null;                 // neuer Stand vom Server: eine Vorschau waere veraltet
   djPreviewNoteClear(ed);
+  ed.autocueCues = null;
+  ed.autocue = data.autocue && !data.autocue.stale ? data.autocue : null;
+  if (data.autocue && data.autocue.stale) {
+    note(t("autocue.stale"), "soft");
+    autocueDiscard(ed.path);
+  }
   ed.src = {grid: data.grid.source, phrases: data.phrases.source, cues: data.cues.source};
   ed.edited = {grid: data.grid.edited, phrases: data.phrases.edited, cues: data.cues.edited};
   ed.uncertain = !!data.phrases.uncertain;
@@ -1215,7 +1233,7 @@ function djAdopt(ed, data) {
   ed.locks = {grid: !!(data.locks && data.locks.grid), phrases: !!(data.locks && data.locks.phrases)};
   ed.segs = data.grid.segments || djSegmentsFromBeats(data.grid.beats || []);
   // Das Tempo je Rampen-Schlag rechnet djPayload() beim Speichern jedes Mal neu.
-  for (const s of ed.segs) if (s.ramp) s.ramp = {beats: s.ramp.beats, anchors: s.ramp.anchors || []};
+  for (const s of ed.segs) if (s.ramp) s.ramp = djRampFromServer(s.ramp);
   ed.phrases = (data.phrases.items || []).map(p => ({start: p.start, end: p.end, kind: p.kind, num: p.num || 0}));
   djRenumberPhrases(ed);
   ed.cues = (data.cues.items || []).map(djCueFromServer);
@@ -1285,16 +1303,20 @@ function djPayload(ed, fields) {
     } else if (f === "phrases") {
       body.phrases = ed.phrases;
     } else {
-      body.cues = ed.cues.map(c => ({kind: c.kind, slot: c.slot, name: c.name, position_s: c.position_s,
-                                      loop_s: c.loop_s, color: c.color, ...(c.active ? {active: true} : {})}));
+      const plain = c => ({kind: c.kind, slot: c.slot, name: c.name, position_s: c.position_s,
+                           loop_s: c.loop_s, color: c.color, ...(c.active ? {active: true} : {})});
+      body.cues = ed.cues.map(plain);
+      // Herkunftsnachweis fuers Training: von Auto Cue uebernommen (server._post_dj_track()).
+      if (ed.autocueCues) body.autocue = ed.autocueCues.map(plain);
     }
   }
   return body;
 }
 
+// true = nichts mehr offen oder gespeichert, false = gescheitert (ed.dirty bleibt gefuellt).
 async function djSave(ed, leaving) {
   clearTimeout(ed.saveTimer);
-  if (!ed.dirty.size || ed.preview) return;
+  if (!ed.dirty.size || ed.preview) return !ed.dirty.size;
   const fields = [...ed.dirty];
   ed.dirty.clear();
   const body = JSON.stringify(djPayload(ed, fields));
@@ -1304,13 +1326,15 @@ async function djSave(ed, leaving) {
       body, keepalive: !!leaving && body.length < 60000});
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || String(res.status));
-    if (data.path) ed.path = data.path;
+    if (data.path) djMovePath(ed, data.path);
     // Grid gespeichert: auch Spanne und laengstes Tempo nachziehen, nicht erst beim
     // Schliessen -- die BPM-Analyse liest sie (db.grid_change_main()).
     if (fields.includes("grid")) await djStoreTempo(ed);
+    return true;
   } catch (err) {
     for (const f of fields) ed.dirty.add(f);
     note(t("dj.save_failed", {error: err.message}), true);
+    return false;
   }
 }
 
@@ -1333,18 +1357,37 @@ function djSegmentsFromBeats(beats) {
     }
     segs.push({t: beats[a][0] / 1000, bpm: Math.min(400, Math.max(20, bpm)), n: Math.min(4, Math.max(1, beats[a][1] || 1))});
   };
-  let a = 0, gap = 0;
+  // Groesster Abstand der Schlaege a..b von der Geraden durch a und b.
+  const off = (a, b) => {
+    const gap = (beats[b][0] - beats[a][0]) / (b - a);
+    let worst = 0;
+    for (let i = a + 1; i < b; i++) worst = Math.max(worst, Math.abs(beats[i][0] - beats[a][0] - (i - a) * gap));
+    return worst;
+  };
+  // Nach einer Rampe (mehrere kurze Abschnitte): der Vergleich unten laeuft gegen den
+  // mitlaufenden Mittelwert und nimmt das flache Rampenende mit in den Abschnitt danach, der
+  // dann schief liegt (24 ms). Die Gerade beginnt erst, wo alle Schlaege auf ihr liegen.
+  const closeRun = (a, b) => {
+    if (short >= 2 && b - a >= 2 * djRampLongBeats() && off(a, b) > tol / 2) {
+      for (let s = a + 1; s <= a + djRampLongBeats(); s++) {
+        if (off(s, b) <= tol / 2) { close(a, s); a = s; break; }
+      }
+    }
+    close(a, b);
+    short = b - a < djRampLongBeats() ? short + 1 : 0;
+  };
+  let a = 0, gap = 0, short = 0;
   for (let i = 1; i < beats.length; i++) {
     const k = i - a;
     if (k >= 2 && Math.abs(beats[i][0] - (beats[a][0] + k * gap)) > tol) {
-      close(a, i - 1);
+      closeRun(a, i - 1);
       a = i - 1;
       gap = beats[i][0] - beats[a][0];
     } else {
       gap = (beats[i][0] - beats[a][0]) / k;
     }
   }
-  close(a, beats.length - 1);
+  closeRun(a, beats.length - 1);
   return djCollapseRamps(segs, beats);
 }
 
@@ -1367,7 +1410,7 @@ function djCollapseRamps(segs, beats) {
       const times = beats.map(b => b[0] / 1000).filter(t => t >= t0 - 0.0005 && t < t1 - 0.0005);
       if (times.length >= 3) {
         out.push({t: t0, bpm: out[out.length - 1].bpm, n: segs[i].n,
-                  ramp: {beats: times.length, anchors: times.slice(1).map((t, k) => [k + 1, t])}});
+                  ramp: {beats: times.length, anchors: times.slice(1).map((t, k) => [k + 1, t]), octave: true}});
         i = j - 1;
         continue;
       }
@@ -1522,6 +1565,27 @@ function djRampAnchors(seg, next) {
 function djAnchorManual(a) { return !!(a && a[2]); }
 function djManualAnchors(seg) { return (seg.ramp.anchors || []).filter(djAnchorManual); }
 
+// Schlagabstaende am Anfang und Ende einer Rampe: [[Anfang, Ende], ...]. Sind die Tempi in
+// verschiedenen Oktaven gezaehlt (70 -> 128 ist Trap in 140 -> 128), dazu das langsamere
+// verdoppelt und das schnellere halbiert.
+function djRampOctaves(bpm0, bpm1) {
+  const p0 = 60 / bpm0, p1 = 60 / bpm1, near = p0 > p1 ? [p0 / 2, p1] : [p0, p1 / 2];
+  if (Math.abs(Math.log(near[0] / near[1])) >= Math.abs(Math.log(p0 / p1))) return [[p0, p1]];
+  return [[p0, p1], near, near.map(p => p * 2)];
+}
+// Davon die Zaehlweise, die zur Schlagzahl passt (beatgrid.ramp_periods(), dieselbe Regel).
+function djRampPeriods(bpm0, bpm1, span, beats) {
+  const off = p => Math.abs(Math.log((p[0] + p[1]) / 2 / (span / beats)));
+  return djRampOctaves(bpm0, bpm1).reduce((a, b) => (off(b) < off(a) ? b : a));
+}
+
+// octave = Randtempi nach djRampPeriods(), alle neu gesetzten Rampen. Ohne die Angabe (vor
+// dieser Regel gespeichert) gelten die Nachbar-Tempi selbst: sonst laegen die Schlaege beim
+// Oeffnen anders als die gespeicherten (grid.beats), mit denen Rekordbox und Auto Cue arbeiten.
+function djRampFromServer(r) {
+  return {beats: r.beats, anchors: r.anchors || [], ...(r.octave ? {octave: true} : {})};
+}
+
 // Zeiten aller Schlaege 0..beats. Stueckweise kubische Hermite-Kurve ueber der Schlagnummer
 // durch Anfang, Anker und Ende: an den Raendern mit dem Abstand der Nachbar-Tempi (das
 // Tempo geht stetig ueber), an den Ankern mit dem Mittel der beiden Nachbarstrecken.
@@ -1531,8 +1595,8 @@ function djRampTimes(ed, i) {
   const pins = [[0, seg.t], ...djRampAnchors(seg, next), [n, next.t]];
   const m = pins.length, d = [], slope = new Array(m);
   for (let j = 0; j + 1 < m; j++) d.push((pins[j + 1][1] - pins[j][1]) / (pins[j + 1][0] - pins[j][0]));
-  slope[0] = 60 / prev.bpm;
-  slope[m - 1] = 60 / next.bpm;
+  [slope[0], slope[m - 1]] = seg.ramp.octave ? djRampPeriods(prev.bpm, next.bpm, next.t - seg.t, n)
+    : [60 / prev.bpm, 60 / next.bpm];
   for (let j = 1; j + 1 < m; j++) slope[j] = (d[j - 1] + d[j]) / 2;
   for (let j = 0; j + 1 < m; j++) {
     const a = slope[j] / d[j], b = slope[j + 1] / d[j], s = a * a + b * b;
@@ -1563,9 +1627,9 @@ function djRampTempos(ed, i) {
 // Vorschlag: die Zahl, die der Schaetzung am naechsten liegt und mit der die durchgehende
 // Zaehlung vom Rampenbeginn (seg.n) am Ende auf Takt 1 trifft (Uebergaenge sind praktisch
 // immer ganze Takte). Mit +-1 laesst sie sich danach frei aendern.
-function djRampDefaultBeats(ed, i) {
+function djRampDefaultBeats(ed, i, periods = [60 / ed.segs[i - 1].bpm, 60 / ed.segs[i + 1].bpm]) {
   const span = ed.segs[i + 1].t - ed.segs[i].t;
-  const avg = (60 / ed.segs[i - 1].bpm + 60 / ed.segs[i + 1].bpm) / 2;
+  const avg = (periods[0] + periods[1]) / 2;
   const est = span / avg, rest = djRampBeatRest(ed, i), [lo, hi] = djRampBeatLimits(ed, i);
   let best = 0;
   for (let n = rest || 4; n <= Math.max(hi, rest || 4); n += 4) {
@@ -1647,12 +1711,12 @@ function djRampEnd(ed) {
   ed.segs = [...ed.segs.slice(0, start + 1), end, ...rest];
   const seg = ed.segs[start];
   seg.bpm = ed.segs[start - 1].bpm;
-  seg.ramp = {beats: 1, anchors: ((seg.ramp && seg.ramp.anchors) || []).filter(([, at]) => at < endAt)};
+  seg.ramp = {beats: 1, anchors: ((seg.ramp && seg.ramp.anchors) || []).filter(([, at]) => at < endAt), octave: true};
   seg.ramp.beats = djRampDefaultBeats(ed, start);
   seg.ramp.anchors = seg.ramp.anchors.filter(([k]) => k < seg.ramp.beats);
   djRenumberFrom(ed, start);
   djTouched(ed, "grid");
-  djRampFit(ed, start, true);
+  djRampFit(ed, start, true, true);
 }
 
 function djDissolveRamp(ed) {
@@ -1677,7 +1741,7 @@ function djRampCount(ed, delta) {
   const manual = djManualAnchors(ed.segs[i]);
   if (manual.some(([k]) => k >= beats)) { note(t("dj.ramp_count_pinned"), "soft"); return; }
   djPush(ed);
-  ed.segs[i].ramp = {beats, anchors: manual};
+  ed.segs[i].ramp = {beats, anchors: manual, octave: true};
   djRenumberFrom(ed, i);
   djTouched(ed, "grid");
   djRampFit(ed, i, true);
@@ -1712,7 +1776,7 @@ function djRampInsertBeat(ed) {
   djPush(ed);
   const anchors = djRampPinAll(ed, i).map(a => (a[0] > kb ? [a[0] + 1, ...a.slice(1)] : a));
   anchors.push([kb + 1, Math.round(pos * 10000) / 10000, 1]);
-  seg.ramp = {beats: seg.ramp.beats + 1, anchors: anchors.sort((a, b) => a[0] - b[0])};
+  seg.ramp = {...seg.ramp, beats: seg.ramp.beats + 1, anchors: anchors.sort((a, b) => a[0] - b[0])};
   djRenumberFrom(ed, i);
   djTouched(ed, "grid");
 }
@@ -1728,7 +1792,7 @@ function djRampRemoveBeat(ed) {
   if (seg.ramp.beats - 1 < Math.max(1, lo)) { note(t("dj.ramp_remove_min"), "soft"); return; }
   djPush(ed);
   const anchors = djRampPinAll(ed, i).filter(a => a[0] !== k).map(a => (a[0] > k ? [a[0] - 1, ...a.slice(1)] : a));
-  seg.ramp = {beats: seg.ramp.beats - 1, anchors};
+  seg.ramp = {...seg.ramp, beats: seg.ramp.beats - 1, anchors};
   djRenumberFrom(ed, i);
   djTouched(ed, "grid");
 }
@@ -1736,20 +1800,25 @@ function djRampRemoveBeat(ed) {
 // Schlaege der Rampe an die Anschlaege im Audio legen (/api/dj-ramp-fit, beatgrid.fit_ramp()):
 // jeder gefundene Schlag wird ein Anker. auto: nach "Rampe Ende" bzw. geaenderter Schlagzahl
 // -- dann gehoert das Einpassen zum selben Rueckgaengig-Schritt und Fehler bleiben still.
-async function djRampFit(ed, i = djRampSeg(ed), auto = false) {
-  if (!djIsRamp(ed, i) || ed.rampFitBusy) return;
+// pick: nach "Rampe Ende" darf der Server bei Tempi aus verschiedenen Oktaven (70 -> 128)
+// die Schlagzahl mit verdoppeltem langsameren Tempo waehlen (beatgrid.ramp_count()).
+// Laeuft schon ein Einpassen, wird der Aufruf vorgemerkt (nur der letzte zaehlt).
+async function djRampFit(ed, i = djRampSeg(ed), auto = false, pick = false) {
+  if (!djIsRamp(ed, i)) return;
+  const sig = djRampSig(ed, i);
+  if (ed.rampFitBusy) { ed.rampFitNext = {sig, auto, pick}; return; }
   const seg = ed.segs[i], prev = ed.segs[i - 1], next = ed.segs[i + 1], beats = seg.ramp.beats;
   // Eigene Anker bleiben fest, eingepasst wird nur dazwischen (beatgrid.fit_ramp(fixed)).
-  const manual = djRampAnchors(seg, next).filter(djAnchorManual), sig = JSON.stringify(manual);
-  const same = () => ed.segs[i] && ed.segs[i].t === seg.t && djIsRamp(ed, i)
-    && ed.segs[i].ramp.beats === beats && ed.segs[i + 1].t === next.t
-    && JSON.stringify(djRampAnchors(ed.segs[i], ed.segs[i + 1]).filter(djAnchorManual)) === sig;
+  const manual = djRampAnchors(seg, next).filter(djAnchorManual);
+  const same = () => djIsRamp(ed, i) && djRampSig(ed, i) === sig;
+  const near = pick && !manual.length && djRampOctaves(prev.bpm, next.bpm)[1];
+  const double = near ? djRampDefaultBeats(ed, i, near) : 0;
   ed.rampFitBusy = true;
   djRenderTools(ed);
   try {
     const res = await fetch("/api/dj-ramp-fit", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({path: ed.path, t0: seg.t, t1: next.t, bpm0: prev.bpm, bpm1: next.bpm, beats,
-                            fixed: manual.map(([k, sec]) => [k, sec])})});
+                            fixed: manual.map(([k, sec]) => [k, sec]), double})});
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || String(res.status));
     // Inzwischen geaendert (weiter bearbeitet, Rueckgaengig): das Ergebnis passt nicht mehr.
@@ -1757,18 +1826,33 @@ async function djRampFit(ed, i = djRampSeg(ed), auto = false) {
     const fixedK = new Set(manual.map(([k]) => k));
     const hits = data.beats.filter(([k, , h]) => h > 0 && !fixedK.has(k));
     const free = data.beats.length - fixedK.size;
-    if (!hits.length) { if (!auto) note(t("dj.ramp_fit_none"), "soft"); return; }
+    if (!hits.length && data.count === beats) { if (!auto) note(t("dj.ramp_fit_none"), "soft"); return; }
     if (!auto) djPush(ed);
-    ed.segs[i].ramp = {beats, anchors: [...manual, ...hits.map(([k, sec]) => [k, Math.round(sec * 10000) / 10000])]
-      .sort((a, b) => a[0] - b[0])};
+    // Dazu Schlaege ohne Anschlag, die sonst neben der Messung laegen (beatgrid.ramp_supports()).
+    const set = [...hits, ...(data.supports || [])];
+    ed.segs[i].ramp = {beats: data.count, anchors: [...manual, ...set.map(([k, sec]) => [k, Math.round(sec * 10000) / 10000])]
+      .sort((a, b) => a[0] - b[0]), octave: true};
+    if (data.count !== beats) djRenumberFrom(ed, i);
     djTouched(ed, "grid");
     if (!auto) note(t(manual.length ? "dj.ramp_fit_done_fixed" : "dj.ramp_fit_done", {n: hits.length, total: free, fixed: manual.length}));
   } catch (err) {
     if (!auto) note(t("dj.ramp_fit_failed", {error: err.message}), true);
   } finally {
     ed.rampFitBusy = false;
-    if (!ed.closed) djRenderTools(ed);
+    const queued = ed.rampFitNext;
+    ed.rampFitNext = null;
+    if (!ed.closed) {
+      djRenderTools(ed);
+      // Nur, wenn es die vorgemerkte Rampe so noch gibt (Rueckgaengig, weiter bearbeitet).
+      const j = queued ? ed.segs.findIndex((s, k) => djIsRamp(ed, k) && djRampSig(ed, k) === queued.sig) : -1;
+      if (j > 0) djRampFit(ed, j, queued.auto, queued.pick);
+    }
   }
+}
+// Woran das Einpassen eine Rampe wiedererkennt: Anfang, Ende, Schlagzahl, eigene Anker.
+function djRampSig(ed, i) {
+  const seg = ed.segs[i], next = ed.segs[i + 1];
+  return JSON.stringify([seg.t, next.t, seg.ramp.beats, djRampAnchors(seg, next).filter(djAnchorManual)]);
 }
 
 // Einen eigenen Anker setzen: Schlag k der Rampe liegt bei sec. Anker, die damit die
@@ -1939,10 +2023,14 @@ function djTouched(ed, ...fields) {
   if (ed.preview) {
     // Auffangnetz: ein Weg, der an der Sperre vorbei etwas geaendert hat, wird zurueckgesetzt.
     djPreviewBlocked(ed);
-    djPreviewShow(ed, ed.preview.side === "rekordbox" ? ed.preview.rb : ed.preview.saved);
+    djPreviewShow(ed, djPreviewStand(ed.preview));
     return;
   }
-  if (fields.includes("grid")) djRebuildBeats(ed);
+  if (fields.includes("grid")) {
+    djRebuildBeats(ed);
+    ed.gridRev = (ed.gridRev || 0) + 1;
+    djDropAutoCue(ed);
+  }
   if (ed.phrasesCarried) {
     ed.phrasesCarried = false;
     if (!fields.includes("phrases")) fields.push("phrases");
@@ -1957,6 +2045,14 @@ function djTouched(ed, ...fields) {
   djQueueSave(ed);
   djRenderAll(ed);
   requestWavePaint();
+}
+// Ein Vorschlag von Auto Cue gilt nur zu seinem Beatgrid (der Server prueft das beim
+// Laden genauso, "stale"): nach einer Grid-Aenderung laege er neben den Schlaegen.
+function djDropAutoCue(ed) {
+  if (!ed.autocue) return;
+  ed.autocue = null;
+  note(t("autocue.stale"), "soft");
+  if (AUTOCUE_PROPOSALS.has(ed.path)) autocueDiscard(ed.path);
 }
 function djRestore(ed, snap) {
   const now = djState(ed), fields = [];
@@ -3005,6 +3101,8 @@ function djRenderSide(ed) {
 function djRenderRekordbox(ed) {
   const box = ed.root.querySelector(".dj-rb"), banner = ed.root.querySelector(".dj-banner");
   const rb = ed.rb;
+  ed.root.querySelector(".dj-screen").classList.toggle("previewing", !!(ed.preview && ed.preview.side));
+  djRenderAutoCueBanner(ed);
   if (!rb || !rb.available) { box.hidden = true; banner.hidden = true; return; }
   ed.r.rb = rb.present ? 1 : 0;
   ed.r.rbDiff = [...new Set([...rb.pending, ...rb.changed, ...(rb.notes || [])])];
@@ -3024,44 +3122,77 @@ function djRenderRekordbox(ed) {
         <button class="dj-rbbtn" data-dj="rbupdate" title="${esc(t("dj.rb_update_title"))}">${djIcon("upload")} ${esc(t("dj.rb_update"))}</button>
       </div>`;
   }
-  banner.hidden = !rb.changed.length;
+  // Es laeuft immer nur eine Vorschau: solange die von Auto Cue offen ist, wartet dieser Hinweis.
+  banner.hidden = !rb.changed.length || !!(ed.preview && ed.preview.kind === "autocue");
   const pv = ed.preview && ed.preview.side;
   banner.classList.toggle("previewing", !!pv);
-  ed.root.querySelector(".dj-screen").classList.toggle("previewing", !!pv);
   if (rb.changed.length) {
     // Wie die Vorschlaege bei Genre: erster Klick zeigt den Stand in der Wellenform, der zweite uebernimmt.
-    const btn = side => `<button class="dj-btn wide dj-pvbtn${pv === side ? " on" : ""}" data-dj="rbpreview" data-side="${side}"
-        title="${esc(t(pv === side ? "dj.rb_preview_apply_title" : "dj.rb_preview_title"))}">${pv === side ? ICONS.check : ICONS.eye}<span>${
-        esc(t((pv === side ? "dj.rb_apply_" : "dj.rb_preview_") + side))}</span></button>`;
+    const btn = side => djPreviewBtnHtml(pv, side);
     banner.innerHTML = `<span>${esc(pv ? t(pv === "rekordbox" ? "dj.rb_preview_rb" : "dj.rb_preview_tt")
         : t("dj.rb_changed", {fields: names(rb.changed)}))}</span>
       ${btn("rekordbox")}
       ${btn("tracktab")}
-      ${pv ? `<button class="dj-btn wide" data-dj="rbpreviewend" title="${esc(t("dj.rb_preview_end_title"))}">${ICONS.eyeOff}<span>${esc(t("dj.rb_preview_end"))}</span></button>` : ""}`;
+      ${pv ? djPreviewEndBtnHtml() : ""}`;
   }
 }
 
-// ── Vorschau: Stand aus Rekordbox oder TrackTab ─────────
-// ed.preview = {side, saved, rb}: saved = eigener Stand (djState()) beim Start, rb = Stand nach
-// "Aus Rekordbox uebernehmen" (/api/dj-rb-preview, dieselbe Rechnung wie das Laden). Gezeigt
+function djPreviewBtnHtml(shown, side) {
+  const on = shown === side;
+  const title = !on ? "dj.rb_preview_title" : side === "existing" ? "dj.rb_apply_existing_title" : "dj.rb_preview_apply_title";
+  return `<button class="dj-btn wide dj-pvbtn${on ? " on" : ""}" data-dj="rbpreview" data-side="${side}"
+    title="${esc(t(title))}">${on ? ICONS.check : ICONS.eye}<span>${esc(t((on ? "dj.rb_apply_" : "dj.rb_preview_") + side))}</span></button>`;
+}
+function djPreviewEndBtnHtml() {
+  return `<button class="dj-btn wide" data-dj="rbpreviewend" title="${esc(t("dj.rb_preview_end_title"))}">${ICONS.eyeOff}<span>${esc(t("dj.rb_preview_end"))}</span></button>`;
+}
+
+// Auto Cue hat Cues fuer einen Track, der schon welche hat (ed.autocue): dieselbe
+// Vorschau wie bei Rekordbox. Sicherheit und Hinweise stehen hier bewusst nicht
+// (Nutzervorgabe), nur in logs/autocue.log.
+function djRenderAutoCueBanner(ed) {
+  const el = ed.root.querySelector(".dj-acbanner"), ac = ed.autocue;
+  el.hidden = !ac || !!(ed.preview && ed.preview.kind === "rekordbox");
+  if (el.hidden) return;
+  const pv = ed.preview && ed.preview.side;
+  el.classList.toggle("previewing", !!pv);
+  const hot = ac.cues.filter(c => c.kind === "hot").length;
+  el.innerHTML = `<span>${esc(pv ? t(pv === "autocue" ? "dj.rb_preview_ac" : "dj.rb_preview_ex")
+      : t("autocue.banner", {hot, memory: ac.cues.length - hot}))}</span>
+    ${djPreviewBtnHtml(pv, "autocue")}
+    ${djPreviewBtnHtml(pv, "existing")}
+    ${pv ? djPreviewEndBtnHtml() : ""}`;
+}
+
+// ── Vorschau: anderer Stand in der Wellenform ───────────
+// ed.preview = {kind, side, saved, alt}: kind "rekordbox" oder "autocue", saved = eigener Stand
+// (djState()) beim Start, alt = der andere: nach "Aus Rekordbox uebernehmen"
+// (/api/dj-rb-preview, dieselbe Rechnung wie das Laden) bzw. mit den Cues von Auto Cue
+// (ed.autocue). side = kind zeigt alt, sonst ("tracktab"/"existing") saved. Gezeigt
 // wird durch Tauschen von ed.segs/phrases/cues -- Wellenform, Pads, Listen und Tasten arbeiten
 // damit unveraendert, Hot Cues lassen sich also anspielen. Bearbeiten ist gesperrt: djPush()/
 // djTouched()/djSave() tun nichts, die Bearbeitungs-Einstiege fragen djPreviewBlocked().
 async function djPreview(ed, side) {
   if (ed.preview && ed.preview.side === side) { djPreviewApply(ed); return; }
+  const kind = side === "autocue" || side === "existing" ? "autocue" : "rekordbox";
+  if (ed.preview && ed.preview.kind !== kind) return;
   if (!ed.preview) {
-    await djSave(ed);
-    if (ed.closed) return;
-    ed.preview = {side: null, saved: djState(ed), rb: null};
+    // Erst wenn alles gespeichert ist (auch, was waehrenddessen dazukam): in der Vorschau
+    // speichert der Editor nicht. Den Fehler meldet djSave() selbst.
+    while (ed.dirty.size && !ed.preview && !ed.closed) if (!(await djSave(ed))) return;
+    if (ed.closed || ed.preview || (kind === "autocue" && !ed.autocue)) return;
+    ed.preview = {kind, side: null, saved: djState(ed), alt: null};
   }
   const pv = ed.preview;
-  if (side === "rekordbox" && !pv.rb) {
+  if (side === "autocue") {
+    pv.alt = {...pv.saved, cues: JSON.stringify(ed.autocue.cues.map(djCueFromServer))};
+  } else if (side === "rekordbox" && !pv.alt) {
     const fields = (ed.rb && ed.rb.changed) || [];
     try {
       const res = await fetch(`/api/dj-rb-preview?path=${encodeURIComponent(ed.path)}&fields=${encodeURIComponent(fields.join(","))}`);
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || String(res.status));
-      pv.rb = djPreviewState(pv.saved, data, fields);
+      pv.alt = djPreviewState(pv.saved, data, fields);
     } catch (err) {
       note(t("dj.rb_preview_failed", {error: err.message}), true);
       if (ed.preview === pv && !pv.side) ed.preview = null;
@@ -3071,15 +3202,16 @@ async function djPreview(ed, side) {
     if (ed.closed || ed.preview !== pv) return;
   }
   pv.side = side;
-  djPreviewShow(ed, side === "rekordbox" ? pv.rb : pv.saved);
+  djPreviewShow(ed, djPreviewStand(pv));
 }
+function djPreviewStand(pv) { return pv.side === pv.kind ? pv.alt : pv.saved; }
 
 // Stand nach dem Laden: geladene Felder aus dem Server-Payload, die uebrigen bleiben.
 function djPreviewState(saved, data, fields) {
   const out = {...saved};
   if (fields.includes("grid")) {
     const segs = data.grid.segments || djSegmentsFromBeats(data.grid.beats || []);
-    for (const s of segs) if (s.ramp) s.ramp = {beats: s.ramp.beats, anchors: s.ramp.anchors || []};
+    for (const s of segs) if (s.ramp) s.ramp = djRampFromServer(s.ramp);
     out.segs = JSON.stringify(segs);
   }
   if (fields.includes("phrases")) {
@@ -3089,7 +3221,7 @@ function djPreviewState(saved, data, fields) {
   return out;
 }
 
-function djPreviewShow(ed, st) {
+function djPreviewSet(ed, st) {
   ed.segs = JSON.parse(st.segs);
   ed.phrases = JSON.parse(st.phrases);
   ed.cues = JSON.parse(st.cues);
@@ -3097,6 +3229,9 @@ function djPreviewShow(ed, st) {
   ed.gridRef = null;
   djRebuildBeats(ed);
   djRenumberPhrases(ed);
+}
+function djPreviewShow(ed, st) {
+  djPreviewSet(ed, st);
   djRenderAll(ed);
   requestWavePaint();
 }
@@ -3107,12 +3242,39 @@ function djPreviewEnd(ed) {
   ed.preview = null;
   djPreviewNoteClear(ed);
   djPreviewShow(ed, pv.saved);
+  // Ein Speichern, das beim Start der Vorschau noch lief, kann danach gescheitert sein.
+  if (ed.dirty.size) djQueueSave(ed);
+}
+// Vorschau beim Verlassen ablegen, ohne neu zu zeichnen: djSave() kann danach speichern.
+function djPreviewLeave(ed) {
+  const pv = ed.preview;
+  if (!pv) return;
+  ed.preview = null;
+  djPreviewSet(ed, pv.saved);
 }
 
 function djPreviewApply(ed) {
-  const side = ed.preview.side;
+  const {kind, side, alt} = ed.preview;
   djPreviewEnd(ed);
+  if (kind === "autocue") {
+    if (side === "autocue") djApplyAutoCue(ed, JSON.parse(alt.cues));
+    else autocueDiscard(ed.path);
+    return;
+  }
   djRekordbox(ed, side === "rekordbox" ? "load" : "keep", ed.rb.changed);
+}
+
+// Cues von Auto Cue uebernehmen: eine Bearbeitung wie jede andere, mit Rueckgaengig.
+// autocueCues geht mit jedem Speichern der Cues mit, bis der Editor neu laedt (auch nach
+// Rueckgaengig und Wiederholen); der Server protokolliert davon nur, was gespeichert ist.
+function djApplyAutoCue(ed, cues) {
+  djPush(ed);
+  ed.cues = cues;
+  ed.selCue = null;
+  ed.autocueCues = cues.map(c => ({...c}));
+  ed.autocue = null;
+  djTouched(ed, "cues");
+  if (AUTOCUE_PROPOSALS.delete(ed.path)) render();
 }
 
 // true = gerade Vorschau, Bearbeiten gesperrt. Der Hinweis verschwindet nach
@@ -3422,8 +3584,9 @@ async function djMeasure(ed, what) {
 }
 
 // Auto Cue (app/autocue/) fuer den offenen Track. Der Server rechnet nur (ohne apply),
-// uebernommen wird hier -- so laeuft es wie jede Bearbeitung ueber Rueckgaengig und den
-// normalen Speicherweg (djTouched()). Hat der Server dabei Grid/Phrasen aus Rekordbox
+// uebernommen wird hier (djApplyAutoCue()) -- so laeuft es wie jede Bearbeitung ueber
+// Rueckgaengig und den normalen Speicherweg (djTouched()). Hat der Track schon Cues, kommt
+// erst die Vorschau (djPreview()), sonst stehen sie gleich da. Hat der Server dabei Grid/Phrasen aus Rekordbox
 // uebernommen oder erst gemessen, steht das schon in dj_track: dann zuerst neu laden.
 async function djAutoCue(ed) {
   if (ed.autocueBusy) return;
@@ -3432,18 +3595,48 @@ async function djAutoCue(ed) {
   const pt = progressToast(t("dj.autocue_running"), {indeterminate: true});
   try {
     await djSave(ed);
+    const gridRev = ed.gridRev;
     const res = await fetch("/api/autocue", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({path: ed.path})});
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || String(res.status));
+    ed.autocueShown = true;            // ein alter Vorschlag springt beim Nachladen nicht dazwischen
     if (!ed.closed && (data.measured || (data.loaded || []).length)) await djLoad(ed);
     const extra = autocueSourceText(data);
-    if (data.status === "done" && !ed.closed) {
-      djPush(ed);
-      ed.cues = data.cues.map(djCueFromServer);
-      ed.selCue = null;
-      djTouched(ed, "cues");
-      pt.done(`${t("autocue.status_done", {count: data.cues.length})} ${extra}`.trim());
+    // Der Server hat einen frueheren Vorschlag damit verworfen.
+    if (data.unchanged || data.status === "none" || data.status === "badgrid") autocueClearProposal(ed.path);
+    if (data.status === "done" && data.unchanged) {
+      pt.done(`${t("autocue.status_unchanged")} ${extra}`.trim());
+    } else if (data.status === "done" && !ed.closed && ed.gridRev !== gridRev) {
+      // Beatgrid waehrend der Berechnung geaendert, siehe djDropAutoCue().
+      if (AUTOCUE_PROPOSALS.has(ed.path)) autocueDiscard(ed.path);
+      pt.done(t("autocue.stale"), "soft");
+    } else if (data.status === "done" && !ed.closed) {
+      // Eine inzwischen geoeffnete Vorschau zeigt einen ueberholten Stand. Offen gelassen hiesse
+      // djPreview() gleich "uebernehmen", und ed.cues waeren nicht die eigenen.
+      djPreviewEnd(ed);
+      if (ed.cues.length) {
+        ed.autocue = {cues: data.cues};
+        const hot = data.cues.filter(c => c.kind === "hot").length, memory = data.cues.length - hot;
+        if (AUTOCUE_PROPOSALS.has(ed.path)) {      // auch der gespeicherte ist ersetzt
+          AUTOCUE_PROPOSALS.set(ed.path, {path: ed.path, hot, memory});
+          render();
+        }
+        await djPreview(ed, "autocue");
+        if (ed.preview && ed.preview.kind === "autocue") {
+          pt.done(`${t("autocue.status_preview", {count: data.cues.length})} ${extra}`.trim());
+        } else {
+          // Ohne gespeicherten eigenen Stand keine Vorschau (den Fehler meldet djSave()):
+          // der Vorschlag steht dann im Balken.
+          if (!ed.closed) djRenderAll(ed);
+          pt.done(ed.autocue ? `${t("autocue.banner", {hot, memory})} ${extra}`.trim() : t("autocue.stale"), "soft");
+        }
+      } else {
+        djApplyAutoCue(ed, data.cues.map(djCueFromServer));
+        const lines = autocueNoteLines(data.notes);
+        pt.done([t("autocue.status_done", {count: data.cues.length}), extra, ...lines].filter(Boolean).join(" "),
+          lines.length ? "soft" : false);
+      }
     } else {
       pt.done(`${autocueStatusText(data)} ${extra}`.trim(), true);
     }
@@ -3456,8 +3649,9 @@ async function djAutoCue(ed) {
 }
 
 // Sammelaktion: Auto Cue fuer die Auswahl, einer nach dem anderen (je Track Dekodieren
-// und Messen, ein paar Sekunden). Der Server speichert gleich (apply); Tracks, bei denen
-// keine Cue sicher genug war, behalten ihre bisherigen.
+// und Messen, ein paar Sekunden). Tracks ohne Cues speichert der Server gleich, fuer alle
+// anderen legt er einen Vorschlag ab (proposed); vorhandene Cues bleiben. Geprueft
+// wird je Track: das Etikett an der Zeile oeffnet die Vorschau (ROW_FLAG_ACTIONS.autocue).
 async function djBulkAutoCue(rows) {
   const todo = rows.filter(r => !r.gone);
   if (!todo.length) return;
@@ -3466,7 +3660,7 @@ async function djBulkAutoCue(rows) {
   if (!ok) return;
   if (DJ) await djSave(DJ);
   const pt = progressToast(t("dj.bulk_running", {action: label, count: todo.length}));
-  let done = 0, skipped = 0, failed = 0, lastError = "";
+  let done = 0, proposed = 0, unchanged = 0, skipped = 0, lastError = "";
   const fails = [];
   for (let i = 0; i < todo.length; i++) {
     const r = todo[i];
@@ -3475,10 +3669,12 @@ async function djBulkAutoCue(rows) {
         body: JSON.stringify({path: r.p, apply: true})});
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || String(res.status));
-      if (data.status === "done") done++;
+      if (data.proposed) proposed++;
+      else if (data.unchanged) unchanged++;
+      else if (data.saved) done++;
       else skipped++;
     } catch (err) {
-      failed++; lastError = `${baseName(r.p)}: ${err.message}`; fails.push(failureItem(r.p, err));
+      lastError = `${baseName(r.p)}: ${err.message}`; fails.push(failureItem(r.p, err));
     } finally {
       pt.update(100 * (i + 1) / todo.length, t("toast.bpmkey_progress", {done: i + 1, total: todo.length}));
     }
@@ -3486,14 +3682,73 @@ async function djBulkAutoCue(rows) {
   await syncMarks();
   render();
   if (DJ && !DJ.closed && todo.some(r => r.p === DJ.path)) djLoad(DJ);
-  const summary = t("autocue.bulk_done", {done, skipped});
-  if (failed) pt.fail(`${summary} ${t("dj.bulk_failed", {failed, error: lastError})}`, {failures: fails, failName: label});
-  else pt.done(summary, !done);
+  const summary = t("autocue.bulk_done", {done, proposed, skipped})
+    + (unchanged ? " " + t("autocue.bulk_unchanged", {count: unchanged}) : "")
+    + (proposed ? " " + t("autocue.bulk_hint") : "");
+  if (fails.length) {
+    pt.fail(`${summary} ${t("dj.bulk_failed", {failed: fails.length, error: lastError})}`, {failures: fails, failName: label});
+  } else pt.done(summary, proposed ? "soft" : !done && !unchanged);
 }
+
+// ── Auto Cue: Hinweise und offene Vorschlaege ───────────
+// checks/notes kommen aus app/autocue/placement.py (PlacementResult), Texte nur hier.
+
+function autocueRoleName(role) {
+  return t("autocue.role." + role).replace(/ \(.*\)$/, "");
+}
+
+// Hinweise als Saetze. Derselbe Grund an derselben Stelle steht einmal, mit allen Cues, die
+// er betrifft (ist Drop 2 zu unsicher, fehlen Hot B und C).
+function autocueNoteLines(notes) {
+  const groups = new Map();
+  for (const n of notes || []) {
+    const key = [n.code, ["missing", "weak"].includes(n.code) ? n.role : "", n.limit, n.other, n.beats, n.wanted].join("|");
+    if (!groups.has(key)) groups.set(key, {...n, names: []});
+    const name = n.slot ? t("autocue.note_hot", {letter: "ABCDEFGH"[n.slot - 1]}) : t("autocue.note_memory", {name: n.name});
+    if (!groups.get(key).names.includes(name)) groups.get(key).names.push(name);
+  }
+  return [...groups.values()].map(g => t("autocue.note." + g.code, {
+    names: g.names.join(", "), role: ["missing", "weak"].includes(g.code) ? autocueRoleName(g.role) : "",
+    conf: Math.round((g.confidence || 0) * 100), limit: Math.round((g.limit || 0) * 100),
+    other: g.other || "", beats: g.beats || 0, wanted: g.wanted || 0}));
+}
+
+// Vorschlag eines Tracks verwerfen: seine Cues bleiben, wie sie sind.
+async function autocueDiscard(path) {
+  try {
+    const res = await fetch("/api/autocue/discard", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({path})});
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || String(res.status));
+  } catch (err) { note(t("error.generic", {error: err.message}), true); return; }
+  autocueClearProposal(path);
+}
+// Vorschlag eines Tracks aus der Oberflaeche nehmen (im Server ist er schon weg).
+function autocueClearProposal(path) {
+  const known = AUTOCUE_PROPOSALS.delete(path);
+  if (DJ && !DJ.closed && DJ.path === path) {
+    if (DJ.preview && DJ.preview.kind === "autocue") djPreviewEnd(DJ);
+    DJ.autocue = null;
+    djRenderAll(DJ);
+  }
+  if (known) render();
+}
+
+ROW_FLAG_PROVIDERS.push(r => {
+  const p = state.layout === "dj" && AUTOCUE_PROPOSALS.get(r.p);
+  return p ? {id: "autocue", tone: "blue", icon: djIcon("square-sparkles"), label: t("autocue.flag"),
+    title: t("autocue.flag_title"), hint: t("autocue.counts", {hot: p.hot, memory: p.memory}), action: "autocue"} : null;
+});
+// Aufklappen zeigt einen offenen Vorschlag von selbst als Vorschau (ed.autocueShown).
+ROW_FLAG_ACTIONS.autocue = (r, el) => {
+  const tr = el.closest("tr.row");
+  if (!tr.classList.contains("expanded")) tr.click();
+  else if (DJ && DJ.path === r.p && DJ.autocue && !DJ.preview) djPreview(DJ, "autocue");
+};
 
 function autocueStatusText(data) {
   switch (data.status) {
-    case "none": return t("autocue.status_none");
+    case "none": return [t("autocue.status_none"), ...autocueNoteLines(data.notes)].join(" ");
     case "badgrid": return t("autocue.status_badgrid", {reason: (data.reasons || [])[0] || ""});
     case "nogrid": return t("autocue.status_nogrid");
     case "skipped": return t("autocue.status_skipped", {minutes: data.minutes});
@@ -3769,7 +4024,11 @@ document.addEventListener("keyup", ev => {
 // Geht der Fokus verloren, kommt kein keyup mehr: der Cue darf nicht weiterlaufen.
 window.addEventListener("blur", () => { if (DJ) { djCueUp(DJ); djReleaseJump(DJ); } });
 
-window.addEventListener("pagehide", () => { if (DJ) djSave(DJ, true); });
+window.addEventListener("pagehide", () => {
+  if (!DJ) return;
+  if (DJ.dirty.size) djPreviewLeave(DJ);
+  djSave(DJ, true);
+});
 
 // Rad: Pinch zoomt, seitliches Wischen spult, senkrecht bleibt Seiten-Scrollen.
 function djWireZoom(ed) {

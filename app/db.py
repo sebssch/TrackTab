@@ -6,6 +6,7 @@ damit nur neue oder geaenderte Dateien.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import sqlite3
@@ -320,6 +321,15 @@ CREATE TABLE IF NOT EXISTS phrases (
 CREATE TABLE IF NOT EXISTS autocue_log (
     path TEXT PRIMARY KEY,
     cues TEXT,
+    ts   REAL
+);
+
+-- Offene Auto-Cue-Vorschlaege: Ergebnis der Sammelaktion fuer Tracks, die schon Cues
+-- haben (die bleiben, bis der Nutzer den Vorschlag uebernimmt). data = JSON {cues, beats},
+-- beats = Pruefsumme des Beatgrids, zu dem die Cues gehoeren.
+CREATE TABLE IF NOT EXISTS autocue_proposal (
+    path TEXT PRIMARY KEY,
+    data TEXT,
     ts   REAL
 );
 
@@ -693,10 +703,40 @@ def forget_setup(path: str | Path | None = None) -> None:
             _SETUP_DONE.discard(str(path))
 
 
+# Wer die Datenbank benutzt: jeder Prozess haelt ab dem ersten connect() eine
+# geteilte Dateisperre auf <datei>.lock, bis er endet (dann gibt das System sie
+# frei). shrink() braucht die alleinige -- so laeuft VACUUM nie neben einem
+# anderen Prozess, und ein gerade startender wartet, statt am busy_timeout
+# zu scheitern. Die Sperre von SQLite selbst reicht dafuer nicht.
+_USE_FDS: dict[str, int] = {}
+_USE_SEEN: set[str] = set()
+_USE_LOCK = threading.Lock()
+
+
+def _mark_in_use(db_path: str) -> int | None:
+    """Geteilte Sperre auf <db_path>.lock nehmen (einmal je Prozess), wartet auf ein
+    laufendes shrink(). None, wenn das Laufwerk keine Dateisperren kann."""
+    real = os.path.realpath(db_path)
+    with _USE_LOCK:
+        if real not in _USE_FDS:
+            fd = None
+            try:
+                fd = os.open(real + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+                fcntl.flock(fd, fcntl.LOCK_SH)
+                _USE_FDS[real] = fd
+            except OSError:
+                if fd is not None:
+                    os.close(fd)
+        _USE_SEEN.add(db_path)
+        return _USE_FDS.get(real)
+
+
 def connect(cfg: dict | None = None, path: str | None = None) -> sqlite3.Connection:
     cfg = cfg or cfgmod.load()
     db_path = Path(path) if path else cfgmod.resolve(cfg["db_path"])
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    if str(db_path) not in _USE_SEEN:
+        _mark_in_use(str(db_path))
     conn = sqlite3.connect(str(db_path), timeout=5.0)
     conn.row_factory = sqlite3.Row
     # WAL: Leser blockieren Schreiber nicht mehr und umgekehrt. Erst damit
@@ -749,7 +789,7 @@ def is_current(cache: dict, path: str, size: int, mtime: float) -> bool:
 # wurde. Bewusst NICHT dabei: dj_track und autocue_log (Nutzerdaten),
 # rb_snapshot (Rekordbox' Stand, nicht unserer) und alles, was am Pfad statt
 # am Inhalt haengt (rekordbox, music_added, Playlisten, Markierungen).
-_AUDIO_TABLES = ("genremood", "phrases", "waveform", "waveform_color", "grid_tempo", "vocals")
+_AUDIO_TABLES = ("genremood", "phrases", "waveform", "waveform_color", "grid_tempo", "vocals", "autocue_proposal")
 
 
 def drop_replaced_measurements(conn: sqlite3.Connection, rows: list[dict]) -> list[str]:
@@ -1087,7 +1127,7 @@ def delete_cached_cover(conn: sqlite3.Connection, path: str) -> None:
 _PATH_TABLES = ("files", "ignored", "corrected", "waveform",
                 "rekordbox", "rekordbox_ids", "rekordbox_pending", "rekordbox_stem_pending",
                 "rekordbox_replace_pending", "music_added", "cover_cache", "playlist_items", "dup_dismissed", "ignored_issues", "genremood", "user_tags", "mood_edit",
-                "phrases", "dj_track", "waveform_color", "grid_tempo", "rb_snapshot", "autocue_log",
+                "phrases", "dj_track", "waveform_color", "grid_tempo", "rb_snapshot", "autocue_log", "autocue_proposal",
                 "playlist_link_items", "vocals", "mytag_base")
 
 
@@ -1247,7 +1287,7 @@ def reconcile_case_renames(conn: sqlite3.Connection,
 # sich jederzeit neu berechnen bzw. abgleichen.
 _PRUNE_TABLES = ("files", "waveform", "rekordbox", "rekordbox_ids", "rekordbox_pending",
                   "rekordbox_stem_pending", "rekordbox_replace_pending", "music_added", "genremood", "phrases", "waveform_color", "grid_tempo", "rb_snapshot",
-                  "vocals", "mytag_base")
+                  "vocals", "mytag_base", "autocue_proposal")
 
 
 def prune_missing(conn: sqlite3.Connection, existing: set[str]) -> list[str]:
@@ -1561,7 +1601,7 @@ def _load_json(value):
 def pack_old_grids(conn: sqlite3.Connection) -> int:
     """Schlaglisten aus der Zeit vor dem Packen nachziehen, in kleinen Schritten
     (jeder Schritt sperrt andere Schreiber nur kurz). Anzahl gepackter Werte.
-    Wurde viel frei, schrumpft VACUUM die Datei gleich mit."""
+    Den frei gewordenen Platz gibt shrink() beim Beenden zurueck."""
     done = 0
     for table, col in _PACKED_COLUMNS:
         while True:
@@ -1575,9 +1615,35 @@ def pack_old_grids(conn: sqlite3.Connection) -> int:
                              [(_pack_json(r["v"]), r["path"], r["v"]) for r in rows])
             conn.commit()
             done += len(rows)
-    if done >= 200:
-        conn.execute("VACUUM")
     return done
+
+
+# Ab hier lohnt das Neuschreiben der Datei: freier Platz absolut und als Anteil.
+_SHRINK_MIN_BYTES = 20_000_000
+_SHRINK_MIN_SHARE = 0.1
+
+
+def shrink(conn: sqlite3.Connection) -> bool:
+    """Datei per VACUUM verkleinern, wenn viel Platz frei ist. Sperrt alle Schreiber,
+    solange es laeuft (laenger als busy_timeout moeglich) -- nur beim Beenden rufen.
+    Benutzt ein anderer Prozess die Datei (Neustart, Scan im Terminal), passiert
+    nichts, das naechste Beenden holt es nach (_mark_in_use())."""
+    size, pages, free = (conn.execute(f"PRAGMA {p}").fetchone()[0]
+                         for p in ("page_size", "page_count", "freelist_count"))
+    if free * size < _SHRINK_MIN_BYTES or free < pages * _SHRINK_MIN_SHARE:
+        return False
+    fd = _mark_in_use(conn.execute("PRAGMA database_list").fetchone()["file"])
+    if fd is None:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        conn.execute("VACUUM")
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        # Auch nach einem Fehlschlag: beim Umwandeln geht die geteilte Sperre verloren.
+        fcntl.flock(fd, fcntl.LOCK_SH)
 
 
 def save_phrases(conn: sqlite3.Connection, path: str, result: dict) -> None:
@@ -1594,6 +1660,12 @@ def save_phrases(conn: sqlite3.Connection, path: str, result: dict) -> None:
          result.get("phrases_origin") or "tracktab" if result["phrases"] else None),
     )
     conn.commit()
+
+
+def duration_of(conn: sqlite3.Connection, path: str) -> float:
+    """Laenge der Datei in s aus dem Scan, 0 = unbekannt."""
+    r = conn.execute("SELECT duration_s FROM files WHERE path = ?", (path,)).fetchone()
+    return float((r["duration_s"] if r is not None else 0) or 0)
 
 
 def get_phrases(conn: sqlite3.Connection, path: str) -> dict | None:
@@ -1644,6 +1716,31 @@ def autocue_log_map(conn: sqlite3.Connection) -> dict[str, list]:
             out[r["path"]] = json.loads(r["cues"] or "[]")
         except (TypeError, ValueError):
             out[r["path"]] = []
+    return out
+
+
+def save_autocue_proposal(conn: sqlite3.Connection, path: str, data: dict) -> None:
+    conn.execute("INSERT OR REPLACE INTO autocue_proposal (path, data, ts) VALUES (?, ?, ?)",
+                 (path, json.dumps(data), time.time()))
+    conn.commit()
+
+
+def drop_autocue_proposals(conn: sqlite3.Connection, paths) -> None:
+    conn.executemany("DELETE FROM autocue_proposal WHERE path = ?", [(p,) for p in paths])
+    conn.commit()
+
+
+def autocue_proposals(conn: sqlite3.Connection, path: str | None = None) -> dict[str, dict]:
+    """Offene Auto-Cue-Vorschlaege je Pfad, neueste zuerst (path: nur dieser eine)."""
+    where, args = ("WHERE path = ?", (path,)) if path is not None else ("", ())
+    out = {}
+    for r in conn.execute(f"SELECT path, data, ts FROM autocue_proposal {where} ORDER BY ts DESC", args):
+        try:
+            data = json.loads(r["data"] or "")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("cues"):
+            out[r["path"]] = {**data, "ts": r["ts"]}
     return out
 
 

@@ -113,12 +113,14 @@ MAX_MEMORY = 10
 def _tracktab_cue(cue) -> dict:
     """CuePoint -> Eintrag in dj_track.cues (Form wie server._clean_dj_cues())."""
     pos = round(float(cue.time_sec), 4)
+    loop = round(float(cue.loop_end), 4) if cue.loop_end is not None else None
     if cue.kind == 0:
         return {"kind": "memory", "slot": None, "label": cue.name, "name": cue.name,
-                "position_s": pos, "loop_s": None,
-                "color": list(cue.color) if cue.color else [128, 128, 128]}
+                "position_s": pos, "loop_s": loop,
+                "color": list(cue.color) if cue.color else [128, 128, 128],
+                **({"active": True} if loop is not None and cue.loop_active else {})}
     return {"kind": "hot", "slot": int(cue.kind), "label": "ABCDEFGH"[cue.kind - 1], "name": cue.name,
-            "position_s": pos, "loop_s": None,
+            "position_s": pos, "loop_s": loop,
             "color": list(cue.color) if cue.color else [109, 223, 70]}
 
 
@@ -189,10 +191,11 @@ def analyse(path: str, beats: list, phrases: list, duration: float, cfg: dict,
     beats: [[ms, Nummer, BPM], ...] auf TrackTabs Zeitachse (server._dj_beats_with_tempo()).
     phrases: [{start, end, kind, num}] oder leer.
 
-    Rueckgabe {"status", "cues", "anchors", "reasons", "quality"}:
-      done     Cues gesetzt
+    Rueckgabe {"status", "cues", "anchors", "notes", "checks", "reasons", "quality"}:
+      done     Cues gesetzt; notes/checks sagen, was fehlt und wie sicher der Rest ist
+               (placement.PlacementResult)
       badgrid  Grid besteht die Pruefung nicht (reasons sagt warum), nichts gesetzt
-      none     keine Rolle ueber ihrer Konfidenz-Schwelle
+      none     nichts ueber der Konfidenz-Schwelle, oder allein das Intro
     TooLongError (sources.TooLongError) ueber max_seconds. models: anderer
     Modellordner (Bewertung im Training), sonst model_dir(). phrases_edited: die
     Phrasen sind von Hand bearbeitet -- dann entscheiden sie allein ueber den
@@ -214,7 +217,8 @@ def analyse(path: str, beats: list, phrases: list, duration: float, cfg: dict,
     lattice = build_lattice(grid, duration or None, BEATGRID_STRICTNESS, enforce=True)
     if lattice is None:
         report = check_beatgrid(grid, duration or None, BEATGRID_STRICTNESS)
-        return {"status": "badgrid", "cues": [], "anchors": [], "reasons": report.reasons, "quality": 0.0}
+        return {"status": "badgrid", "cues": [], "anchors": [], "notes": [], "checks": [],
+                "reasons": report.reasons, "quality": 0.0}
 
     with _LOCK:
         # MODEL_DIR ist modulweit: nur unter _LOCK setzen, sonst rechnete ein paralleler
@@ -244,7 +248,7 @@ def analyse(path: str, beats: list, phrases: list, duration: float, cfg: dict,
                                max_memory_cues=MAX_MEMORY,
                                min_confidence=min_confidence(cfg),
                                slots=SlotPlan(cfg.get("autocue_slots") or slot_defaults()),
-                               music_end=end_bar)
+                               music_end=end_bar, duration=float(duration or 0))
 
     cues = [_tracktab_cue(c) for c in placement.cues]
     anchor_list = [{"role": a.name, "time": round(float(a.time_sec), 3), "bar": int(a.bar),
@@ -253,5 +257,5 @@ def analyse(path: str, beats: list, phrases: list, duration: float, cfg: dict,
     tail = ({"time": round(float(lattice.time_of_bar(end_bar)), 3), "bar": int(end_bar), "reason": end_reason}
             if end_bar is not None else None)
     return {"status": "done" if cues else "none", "cues": cues, "anchors": anchor_list, "music_end": tail,
-            "reasons": [f"{role}: {why}" for role, why in placement.skipped],
+            "notes": placement.notes, "checks": placement.checks, "reasons": [],
             "quality": round(float(structure.quality), 3)}

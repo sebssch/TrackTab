@@ -39,7 +39,7 @@ from . import config as cfgmod
 from . import media
 
 # Stand der gespeicherten Analyse (Spalte phrases.version).
-ANALYSIS_VERSION = "phrases-3"   # 3: Transition-Tracks mit Rampe (beatgrid._segment_transition())
+ANALYSIS_VERSION = "phrases-4"   # 4: Tempowechsel und Rampen ohne Tempoangabe im Namen (tempolines.py)
 
 _ROLES = ("intro", "up", "down", "chorus", "outro")
 _HIGH = ("intro", "up", "down", "chorus", "outro")

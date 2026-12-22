@@ -31,8 +31,18 @@
 # GCC_PATCH_COMMIT auf den homebrew-core-Stand von gcc@<Major>.rb zum
 # Upload-Datum des Wheels setzen (welche Patches die Formel damals hatte).
 
+# Gebaut mit einer anderen Umgebung? Dann hier dieselbe angeben:
+#   TRACKTAB_VENV=.venv-build ./package_sources.sh
+
 cd "$(dirname "$0")" || exit 1
 set -e
+
+# Dieselbe Umgebung wie in build_app.sh: nur sie sagt, was in der App steckt.
+VENV="${TRACKTAB_VENV:-.venv}"
+if [ ! -x "$VENV/bin/python" ]; then
+  echo "FEHLER: $VENV fehlt."
+  exit 1
+fi
 
 FFMPEG_VERSION="9.0.2"
 X264_COMMIT="b35605ace3ddf7c1a5d67a2eb553f034aef41d55"   # Homebrew-Formel x264 r3222
@@ -43,11 +53,11 @@ MPG123_VERSION="1.33.7"
 # Homebrew gcc@13, Formel-Stand d17f3939 (einziger Patch: gcc-13.4.0.diff).
 GCC_VERSION="13.4.0"
 GCC_PATCH_COMMIT="d17f3939dc55c4a42a6e5833a8353d0948bbd416"
-# Aus dem .venv, damit es immer die gebuendelte Version ist.
-MUTAGEN_VERSION=$(./.venv/bin/python -c "import importlib.metadata as m; print(m.version('mutagen'))")
+# Aus der Build-Umgebung, damit es immer die gebuendelte Version ist.
+MUTAGEN_VERSION=$("$VENV/bin/python" -c "import importlib.metadata as m; print(m.version('mutagen'))")
 # GlideMix-Version, Pruefsumme und Beschaffung des Archivs: glidemix_source.sh.
 . ./glidemix_source.sh
-TRACKTAB_VERSION=$(./.venv/bin/python -c "from app import __version__; print(__version__)")
+TRACKTAB_VERSION=$("$VENV/bin/python" -c "from app import __version__; print(__version__)")
 
 DEST="dist/sources"
 mkdir -p "$DEST"
@@ -74,11 +84,11 @@ else
   echo "Hinweis: kein Phrasenmodell in vendor/ — GlideMix-Quellcode wird nicht beigelegt."
 fi
 
-# GCC nur, wenn scipy (und damit libquadmath) im .venv steckt -- tracktab.spec
+# GCC nur, wenn scipy (und damit libquadmath) in der Build-Umgebung steckt -- tracktab.spec
 # buendelt es dann ueber LightGBM mit.
-SCIPY_QUADMATH=$(ls ./.venv/lib/python3.*/site-packages/scipy/.dylibs/libquadmath* 2>/dev/null | head -1 || true)
+SCIPY_QUADMATH=$(ls "$VENV"/lib/python3.*/site-packages/scipy/.dylibs/libquadmath* 2>/dev/null | head -1 || true)
 if [ -n "$SCIPY_QUADMATH" ]; then
-  SCIPY_GCC=$(./.venv/bin/python -c "import scipy.__config__ as c; print(c.CONFIG['Compilers']['fortran']['version'])")
+  SCIPY_GCC=$("$VENV/bin/python" -c "import scipy.__config__ as c; print(c.CONFIG['Compilers']['fortran']['version'])")
   if [ "$SCIPY_GCC" != "$GCC_VERSION" ]; then
     echo "FEHLER: scipy ist mit gfortran $SCIPY_GCC gebaut, GCC_VERSION ist $GCC_VERSION — oben anpassen."
     exit 1
@@ -90,7 +100,7 @@ if [ -n "$SCIPY_QUADMATH" ]; then
     "gcc@${GCC_MAJOR}.rb|https://raw.githubusercontent.com/Homebrew/homebrew-core/${GCC_PATCH_COMMIT}/Formula/g/gcc@${GCC_MAJOR}.rb"
   )
 else
-  echo "Hinweis: kein scipy im .venv — GCC-Quellcode (libquadmath) wird nicht beigelegt."
+  echo "Hinweis: kein scipy in $VENV — GCC-Quellcode (libquadmath) wird nicht beigelegt."
 fi
 
 for entry in "${SOURCES[@]}"; do

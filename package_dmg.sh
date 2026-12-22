@@ -18,12 +18,13 @@ if [ ! -d "dist/TrackTab.app" ]; then
   echo "FEHLER: dist/TrackTab.app fehlt. Erst  ./build_app.sh  ausfuehren."
   exit 1
 fi
-if [ ! -x ".venv/bin/python" ]; then
-  echo "FEHLER: .venv fehlt."
+VENV="${TRACKTAB_VENV:-.venv}"      # wie in build_app.sh
+if [ ! -x "$VENV/bin/python" ]; then
+  echo "FEHLER: $VENV fehlt."
   exit 1
 fi
 
-VERSION=$(./.venv/bin/python -c "from app import __version__; print(__version__)")
+VERSION=$("$VENV/bin/python" -c "from app import __version__; print(__version__)")
 DMG_NAME="TrackTab-${VERSION}.dmg"
 STAGING=$(mktemp -d)
 trap 'rm -rf "$STAGING"' EXIT

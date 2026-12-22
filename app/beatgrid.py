@@ -16,6 +16,8 @@ Drei Modi (Einstellung phrase_grid_mode):
               (rbxport: "RBXport (Electronic Music)").
   - "auto":   Flex, aber Normal, wenn Flex keinen Tempowechsel findet. Eigene
               Ergaenzung: Flex verbiegt sonst einzelne Tracks mit festem Tempo.
+In Flex und Auto sucht danach tempolines.py (ebenfalls eigene Ergaenzung) nach
+mehreren Tempi und Rampen; trifft das besser, gilt es.
 
 Ablauf: Spektralfluss -> Tempo-Kandidaten (Autokorrelation x Fourier x Prior)
 -> Gerade durch die Anschlaege der Kick (900-9000 Hz) -> Takt 1 aus der
@@ -45,6 +47,7 @@ _SCALES = (8, 16, 32, 64)
 _FOURIER_WINDOW_SECS = 20.0
 _WHOLE_BPM_TOLERANCE, _WHOLE_BPM_SUPPORT, _ON_LINE_SECS = 0.1, 0.85, 0.010
 _EPS = 2.220446e-16
+_PEAK_MAX = 4.0        # eigene Ergaenzung, siehe _decode()
 
 _THR, _MIN_WINDOWS = 0.02, 3
 _SETTLED_TOL, _RAMP_STEP, _RAMP_REACH, _MAX_WALKED = 0.01, 0.05, 0.1, 1024
@@ -144,9 +147,10 @@ def _decode(path: str) -> tuple:
         for lab, name in (("[m]", "m"), ("[b]", "b"), ("[kk]", "k")):
             cmd += ["-map", lab, "-c:a", "pcm_f32le", "-f", "f32le", str(Path(td) / f"{name}.raw")]
         subprocess.run(cmd, check=True, capture_output=True, timeout=600)
-        return (sr, np.fromfile(Path(td) / "m.raw", dtype=np.float32),
-                np.fromfile(Path(td) / "b.raw", dtype=np.float32),
-                np.fromfile(Path(td) / "k.raw", dtype=np.float32))
+        # Ein defekter Frame dekodiert zu Werten weit ueber Vollaussteuerung (an echtem
+        # Material 19204 statt 1): unbegrenzt ueberdeckte er alle Anschlaege des Tracks.
+        return (sr, *(np.nan_to_num(np.fromfile(Path(td) / f"{name}.raw", dtype=np.float32), copy=False)
+                      .clip(-_PEAK_MAX, _PEAK_MAX) for name in "mbk"))
 
 
 # ---------------------------------------------------------------- onset.rs
@@ -1301,7 +1305,8 @@ def _finish(segs: list, frames, x, sr: int) -> list:
 def analyse(path: str, mode: str = "auto", use_title: bool = True) -> dict | None:
     """Beatgrid einer Datei. None, wenn sich kein Tempo finden laesst.
     used = tatsaechlich verwendeter Modus ("normal"/"flex", bei "auto" das Ergebnis;
-    "transition" bei zwei Tempi im Dateinamen, siehe _segment_transition()).
+    "transition" bei zwei Tempi im Dateinamen, siehe _segment_transition(), oder wenn
+    tempolines.segments() Tempowechsel bzw. Rampen findet).
     use_title=False schaltet das ab (Vergleichsmessungen)."""
     if mode not in MODES:
         mode = "auto"
@@ -1340,10 +1345,23 @@ def analyse(path: str, mode: str = "auto", use_title: bool = True) -> dict | Non
     if segs is None or (mode == "auto" and not segs):
         segs = _segment_normal(rd, best["bpm"])
         used = "normal"
+    if mode in ("flex", "auto"):
+        # Eigene Suche nach Tempowechseln und Rampen (tempolines.py). Sie gilt, wenn sie mehr
+        # als ein Tempo findet und die Anschlaege mindestens so gut trifft; gegen ein bisher
+        # festes Tempo muss sie klar besser sein.
+        from . import tempolines
+        lines = tempolines.segments(rd, best["bpm"], hint)
+        steady = not segs or not has_tempo_change(beats_of(segs, 0))
+        if lines and (tempolines.support(rd, lines)
+                      >= tempolines.support(rd, segs or []) * (_LINES_GAIN if steady else 1.0)):
+            segs, used = lines, "transition"
+            long = next((i for i, s in enumerate(lines) if s.beats() >= 8), 0)
+            opening = [b[0] for b in beats_of(lines[:long + 1], 0)]
+            down = _grid_phase(frames, sr, opening)[1] if len(opening) >= 8 else opening[0]
     if not segs:
         return None
     if down is not None:
-        # Die Geraden liegen schon auf den Anschlaegen, Takt 1 kennt _segment_transition().
+        # Die Geraden liegen schon auf den Anschlaegen, Takt 1 steht fest.
         plain = beats_of(segs, 0)
         idx = min(range(len(plain)), key=lambda i: abs(plain[i][0] - down)) if plain else 0
         beats = beats_of(segs, (4 - idx % 4) % 4)
@@ -1364,6 +1382,8 @@ def analyse(path: str, mode: str = "auto", use_title: bool = True) -> dict | Non
 
 _FIT_REACH = 0.3       # Suchfenster um den erwarteten Schlag, Anteil am Schlagabstand
 _FIT_SMOOTH = 20.0     # Gewicht gegen Spruenge im Schlagabstand (relativ zur Vorgabe)
+_FIT_SMOOTH_OCTAVE = 160.0  # dasselbe fuer Rampen ueber die Oktave (ramp_periods()): im halben
+                       # Tempo fehlt jeder zweite Kick, sonst rasten Schlaege auf Nebenanschlaegen ein
 _FIT_FLOOR = 0.05      # schwaechere Spitzen der Huellkurve zaehlen nicht
 _LINE_TOL = 0.025      # so nah (s) muss ein Anschlag an einem Schlag der Geraden liegen
 _TRANS_HEAD = 24.0     # Anfangstempo aus den ersten Sekunden
@@ -1372,6 +1392,24 @@ _TRANS_BACK = 8        # Rampenbeginn bis so viele Schlaege vor dem Ende der A-U
 _TRANS_MAX_BEATS = 96  # laengste Rampe
 _TRANS_CONTEXT = 32    # Schlaege der Geraden vor/nach der Rampe, die in die Bewertung eingehen
 _TRANS_KEEP = 1.05     # Flex gewinnt nur, wenn es mehr als 5 % mehr Anschlaege trifft
+_LINES_GAIN = 1.05     # so viel mehr muss tempolines.py treffen als ein festes Tempo
+
+
+def _octave_periods(p0: float, p1: float) -> list:
+    """[(p0, p1)] bzw. bei Tempi, die in verschiedenen Oktaven gezaehlt sind (70 -> 128 ist
+    Trap in 140 -> 128), dazu das langsamere verdoppelt und das schnellere halbiert."""
+    near = (p0 / 2, p1) if p0 > p1 else (p0, p1 / 2)
+    if abs(math.log(near[0] / near[1])) >= abs(math.log(p0 / p1)):
+        return [(p0, p1)]
+    return [(p0, p1), near, (near[0] * 2, near[1] * 2)]
+
+
+def ramp_periods(t0: float, t1: float, beats: int, p0: float, p1: float) -> tuple:
+    """Schlagabstaende am Anfang und Ende einer Rampe: die der Nachbar-Tempi, bei einem
+    Wechsel der Oktave in der Zaehlweise, die zur Schlagzahl passt. Dieselbe Regel wie
+    djRampPeriods() in dj.js."""
+    mean = (t1 - t0) / beats
+    return min(_octave_periods(p0, p1), key=lambda p: abs(math.log((p[0] + p[1]) / 2 / mean)))
 
 
 def ramp_prior(t0: float, t1: float, beats: int, p0: float, p1: float, pins=None) -> list:
@@ -1408,16 +1446,17 @@ def ramp_prior(t0: float, t1: float, beats: int, p0: float, p1: float, pins=None
 
 
 def _ramp_core(rd: _Reader, t0: float, t1: float, p0: float, p1: float, beats: int,
-               fixed=None) -> tuple:
+               fixed=None, prior: list | None = None, smooth: float = _FIT_SMOOTH) -> tuple:
     """([(k, Sekunde, Staerke)] fuer k = 1..beats-1, Kosten). Je Schlag sind die
     Kandidaten die Spitzen der Onset-Huellkurve im Fenster um die Vorgabe (Zeit vom
     Anschlag-Band wie beim Messen des Grids) plus die Vorgabe selbst (Staerke 0).
     Viterbi minimiert -Staerke + Glaette des Schlagabstands relativ zur Vorgabe.
     fixed = {k: Sekunde}: von Hand gesetzte Anker, dort ist die Zeit der einzige
-    Kandidat (Staerke 0) und die Vorgabe laeuft durch sie hindurch."""
+    Kandidat (Staerke 0) und die Vorgabe laeuft durch sie hindurch.
+    prior: eigene Vorgabe (Zeiten 0..beats) statt der glatten Kurve ramp_prior()."""
     vl, rate, origin = rd.vl, rd.rate, rd.origin
     fixed = fixed or {}
-    prior = ramp_prior(t0, t1, beats, p0, p1, list(fixed.items()))
+    prior = prior or ramp_prior(t0, t1, beats, p0, p1, list(fixed.items()))
     cands = [[(t0, 0.0)]]
     for k in range(1, beats):
         if k in fixed:
@@ -1440,7 +1479,7 @@ def _ramp_core(rd: _Reader, t0: float, t1: float, p0: float, p1: float, beats: i
             best, arg = math.inf, 0
             for j, (tp, _) in enumerate(cands[k - 1]):
                 if t > tp:
-                    c = cost[j] + _FIT_SMOOTH * ((t - tp) / want - 1.0) ** 2
+                    c = cost[j] + smooth * ((t - tp) / want - 1.0) ** 2
                     if c < best:
                         best, arg = c, j
             row.append(best - h)
@@ -1470,7 +1509,97 @@ def fit_ramp(path: str, t0: float, t1: float, bpm0: float, bpm1: float, beats: i
     if beats < 2 or t1 <= t0:
         return []
     rd = _reader(path, decoded)[0]
-    return _ramp_core(rd, t0, t1, 60.0 / bpm0, 60.0 / bpm1, beats, fixed)[0]
+    p0, p1 = 60.0 / bpm0, 60.0 / bpm1
+    smooth = _FIT_SMOOTH_OCTAVE if len(_octave_periods(p0, p1)) > 1 else _FIT_SMOOTH
+    return _ramp_shapes(rd, t0, t1, *ramp_periods(t0, t1, beats, p0, p1), beats, fixed, smooth)[0]
+
+
+def ramp_count(path: str, t0: float, t1: float, bpm0: float, bpm1: float, beats: int, double: int,
+               decoded: tuple | None = None) -> int:
+    """Schlagzahl einer Rampe ueber die Oktave: beats (Tempi wie gezaehlt, 70 -> 128) oder
+    double (das langsamere verdoppelt, 140 -> 128), je nachdem, was die Anschlaege im
+    Mittel je Schlag besser trifft."""
+    octaves = _octave_periods(60.0 / bpm0, 60.0 / bpm1)
+    if len(octaves) < 2 or min(beats, double) < 2 or t1 <= t0:
+        return beats
+    rd = _reader(path, decoded)[0]
+    plain, twice = (_ramp_shapes(rd, t0, t1, *p, n, None, _FIT_SMOOTH_OCTAVE)[1] / n
+                    for p, n in zip(octaves, (beats, double)))
+    return double if twice < plain else beats
+
+
+def _ramp_shapes(rd: _Reader, t0: float, t1: float, p0: float, p1: float, beats: int, fixed=None,
+                 smooth: float = _FIT_SMOOTH) -> tuple:
+    """(Schlaege, Kosten) von _ramp_core() mit der Vorgabe, die am besten zum Audio passt.
+    Die Marken einer Rampe sitzen oft weiter aussen als die Tempoaenderung selbst (etwa auf der Phrasengrenze
+    davor): die glatte Kurve laege dann schon am Anfang neben den Schlaegen und rastete auf
+    Zwischenschlaegen ein. Verglichen werden deshalb auch Vorgaben, die am Anfang i und am
+    Ende j Schlaege im alten bzw. neuen Tempo bleiben, und ein durchgehend festes Tempo
+    (harter Wechsel an beiden Marken). Eigene Anker (`fixed`) bleiben immer fest."""
+    fixed = dict(fixed or {})
+    lo, hi = min(fixed, default=beats), max(fixed, default=0)
+
+    def shape(i: int, j: int) -> list | None:
+        pins = dict(fixed)
+        pins.update({k: t0 + k * p0 for k in range(1, i + 1)})
+        pins.update({beats - k: t1 - k * p1 for k in range(1, j + 1)})
+        rest = beats - i - j
+        left = (t1 - j * p1) - (t0 + i * p0)
+        if rest < 1 or not min(p0, p1) * 0.85 <= left / rest <= max(p0, p1) * 1.15:
+            return None
+        return ramp_prior(t0, t1, beats, p0, p1, list(pins.items()))
+
+    best = None
+
+    def attempt(prior: list | None) -> bool:
+        nonlocal best
+        if prior is None or any(b <= a for a, b in zip(prior[:-1], prior[1:])):
+            return False
+        found, cost = _ramp_core(rd, t0, t1, p0, p1, beats, fixed, prior, smooth)
+        if best is None or cost < best[0] - 1e-9:
+            best = (cost, found)
+            return True
+        return False
+
+    attempt(ramp_prior(t0, t1, beats, p0, p1, list(fixed.items())))
+    if best is None:
+        return _ramp_core(rd, t0, t1, p0, p1, beats, fixed, smooth=smooth)
+    if not fixed:
+        attempt([t0 + (t1 - t0) * k / beats for k in range(beats + 1)])
+    # Erst grob (hoechstens 9 x 9 Vorgaben), dann um die beste herum genau.
+    step = max(1, math.ceil(beats / 8))
+    at = (0, 0)
+    tried = {at}
+    while True:
+        around = ([(i, j) for i in range(0, beats, step) for j in range(0, beats - i, step)] if len(tried) == 1
+                  else [(at[0] + a * step, at[1] + b * step) for a in (-1, 0, 1) for b in (-1, 0, 1)])
+        for i, j in around:
+            if (i, j) in tried or i < 0 or j < 0 or i >= lo or beats - j <= hi:
+                continue
+            tried.add((i, j))
+            if attempt(shape(i, j)):
+                at = (i, j)
+        if step == 1:
+            return best[1], best[0]
+        step //= 2
+
+
+def ramp_supports(t0: float, t1: float, bpm0: float, bpm1: float, beats: int, fitted: list,
+                  fixed=None, tol: float = 0.005) -> list:
+    """Schlaege ohne Anschlag aus fit_ramp(), die trotzdem einen Anker brauchen: [(k, Sekunde)].
+    Der Editor legt nur die gefundenen Schlaege fest und die uebrigen auf die glatte Kurve
+    dazwischen (djRampTimes() = ramp_prior()). In einem stillen Break mit hartem Wechsel laege
+    die bis zu 0,1 s daneben; ergaenzt wird je der schlechteste Schlag, bis alle passen."""
+    pins = {**{k: t for k, t, h in fitted if h > 0}, **(fixed or {})}
+    periods = ramp_periods(t0, t1, beats, 60.0 / bpm0, 60.0 / bpm1)
+    out: dict = {}
+    while len(pins) < beats - 1:
+        curve = ramp_prior(t0, t1, beats, *periods, list(pins.items()))
+        off, k, t = max((abs(curve[k] - t), k, t) for k, t, _ in fitted if k not in pins)
+        if off <= tol:
+            break
+        pins[k] = out[k] = t
+    return sorted(out.items())
 
 
 # Zwei Tempi im Dateinamen, etwa "Tall Boys 100-128 Transition" oder "(126 To 70 BPM)".

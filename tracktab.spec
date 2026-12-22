@@ -90,7 +90,9 @@ a = Analysis(
 # Die Demucs-Gewichte duerfen nicht mit der App ausgeliefert werden (Lizenz, siehe
 # NOTICE.md); der Nutzer laedt sie in den Einstellungen. Ein vorhandenes
 # vendor/models/demucs/ aus dem Entwicklungsbetrieb bleibt deshalb draussen.
-a.datas = [d for d in a.datas if not d[0].startswith("vendor/models/demucs/")]
+# vendor/sources/ (GlideMix-Quellarchiv, ~70 MB, glidemix_source.sh) braucht nur das
+# Einrichten; der Quellcode liegt dem Release bei (package_sources.sh).
+a.datas = [d for d in a.datas if not d[0].startswith(("vendor/models/demucs/", "vendor/sources/"))]
 pyz = PYZ(a.pure)
 
 exe = EXE(

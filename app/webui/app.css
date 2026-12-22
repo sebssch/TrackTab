@@ -374,13 +374,14 @@
   .detail .detailbody { flex:1 1 auto; min-width:0; }
   .reasons { margin:10px 0 0; padding-left:18px; color:var(--dim); }
   /* Kacheln unter der Wellenform (detailHTML()): links die Messwerte, rechts
-     die Datei, getrennt nur durch mehr Abstand. Flaeche wie canvas.wave, Farbe
-     nur an der Einordnung. Umbruch nach der Breite des Bereichs selbst, nicht
+     die Datei, alle gleich breit mit demselben Abstand. Die Gruppen zaehlen erst
+     beim Umbruch (display:contents). Flaeche wie canvas.wave, Farbe nur an der
+     Einordnung. Umbruch nach der Breite des Bereichs selbst, nicht
      des Fensters -- Seitenleiste und Aktionsspalte nehmen Platz weg. */
-  .dfacts { container-type:inline-size; margin-top:12px; }
-  .dfacts-row { display:flex; gap:18px; }
-  .dfacts-group { flex:1 1 0; min-width:0; display:grid; gap:6px;
+  .dfacts { container-type:inline-size; margin-top:8px; }
+  .dfacts-row, .dfacts-group { display:grid; gap:6px;
        grid-auto-flow:column; grid-auto-columns:minmax(0, 1fr); }
+  .dfacts-row > .dfacts-group { display:contents; }
   .dfact { padding:8px 10px; border-radius:6px; background:var(--bg); min-width:0; }
   .dfact-label, .dfact-note { font-size:12px; line-height:1.4; color:var(--dim); overflow-wrap:anywhere; }
   .dfact-value { font-size:18px; font-weight:600; line-height:1.5; white-space:nowrap;
@@ -390,7 +391,8 @@
   .dfact-note.fake { color:var(--fake); }
   .dfact-note svg { width:12px; height:12px; margin-right:4px; vertical-align:-1px; }
   @container (max-width:720px) {
-    .dfacts-row { flex-direction:column; gap:12px; }
+    .dfacts-row { grid-auto-flow:row; }
+    .dfacts-row > .dfacts-group { display:grid; }
   }
   @container (max-width:420px) {
     .dfacts-group { grid-auto-flow:row; grid-template-columns:repeat(2, minmax(0, 1fr)); }
@@ -1114,15 +1116,26 @@
         --phrase-verse-4:#1E8449; --phrase-verse-5:#16A085; --phrase-verse-6:#82E0AA;
         --phrase-bridge:#9B59B6; --phrase-bridge-1:#8E44AD; --phrase-bridge-2:#BB8FCE;
         --phrase-outro:#7F8C8D; --phrase-outro-1:#95A5A6; --phrase-outro-2:#566573; }
-.player { display:flex; align-items:center; gap:10px; margin-top:12px; }
+/* Aufgeklappte Zeile: Die Wellenform ist so breit wie die Kacheln darunter. Play
+   steht mittig in der freien Checkbox-Spalte (die 10px sind der Abstand aus
+   .detail .grid), die Zeit liegt oben rechts auf der Wellenform. */
+.player { position:relative; margin-top:12px; }
+.player > .pbtn { position:absolute; width:28px; height:28px; padding:0; top:calc(50% - 14px);
+        right:calc(100% + 10px + (var(--selw, 54px) - 28px) / 2); }
+.player > canvas.wave { display:block; width:100%; }
 .pbtn { flex:0 0 auto; width:32px; height:32px; border-radius:50%;
         border:1px solid var(--line); background:var(--card); color:var(--accent);
         cursor:pointer; font-size:12px; line-height:1; }
 .pbtn:hover { border-color:var(--accent); }
 canvas.wave { flex:1; min-width:120px; height:80px; cursor:pointer;
               border-radius:6px; background:var(--bg); }
-.ptime { flex:0 0 auto; font-size:12px; color:var(--dim);
-         font-variant-numeric:tabular-nums; min-width:82px; text-align:right; }
+/* Klicks gehen durch (Springen, Cues darunter). below: ein Cue-Faehnchen laege
+   sonst darunter, siehe placeWaveTime(). */
+.ptime { position:absolute; top:6px; right:6px; padding:1px 7px; border-radius:5px;
+         border:1px solid var(--line); background:var(--card); color:var(--dim);
+         font-size:12px; line-height:1.5; white-space:nowrap; pointer-events:none;
+         font-variant-numeric:tabular-nums; }
+.ptime.below { top:20px; }
 
 /* ── Ablagefläche ───────────────────────────────────────────────────── */
 #dropOverlay { display:none; position:fixed; inset:0; z-index:50;
@@ -2517,6 +2530,10 @@ input.acmodel-name:focus { border-color:var(--accent); background:var(--bg); out
 .acslot select, .acslot input[type=text] { height:32px; box-sizing:border-box; width:100%;
   background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:8px;
   padding:0 9px; font-size:13px; }
+.acslot-loop { grid-column:2; display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; min-height:32px;
+  font-size:13px; }
+.acslot .acslot-loop select { width:auto; }
+.acslot-loop .toggle.disabled { color:var(--dim); }
 .acslot-colors { grid-column:2; display:flex; flex-wrap:wrap; gap:6px; }
 .acswatch { width:18px; height:18px; padding:0; border:0; border-radius:5px; cursor:pointer;
   box-shadow:inset 0 0 0 1px rgba(0,0,0,.12); }

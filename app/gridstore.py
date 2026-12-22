@@ -60,6 +60,44 @@ def phrases_from_first_beat(phrases: list, beats: list) -> list:
     return out
 
 
+def phrases_within(phrases: list, beats: list, duration: float) -> list:
+    """Keine Phrase vor dem ersten Schlag (phrases_from_first_beat()) und keine hinter dem
+    Trackende: Ende = Trackende oder letzter Schlag, was spaeter liegt (Rekordbox' Grid
+    reicht manchmal etwas weiter). Aeltere Staende koennen darueber hinausgehen."""
+    phrases = phrases_from_first_beat(phrases, beats)
+    if not phrases or not duration:
+        return phrases
+    limit = max(float(duration), beats[-1][0] / 1000 if beats else 0.0)
+    if phrases[-1]["end"] <= limit:
+        return phrases
+    return [{**p, "end": round(min(p["end"], limit), 4)} for p in phrases if limit - p["start"] >= 0.05]
+
+
+# Bis hierher gilt eine Phrasengrenze als unveraendert uebernommen (s).
+_FOLLOW_TOL_S = 0.06
+
+
+def follow_phrases(edited: list | None, before: list | None, after: list | None) -> list | None:
+    """Bearbeitete Phrasen, die nur eine Kopie der frueher gelesenen Rekordbox-Phrasen sind
+    (beim Bearbeiten des Grids mitgespeichert), auf eine neue Lesart nachziehen. before/
+    after: Rekordbox' Phrasen in alter und neuer Lesart, seine Zeitachse; der Versatz kommt
+    aus dem Vergleich. None = nichts zu tun, auch sobald eine Grenze von Hand bewegt ist.
+    Von Hand geaenderte Arten bleiben, wenn die Anzahl gleich ist."""
+    if not edited or not before or not after or before == after or len(edited) != len(before) or len(before) < 2:
+        return None
+    # Der erste Anfang rueckt auf den ersten Schlag, das Ende ggf. aufs Trackende.
+    shift = [float(e["start"]) - float(b["start"]) for e, b in zip(edited[1:], before[1:])]
+    offset = _median(shift)
+    if max(abs(s - offset) for s in shift) > _FOLLOW_TOL_S or abs(offset) > 1.0:
+        return None
+    if len(after) != len(edited) and [p["kind"] for p in edited] != [p["kind"] for p in before]:
+        return None
+    kinds = edited if len(after) == len(edited) else after
+    out = [{**k, "start": max(0.0, round(float(a["start"]) + offset, 4)),
+            "end": max(0.0, round(float(a["end"]) + offset, 4))} for k, a in zip(kinds, after)]
+    return None if out == edited else out
+
+
 def snap_phrases(phrases: list, beats: list, bars_only: bool) -> list:
     """Phrasengrenzen auf den naechsten Schlag bzw. Taktanfang. Der Anfang rueckt auf den
     ersten Schlag, das Trackende bleibt, so kurz geratene Phrasen fallen weg und der
@@ -259,10 +297,29 @@ def phrases_origin(stored: dict | None) -> str | None:
     return stored.get("phrases_origin") or ORIGIN_TRACKTAB
 
 
+def phrases_hand_edited(edits: dict, stored: dict | None, locked: bool) -> bool:
+    """Sind die Phrasen in dj_track wirklich von Hand bearbeitet? Eine Messung mit apply
+    (DJ-Ansicht, Auto Cue ohne Grid) legt ihr Ergebnis ebenfalls dort ab, sperrt aber
+    nicht. Ungesperrt und gleich der Messung -- auch auf ein neu gemessenes Grid
+    eingerastet -- ist deshalb keine Bearbeitung. Der Vergleich ist noetig, weil sich
+    die Sperre einer echten Bearbeitung von Hand loesen laesst."""
+    phrases = edits["phrases"]
+    if phrases is None:
+        return False
+    measured = (stored or {}).get("phrases") or []
+    if locked or not measured:
+        return True
+    if phrases == measured:
+        return False
+    beats = (edits["grid"] or {}).get("beats") or []
+    return not beats or phrases != snap_phrases(measured, beats, False)
+
+
 def own_inputs(conn, path: str) -> dict:
     """Was TrackTab selbst zu einem Track hat, je Feld Bearbeitung vor eigener Zeile:
     {beats [[ms, Nummer]], segments, phrases, bpm, grid_origin, phrases_origin}.
-    Origin "edited" = Bearbeitung aus der DJ-Ansicht, None = nichts da."""
+    Origin "edited" = Bearbeitung aus der DJ-Ansicht (Phrasen: phrases_hand_edited()),
+    None = nichts da."""
     edits = db_mod.get_dj_track(conn, path)
     stored = db_mod.get_phrases(conn, path)
     grid = edits["grid"]
@@ -271,11 +328,13 @@ def own_inputs(conn, path: str) -> dict:
     else:
         beats, segments, g_origin = (stored or {}).get("beats") or [], None, grid_origin(stored)
     if edits["phrases"] is not None:
-        phrases, p_origin = edits["phrases"], "edited"
+        phrases = edits["phrases"]
+        by_hand = phrases_hand_edited(edits, stored, db_mod.dj_locks(conn, path)["phrases"])
+        p_origin = "edited" if by_hand else phrases_origin(stored)
     else:
         phrases, p_origin = (stored or {}).get("phrases") or [], phrases_origin(stored)
     return {"beats": beats, "segments": segments, "bpm": float((stored or {}).get("bpm") or 0),
-            "phrases": phrases_from_first_beat(phrases, beats),
+            "phrases": phrases_within(phrases, beats, db_mod.duration_of(conn, path)),
             "grid_origin": g_origin if beats else None,
             "phrases_origin": p_origin if phrases else None}
 

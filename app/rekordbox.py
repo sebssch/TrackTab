@@ -28,6 +28,7 @@ from pathlib import Path
 from . import config as cfgmod
 from . import errlog
 from . import media
+from . import phrasefit
 from . import tags as tags_mod
 
 _BACKUP_PREFIX = "rekordbox-master-"
@@ -928,6 +929,19 @@ def _phrase_kind(mood: int, kind: int, k1: int, k2: int, k3: int) -> tuple | Non
     return None
 
 
+def _old_phrase_grid(ext, beats: list, numbers: list, end_beat: int, content):
+    """phrasefit.old_grid() zu einer gelesenen EXT-Datei: Schlagnummer -> Sekunde, wenn die
+    Phrasen auf einem frueheren Grid gezaehlt sind, sonst None. Die Wellenform wird nur
+    bei auffaelligen Tracks ausgepackt."""
+    duration = float(content.Length or 0)
+    if not phrasefit.looks_stale(beats, end_beat, duration):
+        return None
+    levels = None
+    if "PWV5" in ext:
+        levels = phrasefit.wave_levels([int(v) for v in ext.get_tag("PWV5").content.entries])
+    return phrasefit.old_grid(beats, numbers, end_beat, duration, _int_or_zero(content.BPM) / 100, levels)
+
+
 def _track_grid(db, path: str) -> dict | None:
     return _content_grid(db, _live_content(db, path))
 
@@ -946,21 +960,22 @@ def _content_grid(db, content) -> dict | None:
     if ext is None or "PSSI" not in ext:
         return result
     pssi = ext.get_tag("PSSI").content
-    times = [b.time / 1000.0 for b in grid]
-    last_beat = 6000.0 / grid[-1].tempo if grid[-1].tempo else 0.5
-
-    def beat_time(n: int) -> float:
-        # Beats zaehlen ab 1; ueber das Grid hinaus mit dem letzten Tempo weiter.
-        if n < 1:
-            return times[0]
-        return times[n - 1] if n <= len(times) else times[-1] + (n - len(times)) * last_beat
+    beats = [(int(b.time), int(b.beat), b.tempo / 100) for b in grid]
+    entries, end_beat = list(pssi.entries), int(pssi.end_beat)
+    numbers = [int(e.beat) for e in entries]
+    # Phrasen von einem frueheren Grid (phrasefit.py): neu zaehlen, sonst laegen sie falsch.
+    old = _old_phrase_grid(ext, beats, numbers, end_beat, content)
+    if old is not None:
+        kept, end_beat = phrasefit.recount(beats, old, numbers, end_beat, True)
+        entries, numbers = [entries[k] for k, _n in kept], [n for _k, n in kept]
+    beat_time = phrasefit.on_grid(beats)
 
     phrases = []
-    for i, e in enumerate(pssi.entries):
-        nxt = pssi.entries[i + 1].beat if i + 1 < pssi.len_entries else pssi.end_beat
+    for i, e in enumerate(entries):
+        nxt = numbers[i + 1] if i + 1 < len(entries) else end_beat
         found = _phrase_kind(pssi.mood, e.kind, e.k1, e.k2, e.k3)
-        if found and nxt > e.beat:
-            phrases.append({"start": beat_time(e.beat), "end": beat_time(nxt),
+        if found and nxt > numbers[i]:
+            phrases.append({"start": beat_time(numbers[i]), "end": beat_time(nxt),
                             "kind": found[0], "num": found[1]})
     return {**result, "phrases": phrases, "mood": pssi.mood - 1}
 
@@ -1060,8 +1075,9 @@ def _track_cues(db, content) -> list[dict]:
 # Der beim Abgleich festgehaltene Stand (rb_snapshot) traegt sie im Stempel und wird
 # dann still nachgelesen, statt jeden Track als "in Rekordbox geaendert" zu melden
 # (server._rb_snapshot_reread()). 2 = Up-Nummer aus k2/k3 (Up 2 = finaler Aufbau),
-# 3 = Hot-Cue-Farben vom CDJ (_HOT_CUE_DEVICE_COLORS) statt Gruen.
-READER_VERSION = 3
+# 3 = Hot-Cue-Farben vom CDJ (_HOT_CUE_DEVICE_COLORS) statt Gruen,
+# 4 = Phrasen von einem frueheren Grid umgerechnet (phrasefit.py).
+READER_VERSION = 4
 
 
 def track_state(path: str) -> dict:
@@ -1493,11 +1509,47 @@ def _set_pssi(anlz, phrases: list[dict], beat_ms: list[int]) -> None:
     tag.struct.len_tag = tag.struct.len_header + 24 * len(entries)
 
 
-def _write_analysis(db, content, beats: list[list] | None, phrases: list[dict] | None, now) -> list[str]:
+def _carry_pssi(ext, old_beats: list, beats: list, content) -> bool:
+    """Neues Grid ohne neue Phrasen: die vorhandenen zaehlen ihre Schlaege auf dem alten
+    und zeigten danach auf falsche Zeiten (bei Tempowechseln viel zu kurz oder ueber das
+    Trackende hinaus). Hier auf das neue umzaehlen, Art und Fill-Marken bleiben.
+    old_beats/beats: [[ms, Nummer, BPM], ...]. True = Phrasen geaendert."""
+    if "PSSI" not in ext or not old_beats or not beats:
+        return False
+    tag = ext.get_tag("PSSI")
+    content_ = tag.struct.content
+    entries = list(content_.entries or [])
+    if not entries:
+        return False
+    numbers, end_beat = [int(e.beat) for e in entries], int(content_.end_beat)
+    old = _old_phrase_grid(ext, old_beats, numbers, end_beat, content)
+    at = old or phrasefit.on_grid(old_beats)
+    kept, new_end = phrasefit.recount(beats, at, numbers, end_beat, old is not None)
+    if not kept or ([n for _k, n in kept] == numbers and new_end == end_beat):
+        return False
+    times = [b[0] / 1000 for b in beats]
+    out = []
+    for index, (k, number) in enumerate(kept, start=1):
+        e = entries[k]
+        # Weitere Schlagnummern im Eintrag (Wechsel innerhalb der Phrase, Fill); 0 = keine.
+        for name in ("beat_2", "beat_3", "beat_4", "beat_fill"):
+            if int(getattr(e, name) or 0):
+                setattr(e, name, phrasefit.nearest_beat(times, at(int(getattr(e, name)))) + 1)
+        e.index, e.beat = index, number
+        out.append(e)
+    content_.entries = out
+    content_.len_entries = len(out)
+    content_.end_beat = new_end
+    tag.struct.len_tag = tag.struct.len_header + 24 * len(out)
+    return True
+
+
+def _write_analysis(db, content, beats: list[list] | None, phrases: list[dict] | None, now) -> bool:
     """Schreibt Beatgrid (DAT + EXT) und Phrasen (EXT) in die ANLZ-Dateien und zieht
     die Pruefsummen in contentFile nach. Vorher landet eine Kopie unter
     backup/rekordbox/anlz/. Geschrieben wird ueber eine Temp-Datei, die sich erst
-    wieder parsen lassen muss. Liefert die geschriebenen Dateinamen."""
+    wieder parsen lassen muss. Ein Grid ohne Phrasen nimmt Rekordbox' vorhandene mit
+    (_carry_pssi()). Liefert, ob das der Fall war."""
     import hashlib
     from pyrekordbox.anlz import AnlzFile
     from pyrekordbox.masterdb import models as tables
@@ -1510,8 +1562,13 @@ def _write_analysis(db, content, beats: list[list] | None, phrases: list[dict] |
         beat_ms = [int(b[0]) for b in beats or []]
 
     updates: list[tuple[str, object]] = []
+    old_beats: list = []
+    carried = False
     if beats is not None:
         dat = AnlzFile.parse_file(anlz_dir / "ANLZ0000.DAT")
+        if "PQTZ" in dat:
+            old_beats = [(int(e.time), int(e.beat), e.tempo / 100)
+                         for e in dat.get_tag("PQTZ").content.entries]
         _set_pqtz(dat, beats)
         updates.append(("ANLZ0000.DAT", dat))
     ext_path = anlz_dir / "ANLZ0000.EXT"
@@ -1521,6 +1578,8 @@ def _write_analysis(db, content, beats: list[list] | None, phrases: list[dict] |
             _set_pqt2(ext, beats)
         if phrases is not None:
             _set_pssi(ext, phrases, beat_ms)
+        elif beats is not None:
+            carried = _carry_pssi(ext, old_beats, beats, content)
         updates.append(("ANLZ0000.EXT", ext))
     elif phrases is not None:
         raise RuntimeError("Rekordbox hat für diesen Track keine EXT-Datei (Phrasen)")
@@ -1530,7 +1589,8 @@ def _write_analysis(db, content, beats: list[list] | None, phrases: list[dict] |
         data = anlz.build()
         AnlzFile.parse(data)               # was nicht lesbar ist, geht nicht auf die Platte
         built.append((name, data))
-    return _replace_anlz_files(db, content, anlz_dir, built, now)
+    _replace_anlz_files(db, content, anlz_dir, built, now)
+    return carried
 
 
 def _replace_anlz_files(db, content, anlz_dir: Path, built: list[tuple[str, bytes]], now) -> list[str]:
@@ -1662,6 +1722,7 @@ def _update_in(db, path: str, cues, beats, phrases, now, tags=None,
         raise RuntimeError("Der Track steht nicht in der Rekordbox-Sammlung.")
     written: list[str] = []
     skipped: list[str] = []
+    carried = False
     if cues is not None:
         _write_cues(db, content, cues, now)
         written.append("cues")
@@ -1678,7 +1739,7 @@ def _update_in(db, path: str, cues, beats, phrases, now, tags=None,
     elif wants_analysis and not was_analysed:
         skipped += [f for f, v in (("grid", beats), ("phrases", phrases)) if v is not None]
     elif wants_analysis:
-        _write_analysis(db, content, beats, phrases, now)
+        carried = _write_analysis(db, content, beats, phrases, now)
         fields: dict = {"AnalysisUpdated": str(_int_or_zero(content.AnalysisUpdated) + 1)}
         if phrases is not None:
             fields["ContentLink"] = int(content.ContentLink or 0) | _CONTENT_LINK_PSSI
@@ -1703,6 +1764,9 @@ def _update_in(db, path: str, cues, beats, phrases, now, tags=None,
             and not int(content.Analysed) & _ANALYSIS_LOCK_BIT):
         _touch(db, [content], now, Analysed=int(content.Analysed) | _ANALYSIS_LOCK_BIT)
     out = {"written": written, "skipped": skipped, "content_id": str(content.ID)}
+    # Von TrackTab umgezaehlte Phrasen (_carry_pssi()): keine Aenderung durch Rekordbox.
+    if carried:
+        out["carried"] = ["phrases"]
     # My Tags bewusst NICHT in 'written' (kein DJ-Feld, kein rb_base/Snapshot).
     if mytags is not None:
         out["mytags"] = _update_mytags(db, content, mytags, now,

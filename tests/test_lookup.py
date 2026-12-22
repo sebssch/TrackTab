@@ -19,6 +19,9 @@ class PublicAddress(unittest.TestCase):
         self.assertEqual(self.addrs("8.8.8.8", "127.0.0.1"), [])
         self.assertEqual(self.addrs("2606:4700::1111", "192.168.1.1"), [])
         self.assertEqual(self.addrs(), [])
+        # CGNAT/Tailscale: weder privat noch reserviert, aber nicht oeffentlich.
+        self.assertEqual(self.addrs("100.64.0.1"), [])
+        self.assertEqual(self.addrs("8.8.8.8", "100.127.255.254"), [])
 
     def test_all_addresses_in_order(self):
         self.assertEqual(self.addrs("2606:4700::1111", "8.8.8.8", "8.8.8.8"), ["2606:4700::1111", "8.8.8.8"])

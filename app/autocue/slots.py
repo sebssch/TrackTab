@@ -8,7 +8,13 @@ Zeilen, je Zeile
     {"mode": "off" | "role" | "rule",
      "role": "drop2",                         # mode "role"
      "anchor": "drop2", "offset": 8 | "auto", "direction": "before" | "after",
-     "color": [r, g, b], "name": "A: Drop 2"}
+     "color": [r, g, b], "name": "A: Drop 2",
+     "loop": 16, "active": True}              # nur wenn eingeschaltet
+
+"loop" = Laenge in Schlaegen (LOOP_BEATS), der Cue wird dann ein Loop. "active"
+(Active Memory Loop, greift beim Abspielen von selbst) gibt es in Rekordbox nur bei
+Memory Cues und nur einmal je Track -- deshalb hoechstens eine Memory-Zeile, und
+keine mit automatischem Abstand (aus der koennen mehrere Cues entstehen).
 
 Die Kette (placement.py) kennt dagegen wie im Autocue-Projekt zwei Teile:
 Rollen mit Ziel (structure_cues) und Slot-Regeln (custom_cues). plan() setzt
@@ -31,8 +37,11 @@ ROLES = ("intro_1", "break1", "drop1", "break2", "setup", "drop2", "outro_start"
 # Anker, auf die sich eine Regel beziehen darf (config.CUSTOM_ANCHOR_ROLES des Originals).
 ANCHORS = ("intro_1", "first_beat", "beat_in", "break1", "build1", "pre_drop1",
            "drop1", "break2", "build2", "setup", "drop2", "outro_start")
+# Abstaende einer Regel in Takten (so gespeichert); die Oberflaeche zeigt Schlaege (x 4).
 OFFSETS = (0, 4, 8, 16, 32, 64, 128)
 DIRECTIONS = ("before", "after")
+# Loop-Laengen in Schlaegen. Passt eine nicht, halbiert placement.loop_end() sie bis zur kleinsten.
+LOOP_BEATS = (4, 8, 16, 32, 64)
 # Konfidenz-Schwellen je Rolle (config["autocue_conf_<key>"]); alles andere -> default.
 CONFIDENCE_KEYS = ("default", "intro_1", "break1", "drop1", "break2", "setup", "drop2", "outro_start")
 
@@ -85,7 +94,7 @@ def defaults() -> dict:
     """Die Belegung aus der config.yaml des Autocue-Projekts (Stand Okt. 2026)."""
     hot = [off() for _ in HOT_LETTERS]
     hot[0] = _role("break1", "A: Break 1", _HOT_BLUE)
-    hot[1] = _rule("drop2", 8, "before", "A: Build 8 Takte vor C", _HOT_BLUE)
+    hot[1] = _rule("drop2", 8, "before", "A: Build 32 Schläge vor C", _HOT_BLUE)
     hot[2] = _role("drop2", "A: Drop 2", _HOT_BLUE)
     memory = [
         _role("intro_1", "Intro", _MEMORY_BLUE),
@@ -130,6 +139,24 @@ def _clean_color(value, palette: list) -> list:
     return rgb
 
 
+def _clean_loop(raw: dict, slot: dict, hot: bool, where: str) -> dict:
+    """Loop-Felder einer Zeile. Ohne Loop bleiben sie weg, damit eine Belegung ohne
+    Loops genauso aussieht wie vor dieser Funktion (Vergleich mit suggested_slots)."""
+    loop = raw.get("loop")
+    if not loop:
+        return slot
+    if isinstance(loop, bool) or loop not in LOOP_BEATS:
+        raise ValueError(f"{where}: Loop muss einer von {', '.join(map(str, LOOP_BEATS))} Schlägen sein")
+    slot["loop"] = int(loop)
+    if raw.get("active"):
+        if hot:
+            raise ValueError(f"{where}: Automatisch aktive Loops gibt es nur bei Memory Cues")
+        if slot.get("offset") == "auto":
+            raise ValueError(f"{where}: Mit automatischem Abstand kann der Loop nicht automatisch aktiv sein")
+        slot["active"] = True
+    return slot
+
+
 def _clean_slot(raw, hot: bool, palette: list, where: str) -> dict:
     if not isinstance(raw, dict):
         raise ValueError(f"{where}: ungültiger Eintrag")
@@ -142,7 +169,7 @@ def _clean_slot(raw, hot: bool, palette: list, where: str) -> dict:
         role = str(raw.get("role") or "")
         if role not in ROLES:
             raise ValueError(f"{where}: unbekannte Rolle {role!r}")
-        return _role(role, name, color)
+        return _clean_loop(raw, _role(role, name, color), hot, where)
     if mode == "rule":
         anchor = str(raw.get("anchor") or "")
         if anchor not in ANCHORS:
@@ -160,8 +187,8 @@ def _clean_slot(raw, hot: bool, palette: list, where: str) -> dict:
             except (TypeError, ValueError):
                 raise ValueError(f"{where}: ungültiger Abstand") from None
             if offset not in OFFSETS:
-                raise ValueError(f"{where}: Abstand muss einer von {', '.join(map(str, OFFSETS))} Takten sein")
-        return _rule(anchor, offset, direction, name, color)
+                raise ValueError(f"{where}: Abstand muss einer von {', '.join(str(o * 4) for o in OFFSETS)} Schlägen sein")
+        return _clean_loop(raw, _rule(anchor, offset, direction, name, color), hot, where)
     raise ValueError(f"{where}: unbekannte Art {mode!r}")
 
 
@@ -186,6 +213,9 @@ def validate(raw, palettes: dict) -> dict:
         if slot["role"] in seen:
             raise ValueError(f"Die Rolle ist doppelt belegt: {seen[slot['role']]} und {where}")
         seen[slot["role"]] = where
+    active = [f"Memory {i + 1}" for i, s in enumerate(memory) if s.get("active")]
+    if len(active) > 1:
+        raise ValueError(f"Nur ein Loop je Track kann automatisch aktiv sein: {' und '.join(active)}")
     return {"hot": hot, "memory": memory}
 
 
@@ -196,6 +226,7 @@ class SlotPlan:
         slots = slots or {"hot": [off()] * len(HOT_LETTERS), "memory": [off()] * N_MEMORY}
         self.structure: dict[str, tuple[int, str, list]] = {}
         self.custom: list[tuple[str, dict]] = []
+        self.loops: dict[str, tuple[int, bool]] = {}    # Rolle bzw. Slot-ID -> (Schlaege, aktiv)
         for i, slot in enumerate(slots.get("hot") or []):
             self._add(slot, i + 1, f"hot_{HOT_LETTERS[i].lower()}")
         for i, slot in enumerate(slots.get("memory") or []):
@@ -206,10 +237,16 @@ class SlotPlan:
         name = (slot.get("name") or "") if slot else ""
         if mode == "role" and slot["role"] not in self.structure:
             self.structure[slot["role"]] = (kind, name or slot["role"], slot.get("color"))
+            self._add_loop(slot["role"], slot, kind)
         elif mode == "rule":
             self.custom.append((slot_id, {"anchor": slot["anchor"], "offset_bars": slot["offset"],
                                           "direction": slot["direction"], "label": name or slot_id,
                                           "color": slot.get("color"), "kind": kind}))
+            self._add_loop(slot_id, slot, kind)
+
+    def _add_loop(self, key: str, slot: dict, kind: int) -> None:
+        if slot.get("loop") in LOOP_BEATS:
+            self.loops[key] = (int(slot["loop"]), bool(slot.get("active")) and kind == 0)
 
     def resolve(self, role: str):
         """Rolle -> (kind, label, color); kind None = nicht gesetzt."""

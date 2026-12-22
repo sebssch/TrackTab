@@ -84,7 +84,8 @@ def _public_addrs(host: str) -> list[str]:
             ip = ipaddress.ip_address(info[4][0])
         except ValueError:
             return []
-        if (ip.is_private or ip.is_loopback or ip.is_link_local
+        # is_global zusaetzlich: 100.64.0.0/10 (CGNAT, Tailscale) ist weder privat noch reserviert.
+        if (not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local
                 or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
             return []
     return list(dict.fromkeys(info[4][0] for info in infos))

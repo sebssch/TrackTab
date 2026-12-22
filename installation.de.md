@@ -57,7 +57,7 @@ Das Bundle ist nicht signiert. Auf einem fremden Mac muss es beim ersten Start w
 .venv/bin/python min_macos.py dist/TrackTab.app
 ```
 
-Für ältere Systeme eine zweite Umgebung mit dem Python von python.org anlegen, ein statisches `ffmpeg`/`ffprobe` nach `vendor/` legen und mit `TRACKTAB_VENV=.venv-build ./build_app.sh` bauen.
+Für ältere Systeme eine zweite Umgebung mit dem Python von python.org anlegen, ein statisches `ffmpeg`/`ffprobe` nach `vendor/` legen und mit `TRACKTAB_VENV=.venv-build ./build_app.sh` bauen. Für eine Weitergabe `./package_dmg.sh` und `./package_sources.sh` mit derselben Angabe aufrufen, sonst passt das Quellarchiv nicht zur App.
 
 **Feste Paketversionen:** Der Build prüft, ob die Umgebung `requirements.lock` entspricht, und bricht sonst ab. Neue Versionen erst prüfen, dann mit `.venv/bin/python lock_requirements.py` festhalten. Die Analyse-Modelle prüft `fetch_models.sh` gegen `model_checksums.txt`.
 

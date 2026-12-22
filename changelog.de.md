@@ -8,7 +8,12 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 ### Added
 - Startbildschirm: Beim Öffnen der App erscheint das animierte TrackTab-Logo. Die Animation läuft immer einmal ganz durch; dauert das Laden länger, wechseln die Reiter und die Wellenform pegelt, bis die Bibliothek bereit ist. Beim Neuladen der Seite erscheint er nicht, mit „Bewegung reduzieren“ (macOS) steht das Logo still.
 - Zugriffsschutz: Nur noch Browser, die TrackTab selbst öffnet oder die du freigibst, kommen an deine Bibliothek. Andere Programme und Benutzerkonten auf demselben Mac sehen eine Sperrseite. Dort lässt sich mit „Zugriff anfragen“ eine Freigabe holen, bestätigt wird sie in einem macOS-Fenster mit Vergleichszahl. **Nach dem Update braucht ein bereits offener Browser oder die Dock-App einmalig diese Freigabe.**
-- Schutz beim Tag-Schreiben: Vor jeder Änderung an Tags oder Cover hält TrackTab den alten Stand der Datei fest. Bricht das Schreiben ab (voller Speicher, Absturz, Stromausfall), wird er zurückgespielt, notfalls beim nächsten Start. Ohne zusätzlichen Platzbedarf auf APFS-Laufwerken.
+- Schutz beim Tag-Schreiben: Vor jeder Änderung an Tags oder Cover hält TrackTab den alten Stand der Datei fest. Bricht das Schreiben ab (voller Speicher, Absturz, Laufwerk getrennt), wird er zurückgespielt, notfalls beim nächsten Start. Ohne zusätzlichen Platzbedarf auf APFS-Laufwerken.
+- Auto Cue: Hat ein Track schon Cues, ersetzt Auto Cue sie nicht mehr sofort. Im DJ-Editor siehst du zuerst eine Vorschau („Vorschau Auto Cue“ / „Vorschau bestehende Cues“) und übernimmst oder verwirfst sie. Bei mehreren Tracks entsteht für jeden Track mit Cues ein Vorschlag, in der DJ-Liste am Etikett „Auto-Cue-Vorschlag“ zu erkennen; Tracks ohne Cues bekommen sie weiterhin direkt.
+- Auto Cue: Jeder Slot lässt sich als Loop setzen (4, 8, 16, 32 oder 64 Schläge). Reicht der Platz bis zum Trackende nicht, wird der Loop kürzer. Ein Memory-Loop je Track kann „Automatisch aktiv“ sein und startet dann beim Abspielen von selbst (in Rekordbox „Active Loop“).
+- Auto Cue: Bekommt ein Track ohne Cues neue, nennt die Meldung im DJ-Editor, welche fehlen und warum (Stelle nicht erkannt, zu unsicher, kein Platz). Jeder Lauf steht zusätzlich in der Datei `autocue.log` im Protokoll-Ordner.
+- Beatgrid: TrackTab erkennt Tempowechsel und Rampen jetzt auch ohne Tempoangabe im Dateinamen, auch kleine Wechsel wie 128 auf 126 BPM (Modi Flex und Auto). Bei Tracks mit festem Tempo ändert sich nichts.
+- Fehlgeschlagene Analysen beim Scan und beim Aufnehmen neuer Dateien erscheinen als Hinweis mit Anzahl; „Details“ nennt je Track den Grund.
 
 ### Changed
 - Warteschlange wie bei Spotify: Ein Klick auf einen Track spielt danach die **ganze** Liste (Playlist, Smart Playlist, Ansicht, Generator) statt höchstens 25 Titel. Von Hand Eingereihtes („Als nächstes“, „Zur Warteschlange“) steht in einem eigenen Abschnitt, kommt immer zuerst, wird nie gemischt und bleibt erhalten, wenn du in einer anderen Liste abspielst.
@@ -18,15 +23,25 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 - Warteschlangen-Fenster mit den Abschnitten „Als Nächstes eingereiht“ und „Weiter aus „Liste““; es zeigt zunächst 25 Titel und lädt beim Scrollen nach.
 - Das Phrasenmodell ist auf GlideMix 1.3.0 festgeschrieben und wird nicht mehr bei GlideMix geladen, sondern aus einer eigenen, geprüften Kopie des Quellarchivs.
 - Die Seite ist bei großen Bibliotheken rund 40 % kleiner und wird nach Änderungen schneller neu gebaut (gemessen an 11.104 Tracks: 18,2 → 11,0 MB, 0,8 → 0,3 s).
-- Die Datenbank braucht weniger Platz: Beatgrids liegen gepackt vor (gemessen 246 → 188 MB). Vorhandene werden beim ersten Start im Hintergrund umgewandelt. Ältere TrackTab-Fassungen lesen gepackte Beatgrids nicht und behandeln diese Tracks wie ohne Grid.
+- Die Datenbank braucht weniger Platz: Beatgrids liegen gepackt vor (gemessen 246 → 188 MB). Vorhandene werden beim ersten Start im Hintergrund umgewandelt, kleiner wird die Datei beim nächsten Beenden. Ältere TrackTab-Fassungen lesen gepackte Beatgrids nicht und behandeln diese Tracks wie ohne Grid.
 - Backups: Von mehreren Backups in derselben Stunde zählt nur das letzte, ältere Stände bleiben dadurch länger erhalten. Der Stand vor einer Wiederherstellung wird eigens gesichert.
 - Mehr Fehler landen im Fehlerprotokoll, statt still übergangen zu werden; derselbe Fehler höchstens alle zehn Minuten.
+- Aufgeklappter Track: Unter der Wellenform stehen die Messwerte als Kacheln mit kurzer Einordnung (Cutoff, Lautheit, True Peak, Dynamik, Format, Samplerate, Dateigröße). Der Abspielen-Knopf sitzt links neben der Wellenform, die Zeit oben rechts darin.
+- Auto Cue: Abstände stehen überall in Schlägen statt in Takten („32 Schläge vor Drop 2“ statt „8 Takte“). Deine Slot-Belegung bleibt unverändert.
+- Auto Cue: Eine Regel mit festem Abstand richtet sich nach der Sicherheit ihrer Stelle: Steht der Cue auf Drop 2, steht auch der davor. „Übrige Cues“ gilt nur noch für automatisch verteilte Memory Cues.
+- Auto Cue: Automatische Memory Cues verteilen sich gleichmäßiger und reichen bis zur nächsten sicher erkannten Stelle, statt bei einer unsicheren wegzufallen. Wird außer dem Intro nichts erkannt, bleiben die bisherigen Cues stehen.
+- DJ-Ansicht: „An Audio anpassen“ trifft Rampen genauer, auch wenn die Tempoänderung erst nach „Rampe Start“ beginnt. Ist ein Tempo im halben Takt gezählt (70 → 128 ist in Wirklichkeit 140 → 128), zählt TrackTab die Schläge der Rampe passend.
 
 ### Fixed
 - Wiedergabe: Schnelles Weiterspringen meldete fälschlich „Wiedergabe fehlgeschlagen“, und ein Wiederholungsversuch konnte einen schon übersprungenen Track erneut laden.
 - Warteschlange: Tracks, die während der Wiedergabe in den Papierkorb gelegt wurden oder als „Datei fehlt“ gelten, werden übersprungen, statt die Wiedergabe anzuhalten.
 - Zwei Benutzerkonten auf einem Mac: Lief TrackTab schon in einem Konto, öffnete ein Start im anderen dessen Bibliothek statt der eigenen. Jetzt bekommt jedes Konto sein eigenes TrackTab.
 - Die App nennt jetzt die macOS-Version, die sie wirklich braucht. Bisher stand dort immer „ab macOS 13“, auch wenn enthaltene Bibliotheken ein neueres System verlangten.
+- Rekordbox: Phrasen lagen falsch, wenn das Beatgrid dort nach der Phrasenanalyse geändert wurde (etwa bei „100 → 128 BPM“): Sie endeten zu früh oder liefen über das Trackende hinaus. TrackTab erkennt das meist und rechnet sie um, von Hand verschobene bleiben. **Nach dem Update einmal „Mit Rekordbox abgleichen“ starten.**
+- Rekordbox: Wurde nur das Beatgrid nach Rekordbox geschrieben, zeigten die dort vorhandenen Phrasen danach auf falsche Stellen. Sie werden jetzt mitgeführt.
+- Beatgrid: Ein einzelner defekter Abschnitt in der Datei verhinderte die Tempoerkennung des ganzen Tracks.
+- Scan: Ein kurzer Verbindungsaussetzer ließ einen laufenden Scan als fertig erscheinen.
+- Scan: Schnipsel, die für eine Analyse zu kurz sind, zählten bei jedem Update wieder als „ohne Daten“.
 
 ## [2.4.0] - 2026-12-20
 

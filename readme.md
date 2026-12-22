@@ -89,7 +89,7 @@ Files outside the library can be opened, measured, tagged, renamed, converted an
 <details>
 <summary><b>DJ view</b> — beat grid, ramps, phrases, cues, Rekordbox sync</summary>
 
-A view of its own for TrackTab, Music and Rekordbox lists: edit hot cues, memory cues, gapless loops, beat grid (including tempo changes and ramps for transition tracks) and phrases, similar to Rekordbox. TrackTab also detects tempo, bars and phrases (Intro, Up/Verse, Down/Bridge, Chorus, Outro) itself, without Rekordbox: with a fixed tempo, with tempo changes or automatically, with undo and keyboard shortcuts. A vocal strip shows where the track has vocals (from Rekordbox or TrackTab’s own acapella analysis). Saves to its own database; sync with Rekordbox in both directions at the push of a button, with a preview of both versions when they differ and with confirmation and backup before writing. Waveform source, colour and metronome sound are adjustable. The own detection only runs on Apple Silicon Macs from macOS 14; existing Rekordbox data takes precedence on request.
+A view of its own for TrackTab, Music and Rekordbox lists: edit hot cues, memory cues, gapless loops, beat grid (including tempo changes and ramps for transition tracks) and phrases, similar to Rekordbox. TrackTab also detects tempo, bars and phrases (Intro, Up/Verse, Down/Bridge, Chorus, Outro) itself, without Rekordbox: with a fixed tempo, with tempo changes and ramps or automatically, with undo and keyboard shortcuts. A vocal strip shows where the track has vocals (from Rekordbox or TrackTab’s own acapella analysis). Saves to its own database; sync with Rekordbox in both directions at the push of a button, with a preview of both versions when they differ and with confirmation and backup before writing. Waveform source, colour and metronome sound are adjustable. The own detection only runs on Apple Silicon Macs from macOS 14; existing Rekordbox data takes precedence on request.
 
 → [Details in the manual](manual.md#dj-view) · [Beat grid & phrases](manual.md#beat-grid-and-phrases) · [Screenshot](docs/031-dj-ansicht.png) · [Screenshot: ramp](docs/030-dj-ansicht-ramp.png) · [Screenshot: writing to Rekordbox](docs/034-rekordbox-schreiben.png) · [Screenshot: settings](docs/040-dj-ansicht-settings.png)
 
@@ -147,7 +147,7 @@ Detects a track’s style (400 Discogs styles, e.g. “Electro House 69 %”), i
 <details>
 <summary><b>Auto Cue</b> — set cues automatically, learned from your own</summary>
 
-Sets a track’s hot and memory cues itself (Break 1, Build, Drop, Intro, Outro and others) based on beat grid and phrases. The model learns from your own cues set by hand — you train it in the settings or import one. The slot assignment (which spot on which hot cue with which colour) is yours to define.
+Sets a track’s hot and memory cues itself (Break 1, Build, Drop, Intro, Outro and others) based on beat grid and phrases. The model learns from your own cues set by hand — you train it in the settings or import one. The slot assignment (which spot on which hot cue with which colour, optionally as a loop) is yours to define. If a track already has cues, they stay until you apply the suggestion after a preview.
 
 → [Details in the manual](manual.md#auto-cue) · [Screenshot: models & training](docs/032-dj-autocue-model.png) · [Screenshot: slot assignment](docs/033-dj-autocue-setting.png)
 
@@ -295,7 +295,7 @@ Up to 4 of your own playlists can be marked as a favorite list (e.g. “Buy new�
 <details>
 <summary><b>Views: Edit, Player & DJ</b> — three views and a media player</summary>
 
-Switchable between the full Edit view, a reduced Player view for pure listening and the DJ view. The list tree stays fully usable in both views and keeps its selection. A fixed media player (play/pause, previous/next, shuffle, track/list repeat, queue via drag & drop) keeps running across views, including a waveform display with hot-cue jumps in the Edit view.
+Switchable between the full Edit view, a reduced Player view for pure listening and the DJ view. The list tree stays fully usable in both views and keeps its selection. A fixed media player (play/pause, previous/next, shuffle, track/list repeat, queue across the whole list, sortable via drag & drop) keeps running across views, including a waveform display with hot-cue jumps in the Edit view.
 
 → [Details in the manual](manual.md#views-edit-player-and-dj) · [Screenshot: Player view](docs/001-player-view.png) · [Screenshot: queue](docs/012-warteschlange.png)
 
@@ -329,9 +329,18 @@ Searches the configured library folders for empty directories (also counts as em
 </details>
 
 <details>
+<summary><b>Access protection</b> — only approved browsers can reach the library</summary>
+
+Only browsers that TrackTab opens itself or that you approve can see your library. Other programs and user accounts on the same Mac end up on a locked page; “Request access” asks for approval there, which you confirm in a macOS dialog.
+
+→ [Details in the manual](manual.md#access-to-tracktab)
+
+</details>
+
+<details>
 <summary><b>Backup</b> — automatic backups</summary>
 
-Every time the tool is quit, a compressed backup of the TrackTab database is created automatically. The last 10 backups and in addition one per day for 7 days are kept; older ones are removed automatically.
+Every time the tool is quit, a compressed backup of the TrackTab database is created automatically. The last 10 backups (only the newest per hour counts) and in addition one per day for 7 days are kept; older ones are removed automatically.
 
 TrackTab only writes to the Rekordbox library while Rekordbox is closed — and only after a full backup of the Rekordbox database, once per action.
 

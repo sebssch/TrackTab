@@ -724,7 +724,7 @@ GROUPS = [
              "label": "Sicherheit Outro", "options": _CONF_LEVELS},
             {"key": "autocue_conf_default", "type": "select", "width": "half", "requires": "autocue",
              "label": "Sicherheit Übrige Cues", "options": _CONF_LEVELS,
-             "help": "Gilt für eigene Regeln (z. B. „8 Takte vor Drop 2“)."},
+             "help": "Gilt für automatisch verteilte Memory Cues. Eine Regel mit festem Abstand (z. B. „32 Schläge vor Drop 2“) richtet sich nach der Stufe ihrer Stelle."},
         ],
     },
     {
@@ -867,7 +867,8 @@ def describe() -> dict:
             "autocue_slots": cfgmod.load().get("autocue_slots") or autocue_slots.defaults(),
             "autocue_slots_default": autocue_slots.defaults(),
             "autocue_choices": {"roles": list(autocue_slots.ROLES), "anchors": list(autocue_slots.ANCHORS),
-                                "offsets": list(autocue_slots.OFFSETS)},
+                                "offsets": list(autocue_slots.OFFSETS),
+                                "loops": list(autocue_slots.LOOP_BEATS)},
             "cue_palettes": rekordbox.cue_palettes(),
             # Kein UI-Feld (kein Setting zum Editieren, nur Anzeige im
             # Backup-Block) -- deshalb hier separat statt ueber _FIELDS/current().
