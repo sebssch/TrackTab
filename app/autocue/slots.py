@@ -31,25 +31,27 @@ HOT_LETTERS = "ABCDEFGH"
 N_MEMORY = 10
 
 # Rollen, die eine Zeile direkt belegen kann. Die Auswahl entspricht der
-# Einstellungsseite des Autocue-Projekts (settings.html) plus "setup", dessen
-# Konfidenz eigens kalibriert ist (min_confidence.setup).
-ROLES = ("intro_1", "break1", "drop1", "break2", "setup", "drop2", "outro_start")
+# Einstellungsseite des Autocue-Projekts (settings.html). Der Build vor Drop 2 ist
+# keine Rolle: er ist die Regel "32 Schlaege vor Drop 2" (upgrade() setzt alte um).
+ROLES = ("intro_1", "break1", "drop1", "break2", "drop2", "outro_start")
 # Anker, auf die sich eine Regel beziehen darf (config.CUSTOM_ANCHOR_ROLES des Originals).
-ANCHORS = ("intro_1", "first_beat", "beat_in", "break1", "build1", "pre_drop1",
-           "drop1", "break2", "build2", "setup", "drop2", "outro_start")
+ANCHORS = ("intro_1", "beat_in", "break1", "drop1", "break2", "drop2", "outro_start")
 # Abstaende einer Regel in Takten (so gespeichert); die Oberflaeche zeigt Schlaege (x 4).
-OFFSETS = (0, 4, 8, 16, 32, 64, 128)
+OFFSETS = (0, 4, 8, 16, 32)
+# Nicht zur Auswahl, in einer gespeicherten Belegung aber gueltig: frueher waehlbar
+# (64, 128) oder von upgrade() umgerechnet.
+OLD_OFFSETS = (12, 24, 40, 56, 64, 72, 120, 128, 136)
 DIRECTIONS = ("before", "after")
 # Loop-Laengen in Schlaegen. Passt eine nicht, halbiert placement.loop_end() sie bis zur kleinsten.
 LOOP_BEATS = (4, 8, 16, 32, 64)
 # Konfidenz-Schwellen je Rolle (config["autocue_conf_<key>"]); alles andere -> default.
-CONFIDENCE_KEYS = ("default", "intro_1", "break1", "drop1", "break2", "setup", "drop2", "outro_start")
+CONFIDENCE_KEYS = ("default", "intro_1", "break1", "drop1", "break2", "drop2", "outro_start")
 
 # Konfidenz je Rolle als Stufe statt Zahl (Einstellungsseite). "normal" = der an den
 # Modellen kalibrierte Wert je Rolle (frueher die Zahl in config.yaml); "sicher"
 # setzt seltener, aber treffsicherer, "riskant" oefter, auch auf Verdacht.
 CONFIDENCE_CALIBRATED = {"default": 0.25, "intro_1": 0.3, "break1": 0.3, "drop1": 0.3, "break2": 0.3,
-                         "setup": 0.4, "drop2": 0.18, "outro_start": 0.3}
+                         "drop2": 0.18, "outro_start": 0.3}
 CONFIDENCE_LEVELS = ("very_safe", "safe", "normal", "risky", "very_risky")
 
 
@@ -112,7 +114,37 @@ def defaults() -> dict:
 
 
 _ROLE_NAMES = {"break1": "Break 1", "drop1": "Drop 1", "break2": "Break 2", "drop2": "Drop 2",
-               "outro_start": "Outro", "intro_1": "Intro", "setup": "Setup"}
+               "outro_start": "Outro", "intro_1": "Intro"}
+
+
+# Fruehere Stellen: Name -> (Anker, Takte dahinter). Die ersten drei setzt eine Regel genauso;
+# build1/build2 waren der Anfang des erkannten Aufbaus, meist 32 Schlaege vor dem Drop.
+_OLD_ANCHORS = {"first_beat": ("intro_1", 0), "pre_drop1": ("drop1", -8), "setup": ("drop2", -8),
+                "build1": ("drop1", -8), "build2": ("drop2", -8)}
+
+
+def upgrade(slots):
+    """Gespeicherte Belegung auf den heutigen Stand (config.load()): Zeilen auf einer
+    frueheren Stelle (_OLD_ANCHORS) werden zur Regel, die dort (Build: ueblicherweise) liegt."""
+    if not isinstance(slots, dict):
+        return slots
+
+    def row(s):
+        spot = (s.get("role") if s.get("mode") == "role" else s.get("anchor")) if isinstance(s, dict) else None
+        old = _OLD_ANCHORS.get(spot) if isinstance(spot, str) else None
+        if old is None or s.get("mode") not in ("role", "rule"):
+            return s
+        anchor, shift = old
+        new = {**{k: v for k, v in s.items() if k != "role"}, "mode": "rule", "anchor": anchor}
+        if s.get("offset") == "auto":
+            # Um "32 Schlaege vor Drop" und Builds gab es keine Zone, so eine Zeile setzte nie etwas.
+            return new if shift == 0 else off()
+        try:
+            bars = shift + int(s.get("offset") or 0) * (-1 if s.get("direction") == "before" else 1)
+        except (TypeError, ValueError, OverflowError):
+            return off()                # von Hand verschrieben: laeuft bei jedem Start, darf nie werfen
+        return {**new, "offset": abs(bars), "direction": "after" if bars > 0 else "before"}
+    return {k: [row(s) for s in v] if isinstance(v, list) else v for k, v in slots.items()}
 
 
 def for_label_slots(label_slots: dict | None) -> dict:
@@ -186,7 +218,7 @@ def _clean_slot(raw, hot: bool, palette: list, where: str) -> dict:
                 offset = int(offset)
             except (TypeError, ValueError):
                 raise ValueError(f"{where}: ungültiger Abstand") from None
-            if offset not in OFFSETS:
+            if offset not in OFFSETS + OLD_OFFSETS:
                 raise ValueError(f"{where}: Abstand muss einer von {', '.join(str(o * 4) for o in OFFSETS)} Schlägen sein")
         return _clean_loop(raw, _rule(anchor, offset, direction, name, color), hot, where)
     raise ValueError(f"{where}: unbekannte Art {mode!r}")

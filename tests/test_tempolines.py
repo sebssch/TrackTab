@@ -2,6 +2,7 @@
 import unittest
 import wave
 from bisect import bisect
+from unittest import mock
 
 import numpy as np
 
@@ -104,11 +105,160 @@ class TempoLines(unittest.TestCase):
         times = _grid((32, 70), (64, 140, 128), (64, 128))
         path = _track("Oktave.wav", times, times[-1] + 0.5)
         args = (times[32], times[96], 70, 128)
-        self.assertEqual(beatgrid.ramp_count(path, *args, 44, 64), 64)
         fitted = beatgrid.fit_ramp(path, *args, 64)
         self.assertLessEqual(max(abs(t - times[32 + k]) for k, t, _ in fitted), 0.02)
-        # Ohne Oktave bleibt die Schlagzahl, wie sie ist.
-        self.assertEqual(beatgrid.ramp_count(path, args[0], args[1], 100, 128, 52, 104), 52)
+        # Im Editor nur die Marken: das Tempo danach und die Schlagzahl kommen aus dem Audio.
+        segs = [{"t": times[0], "bpm": 70, "n": 1}, {"t": times[32], "bpm": 70, "n": 1, "ramp": {"beats": 1, "anchors": []}},
+                {"t": times[96], "bpm": 70, "n": 1}]
+        found = beatgrid.fit_ramps(path, segs)
+        self.assertEqual([(x["i"], round(x["bpm"], 1)) for x in found["tempos"]], [(2, 128.0)])
+        self.assertEqual(found["ramps"][0]["count"], 64)
+
+    def test_several_ramps_between_marks(self):
+        """128 -> 110 -> 128 -> 100, nur Marken und das Anfangstempo bekannt."""
+        times = _grid((64, 128), (16, 128, 110), (48, 110), (32, 110, 128), (48, 128), (24, 128, 100), (48, 100))
+        path = _track("Mehrere Rampen.wav", times, times[-1] + 0.5)
+        marks, k = [], 0
+        for n, ramp in ((64, 0), (16, 1), (48, 0), (32, 1), (48, 0), (24, 1), (48, 0)):
+            marks.append({"t": round(times[k], 4), "bpm": 128, "n": 1, **({"ramp": {"beats": 1, "anchors": []}} if ramp else {})})
+            k += n
+        found = beatgrid.fit_ramps(path, marks)
+        self.assertEqual({x["i"]: round(x["bpm"]) for x in found["tempos"]}, {2: 110, 6: 100})
+        self.assertEqual([(x["i"], x["count"]) for x in found["ramps"]], [(1, 16), (3, 32), (5, 24)])
+        for ramp, start in zip(found["ramps"], (64, 128, 208)):
+            self.assertLessEqual(max(abs(t - times[start + k]) for k, t, h in ramp["beats"] if h > 0), 0.02)
+        # Nur eine, ohne Neumessung: Schlagzahl und Tempi bleiben.
+        marks[2]["bpm"] = 110
+        marks[1]["ramp"]["beats"] = 15
+        one = beatgrid.fit_ramps(path, marks, only=1, measure=False)
+        self.assertEqual((one["tempos"], [(x["i"], x["count"]) for x in one["ramps"]]), ([], [(1, 15)]))
+
+    def test_ramps_keep_halved_tempo_and_own_anchors(self):
+        """Im Editor halbiert (70 statt 140) bleibt 70; mit eigenem Anker bleibt auch die Schlagzahl."""
+        times = _grid((96, 128), (32, 128, 140), (48, 70), (32, 140, 128), (96, 128))
+        path = _track("Mitte halbiert.wav", times, times[-1] + 0.5)
+        at = lambda k: round(times[k], 4)
+        segs = [{"t": at(0), "bpm": 128, "n": 1}, {"t": at(96), "bpm": 128, "n": 1, "ramp": {"beats": 1, "anchors": []}},
+                {"t": at(128), "bpm": 70, "n": 1}, {"t": at(176), "bpm": 70, "n": 1, "ramp": {"beats": 30, "anchors": [[4, at(180), 1]]}},
+                {"t": at(208), "bpm": 128, "n": 1}]
+        found = beatgrid.fit_ramps(path, segs)
+        self.assertEqual(found["tempos"], [])
+        self.assertEqual([x["count"] for x in found["ramps"]], [32, 30])
+        self.assertAlmostEqual(found["ramps"][1]["beats"][3][1], at(180), places=4)
+        # Nach "Rampe Ende" ist 16 nur geschaetzt, bei einer gemessenen Rampe die gewollte Zaehlung.
+        segs[3]["ramp"] = {"beats": 16, "anchors": []}
+        counts = [beatgrid.fit_ramps(path, segs, 3, fresh=f)["ramps"][0]["count"] for f in (True, False)]
+        self.assertEqual(counts, [32, 16])
+
+    def test_counting_stays_at_the_ramp_mark(self):
+        """Tempo davor berichtigt (120 -> 122,5): die 1 an der Marke bleibt, der Grid-Anfang zaehlt um."""
+        times = _grid((98, 122.5), (16, 122.5, 110), (64, 110), start=0.0)
+        path = _track("Zaehlung an der Marke.wav", times, times[-1] + 0.5)
+        segs = [{"t": 0.0, "bpm": 120, "n": 1}, {"t": round(times[98], 4), "bpm": 120, "n": 1, "ramp": {"beats": 15, "anchors": []}},
+                {"t": round(times[114], 4), "bpm": 110, "n": 4}]
+        with mock.patch.object(beatgrid, "_ramp_beats", wraps=beatgrid._ramp_beats) as beats:
+            found = beatgrid.fit_ramps(path, segs)
+        self.assertEqual([(x["i"], round(x["bpm"], 1)) for x in found["tempos"]], [(0, 122.5)])
+        self.assertEqual(beats.call_args.args[5], 1)
+        self.assertEqual(found["ramps"][0]["count"], 16)
+
+    def test_ramps_without_a_steady_part_between(self):
+        """100 -> 120 -> 140 und 128 -> 100 -> 128: das Tempo an der gemeinsamen Marke kommt aus dem Audio."""
+        for name, a, mid, c, counts in (("Hinauf", 100, 120, 140, (16, 32)), ("Tal", 128, 100, 128, (32, 16))):
+            with self.subTest(name):
+                times = _grid((64, a), (counts[0], a, mid), (counts[1], mid, c), (64, c))
+                path = _track(name + ".wav", times, times[-1] + 0.5)
+                at = lambda k: round(times[k], 4)
+                n = 64 + counts[0]
+                segs = [{"t": at(0), "bpm": a, "n": 1}, {"t": at(64), "bpm": a, "n": 1, "ramp": {"beats": 1, "anchors": []}},
+                        {"t": at(n), "bpm": a, "n": 1, "ramp": {"beats": 1, "anchors": []}}, {"t": at(n + counts[1]), "bpm": a, "n": 1}]
+                found = beatgrid.fit_ramps(path, segs)
+                self.assertEqual([x["i"] for x in found["joints"]], [2])
+                self.assertLessEqual(abs(found["joints"][0]["bpm"] - mid), 3)
+                self.assertEqual(tuple(x["count"] for x in found["ramps"]), counts)
+                for ramp, start in zip(found["ramps"], (64, n)):
+                    self.assertLessEqual(max(abs(t - times[start + k]) for k, t, _ in ramp["beats"]), 0.02)
+                # Nur die zweite gemessen: die erste endet jetzt anders und wird mit ihrer Schlagzahl neu eingepasst.
+                segs[1]["ramp"]["beats"] = counts[0]
+                one = beatgrid.fit_ramps(path, segs, only=2, fresh=True)
+                self.assertEqual([(x["i"], x["count"]) for x in one["ramps"]], [(1, counts[0]), (2, counts[1])])
+
+    def _ramp_segs(self, times: list, parts: list) -> list:
+        """parts = (Schlaege, eingestelltes Tempo, Rampe?), dahinter ein festes Stueck mit dem letzten Tempo."""
+        segs, k = [], 0
+        for n, bpm, ramp in parts:
+            segs.append({"t": round(times[k], 4), "bpm": bpm, "n": 1, **({"ramp": {"beats": n, "anchors": []}} if ramp else {})})
+            k += n
+        return segs
+
+    def test_joint_tempo_is_reported_when_the_steady_part_changes(self):
+        """Davor 126 statt 128: die gemeinsame Marke behaelt 128, der Editor naehme sonst 126."""
+        times = _grid((64, 126), (32, 126, 128), (32, 128, 100), (64, 100))
+        path = _track("Marke gemeldet.wav", times, times[-1] + 0.5)
+        segs = self._ramp_segs(times, [(64, 128, False), (32, 128, True), (32, 128, True), (64, 100, False)])
+        found = beatgrid.fit_ramps(path, segs)
+        self.assertEqual([(x["i"], round(x["bpm"])) for x in found["tempos"]], [(0, 126)])
+        self.assertEqual([x["i"] for x in found["joints"]], [2])
+        self.assertLessEqual(abs(found["joints"][0]["bpm"] - 128), 2)
+        # Steht das Tempo der Marke schon in der Rampe, gibt es beim zweiten Mal nichts zu melden.
+        for x in found["tempos"]:
+            segs[x["i"]].update(t=x["t"], bpm=x["bpm"])
+        segs[1]["bpm"] = segs[2]["bpm"] = segs[0]["bpm"]
+        segs[2]["ramp"]["from"] = found["joints"][0]["bpm"]
+        again = beatgrid.fit_ramps(path, segs)
+        self.assertEqual((again["tempos"], again["joints"]), ([], []))
+
+    def test_other_ramp_at_a_changed_steady_part_is_fitted_again(self):
+        """Nur die zweite Rampe gemessen, das feste Stueck davor wird berichtigt: die erste endet dort."""
+        times = _grid((64, 100), (32, 100, 122), (64, 122), (32, 122, 140), (64, 140))
+        path = _track("Nachbarrampe.wav", times, times[-1] + 0.5)
+        segs = self._ramp_segs(times, [(64, 100, False), (32, 100, True), (64, 124, False), (32, 124, True), (64, 140, False)])
+        found = beatgrid.fit_ramps(path, segs, only=3, fresh=True)
+        self.assertEqual([(x["i"], round(x["bpm"])) for x in found["tempos"]], [(2, 122)])
+        self.assertEqual([(x["i"], x["count"]) for x in found["ramps"]], [(1, 32), (3, 32)])
+        for ramp, start in zip(found["ramps"], (64, 160)):
+            self.assertLessEqual(max(abs(t - times[start + k]) for k, t, _ in ramp["beats"]), 0.02)
+
+    def test_chain_of_ramps_stays_fast(self):
+        """Drei Rampen ohne festes Stueck: Tempi richtig, ohne jedes Paar aus Rastertempi zu rechnen."""
+        times = _grid((32, 90), (16, 90, 110), (16, 110, 135), (16, 135, 120), (32, 120))
+        path = _track("Kette.wav", times, times[-1] + 0.5)
+        segs = self._ramp_segs(times, [(32, 90, False), (16, 90, True), (16, 90, True), (16, 90, True), (32, 120, False)])
+        rd = beatgrid._reader(path)[0]
+        with mock.patch.object(beatgrid, "_ramp_core", wraps=beatgrid._ramp_core) as core:
+            found = beatgrid._joint_tempos(rd, segs, [1, 2, 3], {2, 3}, set())
+        self.assertLessEqual(abs(found[2] - 110), 3)
+        self.assertLessEqual(abs(found[3] - 135), 3)
+        self.assertLess(core.call_count, 800)       # volles Raster: rund 60 x 60 Paare
+
+    def test_octave_ramp_found_by_analysis(self):
+        """70 -> 128 ohne Zutun: die Zaehlung wechselt am Rampenbeginn, nicht mitten in der Rampe."""
+        for name, parts in (("Auf (70-128 BPM)", ((32, 70), (64, 140, 128), (96, 128))),
+                            ("Ab (128-70 BPM)", ((96, 128), (64, 128, 140), (48, 70)))):
+            with self.subTest(name):
+                times = _grid(*parts)
+                found = beatgrid.analyse(_track(name + ".wav", times, times[-1] + 0.5))
+                self.assertEqual(found["used"], "transition")
+                self.assertGrid(times, found, 0.95)
+                slow = [round(b[2]) for b in found["beats"] if b[2] < 100]
+                self.assertEqual(set(slow), {70})
+                self.assertLessEqual(abs(len(slow) - (32 if parts[0][1] == 70 else 48)), 4)
+
+    def test_later_octave_ramp_gets_the_same_allowance(self):
+        """95 -> 70 -> 128: die Rampe ueber die Oktave ist erst der zweite Wechsel."""
+        times = _grid((128, 95), (64, 70), (64, 140, 128), (48, 128))
+        path = _track("Oktave spaeter.wav", times, times[-1] + 0.5)
+        lines, one, octave = tempolines.segments(beatgrid._reader(path)[0], 95.0)
+        self.assertEqual((one, octave), (None, True))
+        for share, used in ((0.95, True), (0.85, False)):      # Treffer gegen das bisherige Grid
+            with self.subTest(share), mock.patch.object(tempolines, "support", side_effect=[share, 1.0]):
+                self.assertEqual(beatgrid.analyse(path)["used"] == "transition", used)
+
+    def test_real_ramp_is_not_doubled(self):
+        """126 -> 80 Schlag fuer Schlag: die doppelte Zaehlung laege neben den Anschlaegen."""
+        times = _grid((64, 126), (48, 126, 80), (64, 80))
+        found = beatgrid.analyse(_track("Echt (126-80 BPM).wav", times, times[-1] + 0.5))
+        self.assertGrid(times, found, 0.95)
 
     def test_ramp_periods_follow_beat_count(self):
         """Dieselben Werte prueft tests/frontend.js an djRampPeriods()."""
@@ -123,6 +273,8 @@ class TempoLines(unittest.TestCase):
         old = {"beats": 16, "anchors": [[8, 104.1]], "tempos": []}
         self.assertEqual(server._clean_dj_ramp(old), old)
         self.assertEqual(server._clean_dj_ramp({**old, "octave": True}), {**old, "octave": True})
+        self.assertEqual(server._clean_dj_ramp({**old, "from": 120}), {**old, "from": 120.0})
+        self.assertRaises(ValueError, server._clean_dj_ramp, {**old, "from": 5})
 
 
 if __name__ == "__main__":

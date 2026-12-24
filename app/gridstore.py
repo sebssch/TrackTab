@@ -315,6 +315,16 @@ def phrases_hand_edited(edits: dict, stored: dict | None, locked: bool) -> bool:
     return not beats or phrases != snap_phrases(measured, beats, False)
 
 
+def grid_hand_edited(edits: dict, stored: dict | None) -> bool:
+    """Wie phrases_hand_edited() fuer das Beatgrid: ohne eigene Abschnitte und gleich der
+    Messung ist es das Ergebnis einer Messung mit apply, keine Bearbeitung."""
+    grid = edits["grid"]
+    if grid is None:
+        return False
+    measured = (stored or {}).get("beats") or []
+    return bool(not measured or grid.get("segments") or (grid.get("beats") or []) != measured)
+
+
 def own_inputs(conn, path: str) -> dict:
     """Was TrackTab selbst zu einem Track hat, je Feld Bearbeitung vor eigener Zeile:
     {beats [[ms, Nummer]], segments, phrases, bpm, grid_origin, phrases_origin}.

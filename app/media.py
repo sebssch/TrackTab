@@ -9,6 +9,7 @@ Zwei Aufgaben:
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import shutil
@@ -583,15 +584,38 @@ def open_in_mik(paths: list[str], cfg: dict | None = None) -> str:
     return app_path
 
 
-def choose_audio_files(prompt: str = "Tracks wählen",
-                       extensions: list[str] | None = None) -> list[str] | None:
+# NSOpenPanel per JXA statt "choose file": AppleScript kann im selben Dialog
+# nur Dateien ODER nur Ordner anbieten. Reihenfolge ist Pflicht --
+# allowedFileTypes setzt canChooseDirectories still auf false zurueck.
+_OPEN_PANEL_JS = """
+ObjC.import('AppKit');
+function run(argv) {
+  const app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  const panel = $.NSOpenPanel.openPanel;
+  if (argv.length > 1) panel.setAllowedFileTypes($(argv.slice(1)));
+  panel.setCanChooseFiles(true);
+  panel.setCanChooseDirectories(true);
+  panel.setAllowsMultipleSelection(true);
+  panel.setMessage($(argv[0]));
+  app.activateIgnoringOtherApps(true);
+  if (Number(panel.runModal) !== 1) return 'null';
+  return JSON.stringify(ObjC.unwrap(panel.URLs).map(u => ObjC.unwrap(u.path)));
+}
+"""
+
+
+def choose_audio_files_or_folders(prompt: str = "Tracks oder Ordner wählen",
+                                  extensions: list[str] | None = None) -> list[str] | None:
     """
-    Native macOS-Dateiauswahl per AppleScript.
+    Native macOS-Auswahl fuer Dateien UND Ordner, auch gemischt und mehrfach.
+    Ordner kommen als Ordnerpfad zurueck, aufgeloest werden sie im Server
+    (scanner.expand_picked()).
 
     'extensions' (z. B. [".mp3", ".aiff"]): nur Dateien mit diesen Endungen
-    sind im Dialog waehlbar (`of type`, Endungen ohne Punkt). Leer/None =
-    keine Einschraenkung. Der Server prueft das Ergebnis trotzdem noch
-    einmal selbst (server._post_open_file_pick).
+    sind im Dialog waehlbar. Leer/None = keine Einschraenkung. Der Server
+    prueft das Ergebnis trotzdem noch einmal selbst
+    (server._post_open_file_pick).
 
     Der einzige Weg an echte POSIX-Pfade fuer neue (nicht gescannte) Dateien
     zu kommen: ein Browser-Dateidialog oder Drag&Drop auf die Seite gibt aus
@@ -602,34 +626,12 @@ def choose_audio_files(prompt: str = "Tracks wählen",
     Liefert None, wenn der Dialog abgebrochen wurde.
     """
     types = [e.lstrip(".") for e in (extensions or []) if e.lstrip(".")]
-    script = (
-        'on run argv\n'
-        '  set thePrompt to item 1 of argv\n'
-        '  set theTypes to rest of argv\n'
-        '  if theTypes is {} then\n'
-        '    set theFiles to choose file with prompt thePrompt '
-        'with multiple selections allowed\n'
-        '  else\n'
-        '    set theFiles to choose file with prompt thePrompt '
-        'of type theTypes with multiple selections allowed\n'
-        '  end if\n'
-        '  set thePaths to {}\n'
-        '  repeat with f in theFiles\n'
-        '    set end of thePaths to POSIX path of f\n'
-        '  end repeat\n'
-        '  set AppleScript\'s text item delimiters to linefeed\n'
-        '  return thePaths as text\n'
-        'end run'
-    )
-    result = subprocess.run(["osascript", "-e", script, prompt, *types],
-                            capture_output=True, timeout=300)
+    result = subprocess.run(["osascript", "-l", "JavaScript", "-e", _OPEN_PANEL_JS,
+                             prompt, *types], capture_output=True, timeout=300)
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", "replace")
-        if "-128" in stderr or "User canceled" in stderr:
-            return None
         raise RuntimeError(stderr.strip()[:200] or "Dateiauswahl fehlgeschlagen")
-    out = result.stdout.decode("utf-8", "replace").strip()
-    return [line for line in out.splitlines() if line]
+    return json.loads(result.stdout.decode("utf-8"))
 
 
 def choose_folders(prompt: str = "Ordner wählen") -> list[str] | None:

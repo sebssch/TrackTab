@@ -42,6 +42,7 @@ _STEP_MAX = 0.06                   # groesste Aenderung des Schlagabstands je Sc
 _COST_CHANGE, _COST_BEAT = 1.0, 0.06            # je Uebergang, je Rampenschlag
 _COST_JUMP, _COST_JUMP_MAX = 8.0, 1.6           # Tempo passt an der Nahtstelle nicht
 _COST_SMOOTH, _COST_BACKWARDS = 100.0, 150.0    # Rampe: Aenderung^2, falsche Richtung
+_OCTAVE_KEEP = 0.9                 # so viel der Treffer muss die doppelte Zaehlung mindestens halten
 _MAX_JOINT = 150.0                 # laengerer Bereich ohne Gerade (s): kein Uebergang bestimmbar
 
 
@@ -270,7 +271,9 @@ def _runs(env: _Env, base: float, hint: tuple | None) -> list:
             need = 8
             if 0 < i < len(runs) - 1:
                 a, per, b = runs[i - 1][0][1], runs[i][0][1], runs[i + 1][0][1]
-                between = min(a, b) * (1 + _SAME) < per < max(a, b) * (1 - _SAME)
+                # Ueber die Oktave (70 -> 128 = 140 -> 128) liegt auch 135 dazwischen.
+                between = any(min(p) * (1 + _SAME) < per < max(p) * (1 - _SAME)
+                              for p in bg._octave_periods(a, b))
                 need = _MIN_BETWEEN if between else _MIN_RUN
                 # Davor und danach dasselbe Tempo, dazwischen 3/4 oder 4/3 davon: eine
                 # punktierte Figur, kein Wechsel.
@@ -438,22 +441,70 @@ def _trim(env: _Env, path: list, pa: float, pb: float, start: float) -> list:
     return [path[0] + i * pa, *path[i + 1:j], path[n] - (n - j) * pb]
 
 
-def support(rd, segs: list) -> float:
-    """Wie gut ein Grid die Anschlaege trifft, 0..1: mittlere Hoehe am oertlichen Pegel,
-    stille Stellen zaehlen nicht. Zum Vergleich zweier Grids desselben Tracks."""
-    env = _Env(rd)
-    t = np.array([b[0] for b in bg.beats_of(segs, 0)])
-    if not len(t):
-        return 0.0
+def _hit_share(env: _Env, path: list) -> float:
+    """Mittlere Hoehe der Anschlaege auf den Schlaegen, stille Stellen zaehlen nicht."""
+    t = np.array(path)
     i = np.round(env.x(t)).astype(int)
     h = np.max([env.e[np.clip(i + d, 0, env.n - 1)] for d in (-2, -1, 0, 1, 2)], axis=0)
     weight = env.density(t)
     return float((h * weight).sum() / weight.sum()) if weight.sum() > 0 else 0.0
 
 
-def segments(rd, base: float, hint: tuple | None = None) -> list | None:
-    """Abschnitte (beatgrid.Segment) eines Tracks mit mehreren Tempi oder None, wenn nur
-    ein Tempo traegt. base: Grundtempo des Tracks (Oktave), hint: Tempi aus dem Dateinamen."""
+def _grow_back(env: _Env, run: list) -> list:
+    """Abschnitt im halben Tempo nach vorn verlaengern: eine punktierte Figur (3/4 des doppelten
+    Tempos) verdeckt oft seinen Anfang, und die Gerade ist dann aus zu wenig Schlaegen gemessen."""
+    grown = _grow(env, run[0], env.x(run[1]), env.x(run[2]))
+    if not grown or abs(grown[0][1] / run[0][1] - 1) >= _SAME:
+        return run
+    return [grown[0], min(run[1], env.origin + grown[1] / env.rate), run[2]]
+
+
+def _octave_joint(env: _Env, a: list, b: list, start: float, one: float) -> tuple:
+    """Uebergang zwischen Tempi, die in verschiedenen Oktaven gezaehlt sind. 70 -> 128 ist
+    meist Trap in 140 -> 128: gesucht wird dann im doppelten langsameren Tempo, sonst
+    spraenge die Zaehlung mitten in der Rampe um. Es gibt aber auch echte Rampen 126 -> 80;
+    dort liegt die doppelte Zaehlung neben den Anschlaegen (_OCTAVE_KEEP).
+    one: Takt 1 der Geraden A. Beginn und Ende liegen auf Taktgrenzen, die Schlaege bis
+    dahin laufen auf den Geraden weiter. (Schlagzeiten wie _joint(), doppelt gezaehlt?);
+    bei doppelter Zaehlung traegt b danach die nachgemessene Gerade (_grow_back())."""
+    rate = env.rate
+    pa, pb = a[0][1] / rate, b[0][1] / rate
+    plain = _joint(env, a, b, start)
+    plain = plain and _trim(env, plain, pa, pb, start)
+    slow_a = pa > pb
+    double = lambda run: [(run[0][0], run[0][1] / 2), run[1], run[2]]
+    behind, measured = b, b if slow_a else _grow_back(env, b)
+    a, b = (double(a), b) if slow_a else (a, double(measured))
+    pa, pb = a[0][1] / rate, b[0][1] / rate
+    path = _joint(env, a, b, one)
+    if path is None or len(path) < 3:
+        return plain, False
+    path = _trim(env, path, pa, pb, one)
+    if len(path) < 3 or (plain and _hit_share(env, path) < _OCTAVE_KEEP * _hit_share(env, plain)):
+        return plain, False
+    behind[:] = measured
+    # Ein Takt der im halben Tempo gezaehlten Seite sind 8 Schlaege der Rampe.
+    early = round((path[0] - one) / pa) % (8 if slow_a else 4)
+    path = [path[0] - k * pa for k in range(early, 0, -1)] + path
+    late = -(len(path) - 1) % 4
+    path += [path[-1] + k * pb for k in range(1, late + 1)]
+    return path, True
+
+
+def support(rd, segs: list) -> float:
+    """Wie gut ein Grid die Anschlaege trifft, 0..1: mittlere Hoehe am oertlichen Pegel,
+    stille Stellen zaehlen nicht. Zum Vergleich zweier Grids desselben Tracks."""
+    env = _Env(rd)
+    beats = [b[0] for b in bg.beats_of(segs, 0)]
+    return _hit_share(env, beats) if beats else 0.0
+
+
+def segments(rd, base: float, hint: tuple | None = None, downbeat=None) -> tuple | None:
+    """(Abschnitte, Takt 1 oder None, Rampe ueber die Oktave?) eines Tracks mit mehreren Tempi
+    (beatgrid.Segment) oder None, wenn nur ein Tempo traegt. base: Grundtempo des Tracks (Oktave), hint: Tempi aus dem Dateinamen,
+    downbeat: Funktion (Schlagzeiten) -> Zeit von Takt 1. Gebraucht und zurueckgegeben nur,
+    wenn der erste Uebergang eine Rampe ueber die Oktave ist: ihr Beginn liegt auf dieser 1.
+    Das dritte Feld gilt fuer jeden Uebergang, nicht nur den ersten."""
     env = _Env(rd)
     runs = _runs(env, base, hint)
     periods = [run[0][1] for run in runs]
@@ -466,16 +517,26 @@ def segments(rd, base: float, hint: tuple | None = None) -> list | None:
     first = phase + math.ceil((-bg._ATT_REACH - phase) / per) * per
     start = first if runs[0][1] - first < 4.5 * per else runs[0][1]
     out: list = []
-    frm = 0.0
+    frm, one, octave = 0.0, None, False
     if first < 0:                                    # Schlag knapp vor 0:00 = Dateianfang
         out.append(bg.Segment(0.0, first + per, per, 0.0))
         frm = first + per
-    for a, b in zip(runs[:-1], runs[1:]):
+    for i, (a, b) in enumerate(zip(runs[:-1], runs[1:])):
         pa, pb = a[0][1] / rate, b[0][1] / rate
-        path = _joint(env, a, b, start)
+        if len(bg._octave_periods(pa, pb)) > 1:
+            line = [t for t in env.hits(a[0])[0].tolist() if -0.01 <= t <= a[2]]
+            bar = start
+            if downbeat and i == 0 and len(line) >= 8:
+                bar = min(line, key=lambda t, at=downbeat(line): abs(t - at))
+            path, doubled = _octave_joint(env, a, b, start, bar)
+            octave = octave or doubled
+            if doubled and i == 0:
+                one = bar
+        else:
+            path = _joint(env, a, b, start)
+            path = path and _trim(env, path, pa, pb, start)
         if path is None:
             return None
-        path = _trim(env, path, pa, pb, start)
         phase = env.origin + a[0][0] / rate
         if len(path) == 2:
             # Liegt ein Schlag auf beiden Geraden, wechselt das Tempo schon dort.
@@ -491,4 +552,4 @@ def segments(rd, base: float, hint: tuple | None = None) -> list | None:
             out += [bg.Segment(s, e, e - s, s) for s, e in zip(at[:-1], at[1:])]
             frm = start = path[-1]
     out.append(bg.Segment(frm, env.end, runs[-1][0][1] / rate, env.origin + runs[-1][0][0] / rate))
-    return out
+    return out, one, octave

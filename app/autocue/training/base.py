@@ -12,6 +12,10 @@ vier von fuenf Faellen sitzt der Cue.
 
 Schreibt in out_dir: drop2.npz, break1.npz; Kalibrierung und Metadaten gibt
 train() zurueck (run.py fuegt sie mit denen der Kette zusammen).
+
+Ist nur Drop 2 belegt, entsteht nur dessen Grundmodell. Ohne Drop 2 (freies
+Training, labels.is_free()) bekommt jede Hot-Rolle ein solches Modell, gelernt aus
+den Tracks, die sie haben; decodiert wird gemeinsam (learned.decode_free()).
 """
 from __future__ import annotations
 
@@ -21,8 +25,8 @@ import time
 
 import numpy as np
 
-from app.autocue.learned import (EVIDENCE_COLS, FEATURE_VERSION, HOT_KIND_FOR_ROLE, MIN_A_TO_C_BARS,
-                                 ROLES, build_design_matrix, decode)
+from app.autocue.learned import (EVIDENCE_COLS, FEATURE_VERSION, FREE_ROLES, HOT_KIND_FOR_ROLE,
+                                 MIN_A_TO_C_BARS, ROLES, build_design_matrix, decode, decode_free)
 from app.autocue.training import boost
 
 HIT_BEATS = 2.0
@@ -62,8 +66,9 @@ class Track:
 
 
 def load_tracks(files: list[str], log=print, label_slots: dict | None = None,
-                cancel=None, roles=ROLES) -> tuple[list[Track], list[str]]:
-    """Tracks mit Hand-Cues fuer ALLE angegebenen Rollen (roles)."""
+                cancel=None, roles=ROLES, partial: bool = False) -> tuple[list[Track], list[str]]:
+    """Tracks mit Hand-Cues fuer ALLE angegebenen Rollen (roles), mit partial fuer
+    mindestens eine."""
     kind_for_role = ({r: int(label_slots[r]) for r in roles} if label_slots
                      else {r: HOT_KIND_FOR_ROLE[r] for r in roles})
     tracks: list[Track] = []
@@ -84,7 +89,7 @@ def load_tracks(files: list[str], log=print, label_slots: dict | None = None,
                 kinds, bars = d["hot_kinds"].tolist(), d["hot_bars"].tolist()
                 targets = {role: int(bars[kinds.index(kind)]) for role, kind in kind_for_role.items()
                            if kind in kinds}
-                if len(targets) < len(roles):
+                if not targets or (len(targets) < len(roles) and not partial):
                     continue
                 tracks.append(Track(os.path.basename(path), X, d["bar_start_beats"].astype(np.int64),
                                     float(d["bpm"]), targets))
@@ -98,6 +103,8 @@ def load_tracks(files: list[str], log=print, label_slots: dict | None = None,
 def stack(tracks: list[Track], role: str):
     Xs, ys, ws = [], [], []
     for t in tracks:
+        if role not in t.targets:
+            continue                       # freies Training: dieser Track hat die Rolle nicht
         y = np.zeros(t.n, np.float32)
         w = np.ones(t.n, np.float32)
         tb = t.targets[role]
@@ -114,12 +121,15 @@ def _beats_off(track: Track, role: str, bar: int) -> float:
 
 
 def evaluate(tracks: list[Track], curves_per_track: list[dict], calibrators: dict | None = None,
-             min_a_to_c_bars: int = MIN_A_TO_C_BARS, roles=ROLES):
+             min_a_to_c_bars: int = MIN_A_TO_C_BARS, roles=ROLES, free: bool = False):
     rows: list[dict] = []
     for t, curves in zip(tracks, curves_per_track):
-        dec = decode(curves, t.n, calibrators, min_a_to_c_bars)
+        dec = decode_free(curves, t.n, calibrators) if free else decode(curves, t.n, calibrators, min_a_to_c_bars)
         row = {"key": t.key}
         for role in roles:
+            if role not in t.targets:
+                row[role] = None
+                continue
             d = dec.get(role)
             if d is None:
                 row[role] = None
@@ -137,7 +147,7 @@ def evaluate(tracks: list[Track], curves_per_track: list[dict], calibrators: dic
             continue
         offs = np.array([f["off"] for f in found])
         summary[role] = {
-            "n": len(found), "found": len(found) / len(rows),
+            "n": len(found), "found": len(found) / sum(1 for t in tracks if role in t.targets),
             "hit2": float(np.mean(offs <= HIT_BEATS)), "hit8": float(np.mean(offs <= NEAR_BEATS)),
             "median_off": float(np.median(offs)), "mae": float(np.mean(offs)),
             "raw_hit2": float(np.mean([f["raw_off"] <= HIT_BEATS for f in found])),
@@ -181,30 +191,39 @@ def learned_gap(tracks: list[Track]) -> int:
 
 def train(files: list[str], out_dir: str, n_folds: int = 5, seed: int = 42, save: bool = True,
           log=print, min_tracks: int = 20, label_slots: dict | None = None, progress=None,
-          cancel=None) -> dict:
+          cancel=None, min_labels: int = 10) -> dict:
     """Kreuzvalidierung, Kalibrierung, Endmodelle. Rueckgabe {meta, calibration, summary}.
 
-    label_slots: Hot-Zuordnung (labels.learn_plan()["hot"]); None = Vorgabe. Beide
-    Grundmodelle (Drop 2, Break 1) brauchen einen Hot Cue -- ein mitgeliefertes
-    Modell, aus dem sie sich uebernehmen liessen, gibt es nicht mehr.
+    label_slots: Hot-Zuordnung (labels.learn_plan()["hot"]); None = Vorgabe. Mit Drop 2
+    entstehen die Grundmodelle fuer Drop 2 und, falls belegt, Break 1, ohne Drop 2 je
+    Hot-Rolle ein freies Modell (Rollen unter min_labels Beispielen keines).
     progress(done, total) zaehlt Faltungen x Rollen + Endmodelle; cancel() -> True bricht ab."""
-    from app.autocue.training.labels import DEFAULT_LABEL_SLOTS, is_default
+    from app.autocue.training.labels import DEFAULT_LABEL_SLOTS, is_default, is_free
     ls = label_slots if label_slots is not None else DEFAULT_LABEL_SLOTS
-    roles = [r for r in ROLES if r in ls]
-    if len(roles) != len(ROLES):
-        raise RuntimeError("Drop 2 und Break 1 müssen als Hot Cue gecuet sein.")
+    free = is_free(ls)
+    roles = [r for r in (FREE_ROLES if free else ROLES) if r in ls]
+    if not roles:
+        raise RuntimeError("Mindestens eine Stelle muss als Hot Cue gecuet sein.")
 
     log(f"Grundmodelle ({', '.join(roles)}): lade {len(files)} Tracks ...")
-    tracks, feature_names = load_tracks(files, log, None if is_default(label_slots) else ls, cancel, roles)
+    tracks, feature_names = load_tracks(files, log, None if is_default(label_slots) else ls, cancel, roles, free)
     n_rows = sum(t.n for t in tracks)
     log(f"{len(tracks)} Tracks, {n_rows} Takte, {len(feature_names)} Merkmale je Takt")
     if len(tracks) < min_tracks:
         raise RuntimeError(f"zu wenige Tracks fuer die Grundmodelle ({len(tracks)})")
+    if free:
+        counts = {r: sum(1 for t in tracks if r in t.targets) for r in roles}
+        log("Frei (ohne letzten Drop), Beispiele: " + ", ".join(f"{r} {n}" for r, n in counts.items()))
+        roles = [r for r in roles if counts[r] >= max(1, min_labels)]
+        if not roles:
+            raise RuntimeError(f"Keine Stelle hat genug Beispiele (nötig sind {max(1, min_labels)}).")
+        tracks = [t for t in tracks if any(r in t.targets for r in roles)]
     order = np.random.default_rng(seed).permutation(len(tracks))
     tracks = [tracks[i] for i in order]
 
     # Eigene Zuordnung mit beiden Rollen: Abstand aus den Daten. Vorgabe: unveraendert.
-    gap = learned_gap(tracks) if not is_default(label_slots) else MIN_A_TO_C_BARS
+    pair = all(r in roles for r in ROLES)
+    gap = learned_gap(tracks) if pair and not is_default(label_slots) else MIN_A_TO_C_BARS
     oof_curves: list[dict] = [dict() for _ in tracks]
     best_iters: dict[str, list[int]] = {r: [] for r in roles}
     t_start = time.time()
@@ -216,7 +235,14 @@ def train(files: list[str], out_dir: str, n_folds: int = 5, seed: int = 42, save
             if cancel is not None and cancel():
                 raise Cancelled()
             t0 = time.time()
-            booster = boost.train(LGB_PARAMS, *stack(tr, role), N_ROUNDS, EARLY_STOPPING, stack(va, role))
+            have = [any(role in t.targets for t in part) for part in (tr, va)]
+            if not have[0]:                        # nur bei winzigem Material (--probe)
+                for i in va_idx:
+                    oof_curves[i][role] = np.zeros(tracks[i].n)
+                step += 1
+                continue
+            booster = boost.train(LGB_PARAMS, *stack(tr, role), N_ROUNDS, EARLY_STOPPING,
+                                  stack(va, role) if have[1] else None)
             best_iters[role].append(boost.best_iteration(booster, N_ROUNDS))
             for i, curve in zip(va_idx, _predict_tracks(booster, va)):
                 oof_curves[i][role] = curve
@@ -225,7 +251,7 @@ def train(files: list[str], out_dir: str, n_folds: int = 5, seed: int = 42, save
             if progress:
                 progress(step, steps)
 
-    summary, rows = evaluate(tracks, oof_curves, None, gap, roles)
+    summary, rows = evaluate(tracks, oof_curves, None, gap, roles, free)
     print_summary(f"Out-of-Fold ({n_folds} Faltungen, {len(tracks)} Tracks, {time.time() - t_start:.0f}s)",
                   summary, log, roles)
 
@@ -234,7 +260,7 @@ def train(files: list[str], out_dir: str, n_folds: int = 5, seed: int = 42, save
         found = [r[role] for r in rows if r[role] is not None]
         if len(found) >= 50:
             calibrators[role] = boost.Isotonic.fit([f["prob"] for f in found], [f["hit"] for f in found])
-    summary_cal, rows_cal = evaluate(tracks, oof_curves, calibrators, gap, roles)
+    summary_cal, rows_cal = evaluate(tracks, oof_curves, calibrators, gap, roles, free)
     log("\nKalibrierung (Out-of-Fold): Konfidenz -> Trefferquote")
     for role in roles:
         found = [r[role] for r in rows_cal if r[role] is not None]
@@ -245,11 +271,13 @@ def train(files: list[str], out_dir: str, n_folds: int = 5, seed: int = 42, save
                 line.append(f"{lo:.1f}-{min(hi, 1.0):.1f}: {np.mean([f['hit'] for f in sel]):4.0%} (n={len(sel)})")
         log(f"  {role:<8}" + "   ".join(line))
 
-    meta = {"feature_version": FEATURE_VERSION, "feature_names": feature_names, "roles": list(ROLES),
+    meta = {"feature_version": FEATURE_VERSION, "feature_names": feature_names, "roles": list(roles),
             "own_roles": roles,
             "n_tracks": len(tracks), "n_rows": n_rows, "folds": n_folds,
             "oof": {r: dict(summary_cal[r]) for r in roles},
             "params": LGB_PARAMS, "trained_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    if free:
+        meta["free"] = True
     if gap != MIN_A_TO_C_BARS:
         meta["min_a_to_c_bars"] = gap
     if save:

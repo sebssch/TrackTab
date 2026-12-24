@@ -1593,12 +1593,13 @@ const ICONS = {
   editor: SVG('<line x1="4" y1="20" x2="4" y2="12"/><line x1="9" y1="20" x2="9" y2="6"/>' +
               '<line x1="14" y1="20" x2="14" y2="15"/><line x1="19" y1="20" x2="19" y2="9"/>'),
   edit: SVG(LUCIDE_ICONS["square-pen"]),
+  history: SVG(LUCIDE_ICONS["rotate-ccw-clock"]),   // Historie eines Tracks (djShowHistory())
   // Nach Aufgabe benannt statt nach Motiv: BPM/Tonart messen, Genre &
   // Stimmung messen, Tonart-Schreibweise angleichen. Ein Symboltausch
   // geschieht so nur hier, nicht an jeder Verwendungsstelle.
   analyseBpmKey: SVG(LUCIDE_ICONS["clef-treble"]),
   analyseGenreMood: SVG(LUCIDE_ICONS["party-popper"]),
-  analyseVocals: SVG(LUCIDE_ICONS["mic-vocal"]),
+  analyseVocals: SVG(LUCIDE_ICONS["mic"]),
   // Beatgrid / Phrasen / beides (Nutzervorgabe): columns-2, rows-2, grid-2x2.
   analysePhrases: SVG(LUCIDE_ICONS["rows-2"]),
   analyseBoth: SVG(LUCIDE_ICONS["grid-2x2"]),
@@ -6081,7 +6082,8 @@ function toast(text, warn, sticky, ms, opts) {
   requestAnimationFrame(() => el.classList.add("show"));
   // Verweildauer nach Stufe (Nutzervorgabe): ok verschwindet nach 10 s, info
   // bleibt stehen (kein Prozess-Handle -- der Nutzer schliesst ihn), warn und
-  // error muessen von Hand weggeklickt werden.
+  // error muessen von Hand weggeklickt werden. Ausnahme DJ-Editor: Hinweise dort
+  // laufen ueber djHint() bzw. DJ_RESULT_MS von selbst ab (Nutzervorgabe).
   el.dismiss = dismiss;
   const life = ms || (!sticky && toastLevel(text, warn) === "ok"
     ? TOAST_OK_MS + (undo ? TOAST_UNDO_EXTRA_MS : 0) : 0);
@@ -6145,6 +6147,9 @@ function failureItem(path, err) {
 // eines Fuellstands; update(pct, …) schaltet bei Bedarf auf echten
 // Fortschritt um.
 //
+// {onCancel}: Knopf "Abbrechen" waehrend des Laufs. Er meldet nur den Wunsch, beenden
+// muss der Aufrufer (danach wie immer done() oder fail()).
+//
 // Mehrere gleichzeitige Aufrufe sind bewusst unabhaengig voneinander: jeder
 // bekommt sein eigenes <div>, eigene Closure-Variablen (closed/el/…), keine
 // gemeinsame Instanz -- zwei parallele Aktionen (z.B. Rekordbox- UND
@@ -6161,6 +6166,27 @@ function progressToast(text, opts) {
   const barEl = barWrap.querySelector("i");
   if (opts && opts.indeterminate) barWrap.classList.add("indeterminate");
   textEl.textContent = text;
+  let cancel = null;
+  if (opts && opts.onCancel) {
+    cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "toast-cancel";
+    cancel.textContent = t("action.cancel");
+    cancel.onclick = e => {
+      e.stopPropagation();
+      cancel.disabled = true;
+      cancel.textContent = t("toast.cancelling");
+      opts.onCancel();
+    };
+    el.insertBefore(cancel, barWrap);
+    el.style.pointerEvents = "auto";
+  }
+  const endCancel = () => {
+    if (!cancel) return;
+    cancel.remove();
+    cancel = null;
+    el.style.pointerEvents = "";
+  };
   if (host) host.appendChild(el);
   requestAnimationFrame(() => el.classList.add("show"));
 
@@ -6194,7 +6220,9 @@ function progressToast(text, opts) {
     },
     // opts.sticky: bleibt stehen, bis man ihn anklickt (opts.onClick laeuft
     // dabei) -- fuer Hinweise, die man nicht verpassen soll.
+    // opts.ms: verschwindet nach dieser Zeit auch in Gelb, siehe DJ_RESULT_MS in dj.js.
     done(text2, warn, opts) {
+      endCancel();
       barWrap.classList.remove("indeterminate");
       if (opts && opts.failures && opts.failures.length) addFailureDetails(el, opts);
       barEl.style.width = "100%";
@@ -6208,6 +6236,13 @@ function progressToast(text, opts) {
         el.onclick = () => { close(0); if (opts.onClick) opts.onClick(); };
         return;
       }
+      if (opts && opts.ms) {
+        manualClose();
+        barWrap.remove();
+        startToastTimer(el, opts.ms);
+        close(opts.ms);
+        return;
+      }
       // warn/error: bleibt, bis man ihn wegklickt; sonst wie ein ok-Toast 10 s.
       if (text2 != null && toastLevel(text2, warn) !== "ok" && toastLevel(text2, warn) !== "info") { manualClose(); return; }
       // Der volle Fortschrittsbalken weicht der Zeitleiste (sonst zwei Balken).
@@ -6217,6 +6252,7 @@ function progressToast(text, opts) {
     },
     // opts.failures/failTitle: Liste fehlgeschlagener Tracks hinter "Details".
     fail(text2, opts) {
+      endCancel();
       barWrap.classList.remove("indeterminate");
       if (opts && opts.failures && opts.failures.length) addFailureDetails(el, opts);
       // Voll statt auf halbem Weg stehenbleibend -- Farbe kommt ueber
@@ -6860,6 +6896,9 @@ function syncSearchPendingUi() {
   // Breite nach Inhalt: das Feld waechst mit dem Text, statt den ganzen Rest
   // der Leiste als Badge zu belegen.
   el.style.width = open ? `${Math.min(40, Math.max(3, (el.value || el.placeholder).length + 1))}ch` : "";
+  // "ch" ist die Breite der Null -- breite Buchstaben (M, W) brauchen mehr und
+  // wuerden abgeschnitten. Obergrenze: max-width in app.css.
+  if (open && el.scrollWidth > el.clientWidth) el.style.width = `${el.scrollWidth + 8}px`;
   // In Bearbeitung an Ort und Stelle steht ein leeres Feld zwischen Badges:
   // ohne Badge-Rahmen wuerde es mit seiner Mindestbreite eine Luecke reissen.
   el.classList.toggle("midedit", !open && SEARCH_EDIT_AT !== null);
@@ -10992,6 +11031,11 @@ function rowMoreMenuItems(r) {
         label: r.ig ? t("rowmenu.show_track") : t("rowmenu.hide_track"),
         action: () => setIgnored(r, !r.ig)},
     ]});
+    // Direkt vor "Loeschen" (Nutzervorgabe), in Bearbeiten wie in der DJ-Ansicht.
+    groups.push({head: t("rowmenu.group_info"), items: [
+      live && !r.ext && {icon: ICONS.history, title: t("dj.history_title"),
+        label: t("dj.history"), action: () => djShowRowHistory(r)},
+    ]});
     groups.push({head: t("bulk.group_delete"), items: [
       live && {icon: ICONS.trash, cls: "del", title: t("action.to_trash"),
         label: t("rowmenu.trash"), action: () => trashTrack(r)},
@@ -13007,13 +13051,15 @@ async function analysePhrases(rows, isDrop, what = "both") {
   };
   await Promise.all(Array.from({length: 2}, worker));
   if (apply) { await syncMarks(); render(); }
-  if (DJ && !DJ.closed && todo.some(r => r.p === DJ.path)) djLoad(DJ);
+  // Abwarten: djAnalyseAll() setzt danach Vocals und Auto Cue auf den neuen Stand.
+  if (DJ && !DJ.closed && todo.some(r => r.p === DJ.path)) await djLoad(DJ);
   const extra = (noTempo ? " " + t("toast.phrases_no_tempo", {count: noTempo}) : "")
     + (skipped ? " " + t("toast.bpmkey_skipped", {skipped, minutes: skipMinutes}) : "")
     + (none ? " " + t("toast.phrases_none", {none}) : "")
     + (locked ? " " + t("toast.analysis_locked", {locked}) : "");
   if (missing) pt.fail(t("toast.phrases_missing"));
   else if (failed) pt.fail(t("toast.phrases_failed", {failed, error: lastError}) + extra, {failures: fails, failName: t("faillist.name.phrases")});
+  else if (!done && apply) pt.done(extra.trim(), "soft", {ms: DJ_RESULT_MS});
   else if (!done) pt.done(extra.trim(), true);
   else pt.done(t("toast.phrases_done", {done, uncertain}) + extra);
 }
@@ -18043,7 +18089,9 @@ function autocueRowHTML(group, i, slot) {
   const ch = schema.autocue_choices || {roles: [], anchors: [], offsets: []};
   const palette = (schema.cue_palettes || {})[group === "hot" ? "hot" : "memory"] || [];
   const mode = slot.mode || "off";
-  const offsets = group === "hot" ? ch.offsets : [...ch.offsets, "auto"];
+  // Ein Abstand aus einer alten Belegung (slots.OLD_OFFSETS) bleibt sichtbar, solange die Zeile ihn hat.
+  const old = typeof slot.offset === "number" && !ch.offsets.includes(slot.offset) ? [slot.offset] : [];
+  const offsets = [...[...ch.offsets, ...old].sort((a, b) => a - b), ...(group === "hot" ? [] : ["auto"])];
   const color = slot.color || palette[0] || [128, 128, 128];
   const sameColor = c => c[0] === color[0] && c[1] === color[1] && c[2] === color[2];
   const role = n => t("autocue.role." + n);
@@ -18308,7 +18356,9 @@ function acModelStatus(text, warn) {
 
 function adoptAutocueModels(models) {
   schema.autocue_models = models || [];
+  const had = AUTOCUE_AVAILABLE;
   AUTOCUE_AVAILABLE = schema.autocue_models.some(m => m.active);
+  if (had !== AUTOCUE_AVAILABLE && DJ && !DJ.closed) djRenderAll(DJ);   // Knoepfe nur, wenn es Auto Cue gibt
   const list = document.getElementById("acModelList");
   if (list) { list.innerHTML = renderAutocueModelList(); wireAutocueModelList(); }
   if (typeof applyRequires === "function") applyRequires();
@@ -18564,19 +18614,20 @@ async function runAcTrainCheck() {
 function renderAcTrainLearn(learn, blocked) {
   const box = document.getElementById("acTrainLearn");
   if (!box || !learn) return;
-  const hot = learn.hot || {}, mem = learn.memory || [];
+  const hot = learn.hot || {}, mem = learn.memory || [], lost = learn.lost || [];
   const rows = AC_LABEL_ROLES.map(r => {
-    // Drop 2 und Break 1 sind Pflicht (Grundmodelle, Bezug der Kette); die uebrigen
-    // Stellen ohne Cue sucht Auto Cue ueber die Strukturanalyse bzw. die Outro-Regel.
-    const required = r === "drop2" || r === "break1";
+    // Keine Stelle ist Pflicht. Was nicht gelernt wird, schaetzt Auto Cue ueber die
+    // Strukturanalyse bzw. die Outro-Regel. lost: liegt auf einer Memory-Zeile, laesst
+    // sich ohne letzten Drop bzw. Break 1 daraus aber nicht bestimmen.
     const how = hot[r] ? t("autocue.train_learn_hot", {slot: hot[r]})
       : mem.includes(r) ? t("autocue.train_learn_memory")
-      : required ? t("autocue.train_learn_missing") : t("autocue.train_learn_none");
-    const cls = hot[r] || mem.includes(r) ? "" : required ? " warn" : " dim";
+      : t(lost.includes(r) ? "autocue.train_learn_lost" : "autocue.train_learn_none");
+    const cls = hot[r] || mem.includes(r) ? "" : lost.includes(r) ? " warn" : " dim";
     return `<div class="actrain-learnrow${cls}"><span>${esc(t("autocue.role." + r))}</span><span>${esc(how)}</span></div>`;
   }).join("");
   box.innerHTML = `<div class="sethint">${esc(t(blocked ? "autocue.train_learn_blocked" : "autocue.train_learn_note"))}</div>
     <div class="actrain-learnrows">${rows}</div>
+    ${learn.free ? `<div class="actrain-check soft">${esc(t("autocue.train_learn_free"))}</div>` : ""}
     <button class="act small" id="btnAcTrainToSlots">${esc(t("autocue.train_edit_slots"))}</button>`;
   document.getElementById("btnAcTrainToSlots").onclick = () => {
     const g = document.querySelector('[data-sg="autocuehot"]');
@@ -19293,7 +19344,9 @@ async function stemsModelCall(url) {
 function renderStemsModelBox(info) {
   const box = document.getElementById("stemsModelBox");
   if (!box) { clearTimeout(_stemsModelTimer); return; }
+  const had = STEMS_AVAILABLE;
   STEMS_AVAILABLE = !!info.available;
+  if (had !== STEMS_AVAILABLE && DJ && !DJ.closed) djLoadVocals(DJ);    // Vocals nur mit Stem-Modell messbar
   const dl = info.download || {};
   let body;
   if (dl.running) {
@@ -22178,6 +22231,7 @@ function setDropExtensions(list) {
   const input = document.getElementById("dropInput");
   if (input) input.accept = DROP_EXT.join(",");
 }
+const DROP_PICK_ASK = 100;   // ab so vielen Dateien fragt "Dateien oeffnen" nach
 const drops = [];
 // Auswahl per stabiler ID statt Array-Index -- neue Treffer werden vorn
 // eingefuegt (unshift), ein Index waere danach fuer aeltere Zeilen falsch.
@@ -22624,9 +22678,12 @@ async function rescanDropsBulk(btn) {
 // manuellen "neu analysieren"-Knopf (reanalyseDrops()) gesetzt, NICHT beim
 // erstmaligen Oeffnen/Ablegen einer Datei, damit der schnelle Erstimport
 // keine zusaetzlichen Music.app-/Rekordbox-Aufrufe kostet.
-async function analysePathsSequential(paths, onProgress, extraChecks) {
+// onRow(row): jede Zeile gleich nach ihrer Messung. stopped(): true beendet den
+// Lauf vor der naechsten Datei, die laufende wird noch fertig.
+async function analysePathsSequential(paths, onProgress, extraChecks, {onRow, stopped} = {}) {
   const rows = [];
   for (let i = 0; i < paths.length; i++) {
+    if (stopped && stopped()) return rows;
     onProgress(i, paths.length);
     try {
       const res = await fetch("/api/analyse-path", {method: "POST",
@@ -22639,9 +22696,69 @@ async function analysePathsSequential(paths, onProgress, extraChecks) {
     } catch (err) {
       rows.push({path: paths[i], status: "error", error: err.message});
     }
+    if (onRow) onRow(rows[rows.length - 1]);
   }
   onProgress(paths.length, paths.length);
   return rows;
+}
+
+// Misst die per "Dateien öffnen" gewaehlten Pfade. Ein Ordner kann bis zu 2.000 Dateien
+// bringen: jede Zeile erscheint deshalb gleich nach ihrer Messung, gezeichnet hoechstens alle
+// DROP_DRAW_MS (und seltener, wenn die Liste lang ist). Bis dahin wartet sie in `waiting` statt
+// in drops -- die Tabelle findet ihre Zeilen ueber die Position in drops. Bei einem aufgeklappten
+// Track wird nicht gezeichnet, das klappte ihn zu und hielte seinen Player an.
+var DROP_DRAW_MS = 1500;
+async function checkPickedPaths(paths) {
+  setDropsVisible(true);
+  const total = paths.length, fails = [], fresh = [], waiting = [];
+  let cancelled = false, drawnAt = -Infinity, cost = 0;
+  const draw = force => {
+    const now = performance.now();
+    if (!waiting.length || (!force && (now - drawnAt < Math.max(DROP_DRAW_MS, cost * 20)
+        || document.querySelector("#dropList tr.detail")))) return;
+    drops.unshift(...waiting.splice(0).reverse());
+    const left = (document.querySelector("#dropList .tablewrap") || {}).scrollLeft;
+    renderDrops();
+    const wrap = left && document.querySelector("#dropList .tablewrap");
+    if (wrap) wrap.scrollLeft = left;
+    drawnAt = performance.now();
+    cost = drawnAt - now;
+  };
+  const label = done => total > 1 ? t("drop.pick.progress", {done, total}) : t("drop.pick.single");
+  const pt = progressToast(label(0), total > 1 ? {onCancel: () => { cancelled = true; }} : null);
+  await analysePathsSequential(paths, done => pt.update(100 * done / total, label(done)), false, {
+    stopped: () => cancelled,
+    onRow: row => {
+      if (row.status === "error") {
+        fails.push({path: row.path, error: row.error || t("error.unknown")});
+      } else {
+        const r = fromServerRow(row, null);
+        r.nativePath = true;
+        fresh.push(r);
+        waiting.push(r);
+      }
+      draw(false);
+    },
+  });
+  draw(true);
+  const ok = fresh.length, failed = fails.length;
+  cancelled = cancelled && ok + failed < total;      // erst bei der letzten Datei geklickt: fertig
+  pt.done((cancelled ? t("drop.pick.cancelled", {ok, total}) : t("drop.pick.done", {ok, plural: ok === 1 ? "" : "s"})) +
+    (failed ? t("drop.pick.done_failed_suffix", {failed}) : ""), failed && !ok ? true : failed || cancelled ? "soft" : false,
+    {failures: fails, failName: t("faillist.name.drop_pick")});
+  // Auto-Laeufe BPM/Tonart und Genre/Stimmung (bpmkey_auto_drops, genremood_auto_drops) --
+  // bewusst nicht abgewartet: der Auswahl-Knopf soll sofort wieder frei sein, die Analysen laufen
+  // im Hintergrund weiter (eine Datei nach der anderen). Nacheinander statt parallel: beide
+  // koennen den Kommentar schreiben, gleichzeitig wuerde einer den anderen ueberschreiben.
+  // Nach "Abbrechen" nicht: wer abbricht, will keinen weiteren langen Lauf.
+  const autoBpm = BPMKEY_AUTO && BPMKEY_AVAILABLE;
+  const autoGm = GENREMOOD_AUTO && GENREMOOD_AVAILABLE;
+  if (cancelled || !(autoBpm || autoGm)) return;
+  const rows = fresh.filter(r => drops.includes(r));
+  (async () => {
+    if (autoBpm) await analyseBpmKey(rows, true, {workers: 1});
+    if (autoGm) await analyseGenreMood(rows, true, {workers: 1, quiet: true});
+  })().catch(() => {});
 }
 
 // Misst Einzelprüfungs-Zeilen an ihrem Ort neu und schreibt das Ergebnis in
@@ -22882,44 +22999,17 @@ function initDropzone() {
         note(t("drop.pick.skipped_ext", {count: data.skipped.length,
           exts: DROP_EXT.join(", ")}), "soft");
       }
-      if (!data.cancelled && data.paths && data.paths.length) {
-        setDropsVisible(true);
-        const total = data.paths.length;
-        let ok = 0, failed = 0;
-        const fails = [];
-        const pt = progressToast(total > 1 ? t("drop.pick.progress", {done: 0, total}) : t("drop.pick.single"));
-        const rows = await analysePathsSequential(data.paths, (done) => pt.update(100 * done / total,
-          total > 1 ? t("drop.pick.progress", {done, total}) : t("drop.pick.single")));
-        for (const row of rows) {
-          if (row.status === "error") {
-            failed++;
-            fails.push({path: row.path, error: row.error || t("error.unknown")});
-            continue;
-          }
-          const r = fromServerRow(row, null);
-          r.nativePath = true;
-          drops.unshift(r);
-          ok++;
-          renderDrops();
-        }
-        pt.done(t("drop.pick.done", {ok, plural: ok === 1 ? "" : "s"}) +
-          (failed ? t("drop.pick.done_failed_suffix", {failed}) : ""), failed ? (!ok || "soft") : false,
-          {failures: fails, failName: t("faillist.name.drop_pick")});
-        // Auto-Laeufe BPM/Tonart und Genre/Stimmung (bpmkey_auto_drops,
-        // genremood_auto_drops) -- bewusst nicht abgewartet: der Auswahl-Knopf
-        // soll sofort wieder frei sein, die Analysen laufen im Hintergrund
-        // weiter (eine Datei nach der anderen). Nacheinander statt parallel:
-        // beide koennen den Kommentar schreiben, gleichzeitig wuerde einer
-        // den anderen ueberschreiben.
-        const autoBpm = BPMKEY_AUTO && BPMKEY_AVAILABLE;
-        const autoGm = GENREMOOD_AUTO && GENREMOOD_AVAILABLE;
-        if (autoBpm || autoGm) {
-          const fresh = drops.filter(r => r.nativePath && rows.some(x => x.path === r.p)).reverse();
-          (async () => {
-            if (autoBpm) await analyseBpmKey(fresh, true, {workers: 1});
-            if (autoGm) await analyseGenreMood(fresh, true, {workers: 1, quiet: true});
-          })().catch(() => {});
-        }
+      if (data.too_many) note(t("drop.pick.too_many", {limit: data.too_many}), "soft");
+      else if (data.paths && !data.paths.length && !data.skipped.length) {
+        note(t("drop.status_unsupported"), "soft");      // Ordner ohne Audiodateien
+      }
+      // Ein Ordner kann unbemerkt viele Dateien enthalten, und jede wird
+      // gemessen (rund 2 s) -- ab hier vorher fragen.
+      const many = data.paths && data.paths.length > DROP_PICK_ASK;
+      if (data.paths && data.paths.length && (!many || await askConfirmSimple(
+          t("drop.pick.many_title", {count: data.paths.length}),
+          t("drop.pick.many_note"), t("drop.pick.many_yes")))) {
+        await checkPickedPaths(data.paths);
       }
     } catch (err) {
       note(t("drop.pick.failed", {error: err.message}), true);

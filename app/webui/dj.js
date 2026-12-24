@@ -44,8 +44,27 @@ var DJ_NEXT_ID;
 var DJ_BARS_FMT;
 var DJ_VOCALS_SOURCE;     // Einstellung dj_vocals_source, gesetzt von app.js
 var DJ_VOCALS_WATCH;      // laufende Abfrage des Vocal-Laufs (djWatchVocals())
+var DJ_ANALYSE;           // laufendes "Analysieren" {path, steps: gerade laufende Schritte} (djAnalyseAll())
+
+// Gelbe Hinweise des Editors verschwinden von selbst (Nutzervorgabe), anders als sonst in
+// der App: kurze nach DJ_HINT_MS, Ergebnisse mit mehreren Saetzen (Auto Cue, Analyse) nach
+// DJ_RESULT_MS. Fehler bleiben stehen, bis man sie wegklickt. Nachlesen: djShowHistory().
+const DJ_HINT_MS = 6000;
+var DJ_RESULT_MS = 10000;
+function djHint(text) { return note(text, "soft", false, DJ_HINT_MS); }
 
 function djIcon(name) { return SVG(LUCIDE_ICONS[name] || ""); }
+
+// Reiter ueber den Werkzeugen. Beatgrid und Phrasen tragen dieselben Icons wie unter
+// Info und in den Sammelaktionen, Beatjump/Loop das Pfeilpaar aus seiner Sprungzeile.
+// lock: Feld der Analyse-Sperre, deren Schloss rechts im Reiter sitzt (eigener Knopf, schaltet
+// den Reiter nicht um). Beatjump/Loop hat nichts zu sperren.
+function djModeTab(mode, key, lock = "") {
+  const icon = {grid: ICONS.analyseGrid, phrase: ICONS.analysePhrases}[mode] || djIcon("arrow-left-right");
+  const text = esc(t("dj." + key));
+  return `<span class="dj-modetab" data-mode="${mode}"><button class="dj-mode" data-dj="mode" data-mode="${mode}">${icon}<span>${text}</span></button>${
+    lock ? `<button class="dj-lockbtn" data-dj="analysislock" data-field="${lock}"></button>` : ""}</span>`;
+}
 
 // Hoehen der Spuren in den Canvases (px).
 // vocalY/vocalH: Vocal-Leiste im Band ueber der Waveform (unter den Cue-Fahnen).
@@ -86,7 +105,7 @@ function djLoopLabel(n) { return n >= 1 ? String(n) : "1/" + Math.round(1 / n); 
 
 function djPrefs() {
   if (!DJ_PREFS) {
-    DJ_PREFS = {q: true, span: 16, mode: "cue", side: "memory"};
+    DJ_PREFS = {q: true, span: 16, mode: "cue"};
     try {
       Object.assign(DJ_PREFS, JSON.parse(localStorage.getItem("tracktab.dj") || "null") || {});
     } catch (err) { /* ohne Speicher gelten die Vorgaben */ }
@@ -720,27 +739,28 @@ function djDetailHTML(r) {
       <div class="dj-pads"></div>
       <div class="dj-toolbar">
         <span class="dj-modes">
-          <button class="dj-mode" data-dj="mode" data-mode="grid" data-text="${esc(t("dj.mode_grid"))}">${esc(t("dj.mode_grid"))}</button>
-          <button class="dj-mode" data-dj="mode" data-mode="phrase" data-text="${esc(t("dj.mode_phrase"))}">${esc(t("dj.mode_phrase"))}</button>
-          <button class="dj-mode" data-dj="mode" data-mode="cue" data-text="${esc(t("dj.mode_cue"))}">${esc(t("dj.mode_cue"))}</button>
+          ${djModeTab("grid", "mode_grid", "grid")}
+          ${djModeTab("phrase", "mode_phrase", "phrases")}
+          ${djModeTab("cue", "mode_cue")}
         </span>
         <span class="dj-sep"></span>
         <span class="dj-cuebar dj-group"></span>
         <span class="dj-spacer"></span>
-        <button class="dj-btn dj-lockbtn" data-dj="analysislock" data-field="grid"></button>
-        <button class="dj-btn dj-lockbtn" data-dj="analysislock" data-field="phrases"></button>
-        <button class="dj-btn" data-dj="undo" title="${esc(t("dj.undo"))}">${djIcon("undo-2")}</button>
-        <button class="dj-btn" data-dj="redo" title="${esc(t("dj.redo"))}">${djIcon("redo-2")}</button>
-        <button class="dj-btn dj-q" data-dj="q" title="${esc(t("dj.quantize_title"))}">Q</button>
+        <span class="dj-group dj-endgroup">
+          <button class="dj-btn" data-dj="undo" title="${esc(t("dj.undo"))}">${djIcon("undo-2")}</button>
+          <button class="dj-btn" data-dj="redo" title="${esc(t("dj.redo"))}">${djIcon("redo-2")}</button>
+          <button class="dj-btn dj-q" data-dj="q" title="${esc(t("dj.quantize_title"))}">Q</button>
+          <button class="dj-btn" data-dj="shortcuts" title="${esc(t("dj.shortcuts"))}" aria-label="${esc(t("dj.shortcuts"))}">${djIcon("keyboard")}</button>
+        </span>
       </div>
       <div class="dj-tools"></div>
     </div>
     <aside class="dj-side">
       <div class="dj-sidetabs">
+        <button class="dj-sidetab" data-dj="side" data-side="info">${esc(t("dj.tab_info"))}</button>
+        <button class="dj-sidetab" data-dj="side" data-side="phrases">${esc(t("dj.tab_phrases"))}</button>
         <button class="dj-sidetab" data-dj="side" data-side="memory">${esc(t("dj.tab_memory"))}</button>
         <button class="dj-sidetab" data-dj="side" data-side="hot">${esc(t("dj.tab_hot"))}</button>
-        <button class="dj-sidetab" data-dj="side" data-side="phrases">${esc(t("dj.tab_phrases"))}</button>
-        <button class="dj-sidetab" data-dj="side" data-side="info">${esc(t("dj.tab_info"))}</button>
       </div>
       <div class="dj-sidebody"></div>
       <div class="dj-rb" hidden></div>
@@ -772,11 +792,13 @@ function djMount(det, r) {
     r, path: r.p, root, det, audio,
     dur: r.du || 0, pos: 0, dragPos: null, span: prefs.span,
     // Beatjumps stehen seit dem Zusammenlegen im Reiter Cue/Loop.
-    mode: prefs.mode === "jump" ? "cue" : prefs.mode, side: prefs.side,
+    // Jeder Track oeffnet mit Info, der Reiter wird nicht gemerkt (Nutzervorgabe).
+    mode: prefs.mode === "jump" ? "cue" : prefs.mode, side: "info",
     segs: [], phrases: [], cues: [],
     bt: new Float64Array(0), bn: new Uint8Array(0), bb: new Int32Array(0),
     src: {grid: null, phrases: null, cues: null},
     edited: {grid: false, phrases: false, cues: false},
+    origin: {grid: null, phrases: null, cues: null},
     uncertain: false, loaded: false, rb: null, palettes: null, cueHold: false, cueLatch: false,
     undo: [], redo: [], dirty: new Set(), saveTimer: 0,
     locks: {grid: false, phrases: false},
@@ -1043,7 +1065,7 @@ function djRenderVocalSource(ed) {
   if (!text) return;
   el.classList.toggle("empty", !v.origin);
   el.classList.toggle("busy", !!ed.vocalsBusy);
-  el.innerHTML = djIcon("mic-vocal");
+  el.innerHTML = ICONS.analyseVocals;
   el.title = `${text}\n${t("vocals.badge_title")}`;
   el.setAttribute("aria-label", text);
 }
@@ -1091,31 +1113,32 @@ function djDrawVocals(ctx, ed, start, span, w, y, height) {
 
 // Eigene Acapella-Analyse fuer Tracks (Editor, Zeilenmenue, Sammelleiste). Laeuft
 // als Server-Job (vocals.VocalsJob); bei mehr als einem Track vorher Rueckfrage mit
-// Anzahl und geschaetzter Dauer. force: auch aktuelle Messungen neu (einzeln immer).
-async function djAnalyseVocals(rows, {ask = rows.length > 1} = {}) {
+// Anzahl und geschaetzter Dauer. force: auch aktuelle Messungen neu (einzeln immer), quiet:
+// "nichts zu tun" nicht melden. Kehrt erst zurueck, wenn der Lauf fertig ist.
+async function djAnalyseVocals(rows, {ask = rows.length > 1, force = true, quiet = false} = {}) {
   const paths = rows.filter(r => r && !r.gone && !r.ext).map(r => r.p);
   if (!paths.length || !djVocalsMeasurable()) return;
   const post = body => fetch("/api/vocals", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({paths, ...body})}).then(r => r.json());
-  let force = true;
   try {
     if (ask) {
       const plan = await post({dry: true});
-      if (plan.running) { note(t("vocals.already_running"), "soft"); return; }
+      if (plan.running) { djHint(t("vocals.already_running")); return; }
       force = await askVocalsAnalyse(plan);
       if (force === null) return;
     }
     const data = await post({force});
-    if (!data.ok && data.error === "no_model") { note(t("settings.requires_stems"), "soft"); return; }
+    if (!data.ok && data.error === "no_model") { djHint(t("settings.requires_stems")); return; }
     if (!data.started) {
-      note(data.running ? t("vocals.already_running") : t("vocals.nothing_to_do"), "soft");
+      if (data.running) djHint(t("vocals.already_running"));
+      else if (!quiet) djHint(t("vocals.nothing_to_do"));
       return;
     }
   } catch (err) {
     note(t("error.generic", {error: err.message}), "soft");
     return;
   }
-  djWatchVocals();
+  await djWatchVocals();
 }
 
 function askVocalsAnalyse(plan) {
@@ -1195,6 +1218,7 @@ async function djResumeVocals() {
 }
 
 async function djDiscardVocals(ed) {
+  if (!ed.vocals || ed.vocals.origin !== "tracktab") { djHint(t("vocals.discard_none")); return; }
   try {
     await fetch("/api/vocals/discard", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({paths: [ed.path]})});
@@ -1222,18 +1246,17 @@ function djAdopt(ed, data) {
   ed.autocueCues = null;
   ed.autocue = data.autocue && !data.autocue.stale ? data.autocue : null;
   if (data.autocue && data.autocue.stale) {
-    note(t("autocue.stale"), "soft");
+    djHint(t("autocue.stale"));
     autocueDiscard(ed.path);
   }
   ed.src = {grid: data.grid.source, phrases: data.phrases.source, cues: data.cues.source};
   ed.edited = {grid: data.grid.edited, phrases: data.phrases.edited, cues: data.cues.edited};
+  ed.origin = {grid: data.grid.origin, phrases: data.phrases.origin, cues: data.cues.origin};
   ed.uncertain = !!data.phrases.uncertain;
   ed.rb = data.rekordbox || null;
   ed.palettes = data.palettes || ed.palettes;
   ed.locks = {grid: !!(data.locks && data.locks.grid), phrases: !!(data.locks && data.locks.phrases)};
-  ed.segs = data.grid.segments || djSegmentsFromBeats(data.grid.beats || []);
-  // Das Tempo je Rampen-Schlag rechnet djPayload() beim Speichern jedes Mal neu.
-  for (const s of ed.segs) if (s.ramp) s.ramp = djRampFromServer(s.ramp);
+  ed.segs = djSegsFromServer(data.grid);
   ed.phrases = (data.phrases.items || []).map(p => ({start: p.start, end: p.end, kind: p.kind, num: p.num || 0}));
   djRenumberPhrases(ed);
   ed.cues = (data.cues.items || []).map(djCueFromServer);
@@ -1268,14 +1291,15 @@ async function djLoadDetail(ed) {
   requestWavePaint();
 }
 
-// Woher die Waveform wirklich stammt, kann vom Eingestellten abweichen.
+// Woher die Waveform wirklich stammt, kann vom Eingestellten abweichen. Der Tooltip sagt auch,
+// wo die Bearbeitungen gespeichert werden (stand frueher unter Info).
 function djRenderWaveSource(ed) {
   const el = ed.root.querySelector(".dj-wavesrc"), d = ed.detail;
   const style = t("dj.wave_style_" + d.style);
   const text = d.source === "tracktab" && d.fallback ? t("dj.wave_source_fallback", {style})
     : t("dj.wave_source", {source: d.source === "rekordbox" ? "Rekordbox" : "TrackTab", style});
   el.innerHTML = `<img alt="" src="${d.source === "rekordbox" ? appIconSrc("rekordbox") : "/icon-192.png"}">`;
-  el.title = `${text}\n${t("dj.wave_source_title")}`;
+  el.title = `${text} — ${t("dj.wave_source_title")}\n${t("dj.storage_note")}`;
   el.setAttribute("aria-label", text);
   el.hidden = false;
 }
@@ -1308,6 +1332,7 @@ function djPayload(ed, fields) {
       body.cues = ed.cues.map(plain);
       // Herkunftsnachweis fuers Training: von Auto Cue uebernommen (server._post_dj_track()).
       if (ed.autocueCues) body.autocue = ed.autocueCues.map(plain);
+      if (ed.autocueApplied) body.autocue_applied = true;      // fuer die Historie
     }
   }
   return body;
@@ -1326,6 +1351,7 @@ async function djSave(ed, leaving) {
       body, keepalive: !!leaving && body.length < 60000});
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || String(res.status));
+    if (fields.includes("cues")) ed.autocueApplied = false;
     if (data.path) djMovePath(ed, data.path);
     // Grid gespeichert: auch Spanne und laengstes Tempo nachziehen, nicht erst beim
     // Schliessen -- die BPM-Analyse liest sie (db.grid_change_main()).
@@ -1339,6 +1365,35 @@ async function djSave(ed, leaving) {
 }
 
 // ── Beatgrid rechnen ────────────────────────────────────
+
+function djSegsFromServer(grid) {
+  const segs = grid.segments || djSegmentsFromBeats(grid.beats || []);
+  // Das Tempo je Rampen-Schlag rechnet djPayload() beim Speichern jedes Mal neu.
+  for (const s of segs) if (s.ramp) s.ramp = djRampFromServer(s.ramp);
+  return djOrderSegs(segs);
+}
+
+// Ersten Abschnitt auf den Gridanfang zuruecksetzen, die Schlaege bleiben gleich. Er kann
+// mitten im Track verankert sein (neues Grid an der Abspielposition, erste Marke entfernt),
+// das Grid laeuft von dort zurueck (djRebuildBeats()). Wer davor eine Marke setzt, ruft das
+// vorher auf, sonst laege sie vor segs[0].
+function djSegToStart(seg) {
+  const gap = 60 / seg.bpm, k = Math.max(0, Math.floor((seg.t + djGridStartTolerance()) / gap + 1e-9));
+  seg.t -= k * gap;
+  seg.n = (((seg.n - 1 - k) % 4) + 4) % 4 + 1;
+}
+
+// Abschnitte in zeitliche Reihenfolge bringen (frueher gespeicherte Grids, siehe
+// djSegToStart()). Ein spaeterer Abschnitt, der erst nach seinem Nachfolger beginnt, traegt
+// keinen Schlag und faellt weg.
+function djOrderSegs(segs) {
+  const out = [];
+  for (let i = segs.length - 1; i > 0; i--) if (!out.length || segs[i].t < out[0].t) out.unshift(segs[i]);
+  if (!segs.length) return out;
+  if (out.length && segs[0].t >= out[0].t) djSegToStart(segs[0]);
+  if (!out.length || segs[0].t < out[0].t) out.unshift(segs[0]);
+  return out;
+}
 
 // Schlagliste [[ms, Nummer]] -> Abschnitte mit gleichem Tempo. Rekordbox rundet
 // auf Millisekunden, deshalb mit Toleranz gegen eine laufend verfeinerte Gerade.
@@ -1397,6 +1452,9 @@ function djSegmentsFromBeats(beats) {
 // zwei kurze mit zusammen drei Schlaegen, wird daraus eine Rampe, jeder Schlag ein Anker --
 // die Schlaege bleiben genau, wo sie waren, lassen sich aber wie eine Rampe bearbeiten. Ein
 // einzelner kurzer Abschnitt (etwa Rekordbox' Rest an einem harten Wechsel) bleibt.
+// In einer langen, flachen Rampe liegen auch einmal mehr Schlaege auf einer Geraden: unter
+// 44 Schlaegen (tempolines._MIN_BETWEEN) mit einem Tempo zwischen denen davor und danach
+// (auch ueber die Oktave) und kurzen Abschnitten auf beiden Seiten gehoeren sie zur Rampe.
 function djRampLongBeats() { return 8; }
 function djCollapseRamps(segs, beats) {
   const ends = segs.map((s, i) => (i + 1 < segs.length ? segs[i + 1].t : Infinity));
@@ -1405,6 +1463,16 @@ function djCollapseRamps(segs, beats) {
   for (let i = 0; i < segs.length; i++) {
     let j = i;
     while (j < segs.length && !long(j)) j++;
+    while (i > 0 && j - i >= 2 && j + 2 < segs.length && !long(j + 1)
+           && (ends[j] - segs[j].t) * segs[j].bpm / 60 < 44) {
+      let m = j + 1;
+      while (m < segs.length && !long(m)) m++;
+      const per = 60 / segs[j].bpm;
+      const inside = m < segs.length && djRampOctaves(out[out.length - 1].bpm, segs[m].bpm)
+        .some(p => per > Math.min(...p) * 1.003 && per < Math.max(...p) * 0.997);
+      if (!inside) break;
+      j = m;
+    }
     if (j - i >= 2 && i > 0 && j < segs.length) {
       const t0 = segs[i].t, t1 = segs[j].t;
       const times = beats.map(b => b[0] / 1000).filter(t => t >= t0 - 0.0005 && t < t1 - 0.0005);
@@ -1537,7 +1605,7 @@ function djTempoMarkTimes(ed) {
 function djGoTempoMark(ed, dir) {
   const pos = djPos(ed), marks = djTempoMarkTimes(ed);
   const to = dir > 0 ? marks.find(x => x > pos + 0.01) : marks.filter(x => x < pos - 0.01).at(-1);
-  if (to == null) { note(t(dir > 0 ? "dj.tempo_mark_none_next" : "dj.tempo_mark_none_prev"), "soft"); return; }
+  if (to == null) { djHint(t(dir > 0 ? "dj.tempo_mark_none_next" : "dj.tempo_mark_none_prev")); return; }
   djSeek(ed, to);
 }
 
@@ -1583,7 +1651,17 @@ function djRampPeriods(bpm0, bpm1, span, beats) {
 // dieser Regel gespeichert) gelten die Nachbar-Tempi selbst: sonst laegen die Schlaege beim
 // Oeffnen anders als die gespeicherten (grid.beats), mit denen Rekordbox und Auto Cue arbeiten.
 function djRampFromServer(r) {
-  return {beats: r.beats, anchors: r.anchors || [], ...(r.octave ? {octave: true} : {})};
+  return {beats: r.beats, anchors: r.anchors || [], ...(r.octave ? {octave: true} : {}), ...djRampFrom(r)};
+}
+function djRampFrom(ramp) { return ramp && ramp.from ? {from: ramp.from} : {}; }
+
+// Tempo am Anfang und Ende der Rampe i. Stoesst sie direkt an eine andere, steht im
+// Nachbarabschnitt nur das Tempo vor dieser: das an der gemeinsamen Marke traegt die hintere
+// als ramp.from (beatgrid._ramp_ends(), dieselbe Regel). Fehlt es (vorher gespeichert), gilt
+// weiter der Nachbar, damit die Schlaege beim Oeffnen nicht wandern.
+function djRampBpms(ed, i) {
+  const joint = j => (djIsRamp(ed, j) && djIsRamp(ed, j - 1) && ed.segs[j].ramp.from) || 0;
+  return [joint(i) || ed.segs[i - 1].bpm, joint(i + 1) || ed.segs[i + 1].bpm];
 }
 
 // Zeiten aller Schlaege 0..beats. Stueckweise kubische Hermite-Kurve ueber der Schlagnummer
@@ -1591,12 +1669,12 @@ function djRampFromServer(r) {
 // Tempo geht stetig ueber), an den Ankern mit dem Mittel der beiden Nachbarstrecken.
 // Begrenzt nach Fritsch-Carlson, damit kein Schlag hinter seinen Vorgaenger rutscht.
 function djRampTimes(ed, i) {
-  const seg = ed.segs[i], prev = ed.segs[i - 1], next = ed.segs[i + 1], n = seg.ramp.beats;
+  const seg = ed.segs[i], next = ed.segs[i + 1], n = seg.ramp.beats, [bpm0, bpm1] = djRampBpms(ed, i);
   const pins = [[0, seg.t], ...djRampAnchors(seg, next), [n, next.t]];
   const m = pins.length, d = [], slope = new Array(m);
   for (let j = 0; j + 1 < m; j++) d.push((pins[j + 1][1] - pins[j][1]) / (pins[j + 1][0] - pins[j][0]));
-  [slope[0], slope[m - 1]] = seg.ramp.octave ? djRampPeriods(prev.bpm, next.bpm, next.t - seg.t, n)
-    : [60 / prev.bpm, 60 / next.bpm];
+  [slope[0], slope[m - 1]] = seg.ramp.octave ? djRampPeriods(bpm0, bpm1, next.t - seg.t, n)
+    : [60 / bpm0, 60 / bpm1];
   for (let j = 1; j + 1 < m; j++) slope[j] = (d[j - 1] + d[j]) / 2;
   for (let j = 0; j + 1 < m; j++) {
     const a = slope[j] / d[j], b = slope[j + 1] / d[j], s = a * a + b * b;
@@ -1627,7 +1705,7 @@ function djRampTempos(ed, i) {
 // Vorschlag: die Zahl, die der Schaetzung am naechsten liegt und mit der die durchgehende
 // Zaehlung vom Rampenbeginn (seg.n) am Ende auf Takt 1 trifft (Uebergaenge sind praktisch
 // immer ganze Takte). Mit +-1 laesst sie sich danach frei aendern.
-function djRampDefaultBeats(ed, i, periods = [60 / ed.segs[i - 1].bpm, 60 / ed.segs[i + 1].bpm]) {
+function djRampDefaultBeats(ed, i, periods = djRampBpms(ed, i).map(b => 60 / b)) {
   const span = ed.segs[i + 1].t - ed.segs[i].t;
   const avg = (periods[0] + periods[1]) / 2;
   const est = span / avg, rest = djRampBeatRest(ed, i), [lo, hi] = djRampBeatLimits(ed, i);
@@ -1666,10 +1744,11 @@ function djRampStart(ed) {
   const b = djNearestBeat(ed, djPos(ed)), at = ed.bt[b];
   let i = djSegIndexAt(ed, at);
   const exists = Math.abs(ed.segs[i].t - at) < 0.002;
-  if (exists && i === 0) { note(t("dj.ramp_start_first"), "soft"); return; }
-  if (exists && djIsRamp(ed, i)) { note(t("dj.ramp_exists"), "soft"); return; }
-  if (!exists && djIsRamp(ed, i)) { note(t("dj.ramp_no_segment"), "soft"); return; }
+  if (b === 0 || (exists && i === 0)) { djHint(t("dj.ramp_start_first")); return; }
+  if (exists && djIsRamp(ed, i)) { djHint(t("dj.ramp_exists")); return; }
+  if (!exists && djIsRamp(ed, i)) { djHint(t("dj.ramp_no_segment")); return; }
   djPush(ed);
+  if (at < ed.segs[0].t) djSegToStart(ed.segs[0]);
   if (!exists) { ed.segs.splice(i + 1, 0, {t: at, bpm: ed.segs[i].bpm, n: ed.bn[b]}); i++; }
   ed.segs[i].ramp = {beats: 0, anchors: []};
   djTouched(ed, "grid");
@@ -1685,8 +1764,8 @@ function djRampEndSnap() { return 0.03; }
 // stimmt dort nicht mehr). Steht dort schon eine Marke (Sprung per Marken-Navigation), wird
 // sie das Ende. Die Rampe beginnt an der letzten offenen Rampe davor; Marken dazwischen
 // fallen weg. Steht die Position in einer fertigen Rampe, endet diese hier frueher. Das neue
-// Tempo kommt vom naechsten Abschnitt danach, ohne einen vom Abschnitt an der Position --
-// danach im Tempofeld pruefen.
+// Tempo kommt vom naechsten Abschnitt danach, ohne einen vom Abschnitt an der Position;
+// passt es nicht zum Audio, berichtigt es die Messung danach (djRampFit()).
 function djRampEnd(ed) {
   if (!ed.segs.length) return;
   const pos = djClampOver(ed, djPos(ed)), snap = djRampEndSnap();
@@ -1694,10 +1773,10 @@ function djRampEnd(ed) {
   ed.segs.forEach((s, j) => { if (s.t < pos - snap && djRampOpen(ed, j)) start = j; });
   const inside = djSegIndexAt(ed, pos - snap);
   if (djIsRamp(ed, inside) && inside > start) start = inside;
-  if (start < 1) { note(t("dj.ramp_end_no_start"), "soft"); return; }
+  if (start < 1) { djHint(t("dj.ramp_end_no_start")); return; }
   const marker = ed.segs.findIndex((s, j) => j > start && Math.abs(s.t - pos) <= snap);
   const endAt = marker >= 0 ? ed.segs[marker].t : pos;
-  if ((endAt - ed.segs[start].t) * ed.segs[start - 1].bpm / 60 < 1.5) { note(t("dj.ramp_too_short"), "soft"); return; }
+  if ((endAt - ed.segs[start].t) * ed.segs[start - 1].bpm / 60 < 1.5) { djHint(t("dj.ramp_too_short")); return; }
   djPush(ed);
   const after = ed.segs.find(s => s.t > endAt + snap);
   const here = ed.segs[djSegIndexAt(ed, endAt)];
@@ -1710,8 +1789,10 @@ function djRampEnd(ed) {
   while (rest.length && !rest[0].ramp && Math.abs(rest[0].bpm - end.bpm) < djSameTempo()) rest.shift();
   ed.segs = [...ed.segs.slice(0, start + 1), end, ...rest];
   const seg = ed.segs[start];
+  // Endet direkt davor eine Rampe, traegt diese Marke bisher deren Endtempo.
+  const from = djIsRamp(ed, start - 1) ? {from: seg.ramp.from || seg.bpm} : {};
   seg.bpm = ed.segs[start - 1].bpm;
-  seg.ramp = {beats: 1, anchors: ((seg.ramp && seg.ramp.anchors) || []).filter(([, at]) => at < endAt), octave: true};
+  seg.ramp = {beats: 1, anchors: (seg.ramp.anchors || []).filter(([, at]) => at < endAt), octave: true, ...from};
   seg.ramp.beats = djRampDefaultBeats(ed, start);
   seg.ramp.anchors = seg.ramp.anchors.filter(([k]) => k < seg.ramp.beats);
   djRenumberFrom(ed, start);
@@ -1723,6 +1804,7 @@ function djDissolveRamp(ed) {
   const i = djRampSeg(ed);
   if (i < 0) return;
   djPush(ed);
+  ed.segs[i].bpm = djRampBpms(ed, i)[0];
   delete ed.segs[i].ramp;
   djRenumberFrom(ed, i);
   djTouched(ed, "grid");
@@ -1739,9 +1821,9 @@ function djRampCount(ed, delta) {
   const beats = ramp.beats + delta;
   if (beats < Math.max(1, lo) || beats > hi) return;
   const manual = djManualAnchors(ed.segs[i]);
-  if (manual.some(([k]) => k >= beats)) { note(t("dj.ramp_count_pinned"), "soft"); return; }
+  if (manual.some(([k]) => k >= beats)) { djHint(t("dj.ramp_count_pinned")); return; }
   djPush(ed);
-  ed.segs[i].ramp = {beats, anchors: manual, octave: true};
+  ed.segs[i].ramp = {beats, anchors: manual, octave: true, ...djRampFrom(ramp)};
   djRenumberFrom(ed, i);
   djTouched(ed, "grid");
   djRampFit(ed, i, true);
@@ -1768,11 +1850,11 @@ function djRampInsertBeat(ed) {
   const i = djRampSeg(ed);
   if (i < 0) return;
   const seg = ed.segs[i], [, hi] = djRampBeatLimits(ed, i);
-  if (seg.ramp.beats + 1 > hi) { note(t("dj.ramp_insert_full"), "soft"); return; }
+  if (seg.ramp.beats + 1 > hi) { djHint(t("dj.ramp_insert_full")); return; }
   const pos = djPos(ed), rt = djRampTimes(ed, i);
   let kb = 0;
   while (kb + 1 < seg.ramp.beats && rt[kb + 1] <= pos) kb++;
-  if (pos - rt[kb] < djRampInsertGap() || rt[kb + 1] - pos < djRampInsertGap()) { note(t("dj.ramp_insert_close"), "soft"); return; }
+  if (pos - rt[kb] < djRampInsertGap() || rt[kb + 1] - pos < djRampInsertGap()) { djHint(t("dj.ramp_insert_close")); return; }
   djPush(ed);
   const anchors = djRampPinAll(ed, i).map(a => (a[0] > kb ? [a[0] + 1, ...a.slice(1)] : a));
   anchors.push([kb + 1, Math.round(pos * 10000) / 10000, 1]);
@@ -1788,8 +1870,8 @@ function djRampRemoveBeat(ed) {
   if (i < 0) return;
   const seg = ed.segs[i], [lo] = djRampBeatLimits(ed, i);
   const k = djRampBeatIndex(ed, djNearestBeat(ed, djPos(ed)));
-  if (k <= 0 || k >= seg.ramp.beats) { note(t("dj.ramp_remove_edge"), "soft"); return; }
-  if (seg.ramp.beats - 1 < Math.max(1, lo)) { note(t("dj.ramp_remove_min"), "soft"); return; }
+  if (k <= 0 || k >= seg.ramp.beats) { djHint(t("dj.ramp_remove_edge")); return; }
+  if (seg.ramp.beats - 1 < Math.max(1, lo)) { djHint(t("dj.ramp_remove_min")); return; }
   djPush(ed);
   const anchors = djRampPinAll(ed, i).filter(a => a[0] !== k).map(a => (a[0] > k ? [a[0] - 1, ...a.slice(1)] : a));
   seg.ramp = {...seg.ramp, beats: seg.ramp.beats - 1, anchors};
@@ -1797,44 +1879,67 @@ function djRampRemoveBeat(ed) {
   djTouched(ed, "grid");
 }
 
-// Schlaege der Rampe an die Anschlaege im Audio legen (/api/dj-ramp-fit, beatgrid.fit_ramp()):
-// jeder gefundene Schlag wird ein Anker. auto: nach "Rampe Ende" bzw. geaenderter Schlagzahl
-// -- dann gehoert das Einpassen zum selben Rueckgaengig-Schritt und Fehler bleiben still.
-// pick: nach "Rampe Ende" darf der Server bei Tempi aus verschiedenen Oktaven (70 -> 128)
-// die Schlagzahl mit verdoppeltem langsameren Tempo waehlen (beatgrid.ramp_count()).
+// Rampen am Audio messen (/api/dj-ramp-fit, beatgrid.fit_ramps()): jeder gefundene Schlag
+// wird ein Anker, Marken und eigene Anker bleiben fest. i: eine Rampe, -1 = alle.
+// measure ("Rampen analysieren", nach "Rampe Ende"): dazu das Tempo der Abschnitte daneben,
+// wo es nicht zum Audio passt, und die Schlagzahl (nur ohne eigene Anker).
+// auto: gehoert (mit measure: nach "Rampe Ende", die Schlagzahl ist nur geschaetzt) zum selben Rueckgaengig-Schritt wie die Bearbeitung davor, Fehler bleiben still.
 // Laeuft schon ein Einpassen, wird der Aufruf vorgemerkt (nur der letzte zaehlt).
-async function djRampFit(ed, i = djRampSeg(ed), auto = false, pick = false) {
-  if (!djIsRamp(ed, i)) return;
-  const sig = djRampSig(ed, i);
-  if (ed.rampFitBusy) { ed.rampFitNext = {sig, auto, pick}; return; }
-  const seg = ed.segs[i], prev = ed.segs[i - 1], next = ed.segs[i + 1], beats = seg.ramp.beats;
-  // Eigene Anker bleiben fest, eingepasst wird nur dazwischen (beatgrid.fit_ramp(fixed)).
-  const manual = djRampAnchors(seg, next).filter(djAnchorManual);
-  const same = () => djIsRamp(ed, i) && djRampSig(ed, i) === sig;
-  const near = pick && !manual.length && djRampOctaves(prev.bpm, next.bpm)[1];
-  const double = near ? djRampDefaultBeats(ed, i, near) : 0;
+async function djRampFit(ed, i = djRampSeg(ed), auto = false, measure = false) {
+  const all = i < 0;
+  const list = ed.segs.map((s, k) => k).filter(k => djIsRamp(ed, k) && (all || k === i));
+  if (!list.length) return;
+  if (ed.rampFitBusy) { ed.rampFitNext = {sig: all ? "" : djRampSig(ed, i), auto, measure}; return; }
+  // Aendert sich die Rampe waehrenddessen, passt das Ergebnis nicht mehr. Mit measure zaehlen auch
+  // die Tempi und die uebrigen Rampen: eine, die direkt anstoesst, wird mit eingepasst.
+  const watch = measure ? ed.segs.map((s, k) => k).filter(k => djIsRamp(ed, k)) : list;
+  const state = () => JSON.stringify([ed.segs.length, measure && ed.segs.map(s => [s.t, s.bpm]),
+                                      watch.map(k => djIsRamp(ed, k) && djRampSig(ed, k))]);
+  const before = state();
   ed.rampFitBusy = true;
   djRenderTools(ed);
   try {
+    // Der erste Abschnitt darf vor dem Trackanfang beginnen (djShiftSegs()), der Server nimmt ab 0.
     const res = await fetch("/api/dj-ramp-fit", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({path: ed.path, t0: seg.t, t1: next.t, bpm0: prev.bpm, bpm1: next.bpm, beats,
-                            fixed: manual.map(([k, sec]) => [k, sec]), double})});
+      body: JSON.stringify({path: ed.path, measure, fresh: auto && measure, only: all ? null : i,
+        segs: ed.segs.map((s, k) => ({t: Math.max(0, s.t), bpm: s.bpm, n: s.n, ...(s.ramp ? {ramp: {beats: s.ramp.beats, ...djRampFrom(s.ramp),
+          anchors: djIsRamp(ed, k) ? djRampAnchors(s, ed.segs[k + 1]).filter(djAnchorManual) : []}} : {})}))})});
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || String(res.status));
-    // Inzwischen geaendert (weiter bearbeitet, Rueckgaengig): das Ergebnis passt nicht mehr.
-    if (ed.closed || !same()) return;
-    const fixedK = new Set(manual.map(([k]) => k));
-    const hits = data.beats.filter(([k, , h]) => h > 0 && !fixedK.has(k));
-    const free = data.beats.length - fixedK.size;
-    if (!hits.length && data.count === beats) { if (!auto) note(t("dj.ramp_fit_none"), "soft"); return; }
+    if (ed.closed || state() !== before) return;
+    let hits = 0, total = 0, own = 0;
+    const found = data.ramps.map(r => {
+      const manual = djManualAnchors(ed.segs[r.i]), fixedK = new Set(manual.map(([k]) => k));
+      const at = r.beats.filter(([k, , h]) => h > 0 && !fixedK.has(k));
+      hits += at.length; total += r.beats.length - fixedK.size; own += manual.length;
+      // Dazu Schlaege ohne Anschlag, die sonst neben der Messung laegen (beatgrid.ramp_supports()).
+      return {r, manual, set: [...at, ...(r.supports || [])], keep: !at.length && r.count === ed.segs[r.i].ramp.beats};
+    });
+    const joints = data.joints || [];
+    if (!data.tempos.length && !joints.length && found.every(f => f.keep)) { if (!auto) djHint(t("dj.ramp_fit_none")); return; }
     if (!auto) djPush(ed);
-    // Dazu Schlaege ohne Anschlag, die sonst neben der Messung laegen (beatgrid.ramp_supports()).
-    const set = [...hits, ...(data.supports || [])];
-    ed.segs[i].ramp = {beats: data.count, anchors: [...manual, ...set.map(([k, sec]) => [k, Math.round(sec * 10000) / 10000])]
-      .sort((a, b) => a[0] - b[0]), octave: true};
-    if (data.count !== beats) djRenumberFrom(ed, i);
+    const counts = () => ed.segs.slice(0, -1).map((s, k) => djSegBeats(ed, k));
+    const old = counts();
+    for (const {i: k, t: at, bpm} of data.tempos) Object.assign(ed.segs[k], {t: at, bpm});
+    for (const {i: k, bpm} of joints) ed.segs[k].ramp.from = bpm;
+    for (const {r, manual, set, keep} of found) {
+      ed.segs[r.i].bpm = ed.segs[r.i - 1].bpm;
+      if (!keep) {
+        ed.segs[r.i].ramp = {beats: r.count, anchors: [...manual, ...set.map(([k, sec]) => [k, Math.round(sec * 10000) / 10000])]
+          .sort((a, b) => a[0] - b[0]), octave: true, ...djRampFrom(ed.segs[r.i].ramp)};
+      }
+    }
+    // Neu gezaehlt wird erst ab der ersten geaenderten Schlagzahl. Vor der ersten Rampe bleibt die
+    // Zaehlung an ihrer Marke, der Grid-Anfang richtet sich danach (beatgrid.fit_ramps()).
+    if (data.tempos.some(x => x.i === 0)) djRenumberBack(ed, 1);
+    const moved = counts().findIndex((n, k) => k > 0 && n !== old[k]);
+    if (moved > 0) djRenumberFrom(ed, moved);
     djTouched(ed, "grid");
-    if (!auto) note(t(manual.length ? "dj.ramp_fit_done_fixed" : "dj.ramp_fit_done", {n: hits.length, total: free, fixed: manual.length}));
+    if (!auto) {
+      const tempos = data.tempos.length ? " " + t("dj.ramps_tempos", {bpm: data.tempos.map(x => djFmtBpm(x.bpm)).join(", ")}) : "";
+      note(t(all ? "dj.ramps_done" : own ? "dj.ramp_fit_done_fixed" : "dj.ramp_fit_done",
+             {ramps: found.length, n: hits, total, fixed: own}) + tempos);
+    }
   } catch (err) {
     if (!auto) note(t("dj.ramp_fit_failed", {error: err.message}), true);
   } finally {
@@ -1844,8 +1949,8 @@ async function djRampFit(ed, i = djRampSeg(ed), auto = false, pick = false) {
     if (!ed.closed) {
       djRenderTools(ed);
       // Nur, wenn es die vorgemerkte Rampe so noch gibt (Rueckgaengig, weiter bearbeitet).
-      const j = queued ? ed.segs.findIndex((s, k) => djIsRamp(ed, k) && djRampSig(ed, k) === queued.sig) : -1;
-      if (j > 0) djRampFit(ed, j, queued.auto, queued.pick);
+      const j = queued && queued.sig ? ed.segs.findIndex((s, k) => djIsRamp(ed, k) && djRampSig(ed, k) === queued.sig) : -1;
+      if (queued && (j > 0 || !queued.sig)) djRampFit(ed, j, queued.auto, queued.measure);
     }
   }
 }
@@ -1868,7 +1973,7 @@ function djRampAnchorHere(ed) {
   const i = djRampSeg(ed);
   if (i < 0) return;
   const pos = djPos(ed), k = djRampBeatIndex(ed, djNearestBeat(ed, pos));
-  if (k <= 0 || k >= ed.segs[i].ramp.beats) { note(t("dj.ramp_anchor_edge"), "soft"); return; }
+  if (k <= 0 || k >= ed.segs[i].ramp.beats) { djHint(t("dj.ramp_anchor_edge")); return; }
   djPush(ed);
   djSetRampAnchor(ed, i, k, pos);
   djTouched(ed, "grid");
@@ -2037,7 +2142,7 @@ function djTouched(ed, ...fields) {
   }
   if (fields.includes("phrases")) djRenumberPhrases(ed);
   for (const f of fields) {
-    ed.dirty.add(f); ed.edited[f] = true;
+    ed.dirty.add(f); ed.edited[f] = true; ed.origin[f] = "edited";
     if (ed.rb && !ed.rb.pending.includes(f)) ed.rb.pending.push(f);
   }
   // Der Server sperrt beim Speichern genauso, siehe db.save_dj_track().
@@ -2051,7 +2156,7 @@ function djTouched(ed, ...fields) {
 function djDropAutoCue(ed) {
   if (!ed.autocue) return;
   ed.autocue = null;
-  note(t("autocue.stale"), "soft");
+  djHint(t("autocue.stale"));
   if (AUTOCUE_PROPOSALS.has(ed.path)) autocueDiscard(ed.path);
 }
 function djRestore(ed, snap) {
@@ -2168,7 +2273,7 @@ function djGoMemory(ed, dir) {
   const stops = ed.cues.filter(c => c.kind === "memory").map(c => c.position_s).sort((x, y) => x - y);
   const pos = djPos(ed);
   const to = dir > 0 ? stops.find(x => x > pos + 0.05) : stops.filter(x => x < pos - 0.05).at(-1);
-  if (to == null) { note(t(dir > 0 ? "dj.memory_none_next" : "dj.memory_none_prev"), "soft"); return; }
+  if (to == null) { djHint(t(dir > 0 ? "dj.memory_none_next" : "dj.memory_none_prev")); return; }
   djSeek(ed, to);
 }
 function djNextCue(ed) {
@@ -2380,7 +2485,7 @@ function djAddMemory(ed, ev) {
   const pos = hasLoop ? ed.loop.start : djSnapBeat(ed, djPos(ed), ev);
   if (ed.cues.some(c => c.kind === "memory" && Math.abs(c.position_s - pos) < 0.002 && (c.loop_s != null) === !!hasLoop)) return;
   if (ed.cues.filter(c => c.kind === "memory").length >= djMaxMemory()) {
-    note(t("dj.memory_limit", {max: djMaxMemory()}), "soft");
+    djHint(t("dj.memory_limit", {max: djMaxMemory()}));
     return;
   }
   djPush(ed);
@@ -2462,7 +2567,7 @@ function djLoopIn(ed, ev) {
 function djLoopOut(ed, ev) {
   if (!ed.loop) return;
   const end = djSnapBeat(ed, djPos(ed), ev);
-  if (end <= ed.loop.start + 0.01) { note(t("dj.loop_invalid"), "soft"); return; }
+  if (end <= ed.loop.start + 0.01) { djHint(t("dj.loop_invalid")); return; }
   ed.loop.end = end; ed.loop.on = true;
   djApplyLoop(ed);
   djRenderTools(ed); requestWavePaint();
@@ -2493,8 +2598,8 @@ function djLoopExit(ed) { ed.loop = null; djApplyLoop(ed); djRenderTools(ed); re
 // ── Beatgrid bearbeiten ─────────────────────────────────
 
 function djSetBpm(ed, bpm) {
-  if (!(bpm >= 20 && bpm <= 400)) { note(t("dj.bpm_invalid"), "soft"); djRenderTools(ed); return; }
-  if (djRampSeg(ed) >= 0) { note(t("dj.ramp_bpm"), "soft"); djRenderTools(ed); return; }
+  if (!(bpm >= 20 && bpm <= 400)) { djHint(t("dj.bpm_invalid")); djRenderTools(ed); return; }
+  if (djRampSeg(ed) >= 0) { djHint(t("dj.ramp_bpm")); djRenderTools(ed); return; }
   djPush(ed);
   if (!ed.segs.length) ed.segs = [{t: djPos(ed), bpm, n: 1}];
   else {
@@ -2515,7 +2620,8 @@ function djGridFrom(ed) {
   if (!djPrefs().gridHere) return 0;
   const b = djNearestBeat(ed, djPos(ed)), at = ed.bt[b], i = djSegIndexAt(ed, at);
   // Eine Rampe laesst sich nicht teilen, "ab hier" beginnt dort an ihrem Anfang.
-  if (Math.abs(ed.segs[i].t - at) < 0.002 || djIsRamp(ed, i)) return i;
+  if (b === 0 || Math.abs(ed.segs[i].t - at) < 0.002 || djIsRamp(ed, i)) return i;
+  if (at < ed.segs[0].t) djSegToStart(ed.segs[0]);
   ed.segs.splice(i + 1, 0, {t: at, bpm: ed.segs[i].bpm, n: ed.bn[b]});
   // Das Raster bleibt dabei gleich. Die Phrasen muessen den neuen Abschnitt kennen.
   djRebuildBeats(ed);
@@ -2580,10 +2686,10 @@ function djAddSegment(ed) {
   const b = djNearestBeat(ed, djPos(ed)), at = ed.bt[b];
   // Vor dem ersten Abschnitt (Grid zum Trackanfang zurueckgerechnet) gibt es kein Tempo davor:
   // ein Abschnitt dort laege vor segs[0] und braeche die Reihenfolge.
-  if (b === 0 || at <= ed.segs[0].t + 0.002) { note(t(Math.abs(ed.segs[0].t - at) < 0.002 ? "dj.segment_exists" : "dj.segment_at_start"), "soft"); return; }
+  if (b === 0 || at <= ed.segs[0].t + 0.002) { djHint(t(Math.abs(ed.segs[0].t - at) < 0.002 ? "dj.segment_exists" : "dj.segment_at_start")); return; }
   const i = djSegIndexAt(ed, at);
-  if (Math.abs(ed.segs[i].t - at) < 0.002) { note(t("dj.segment_exists"), "soft"); return; }
-  if (djIsRamp(ed, i)) { note(t("dj.ramp_no_segment"), "soft"); return; }
+  if (Math.abs(ed.segs[i].t - at) < 0.002) { djHint(t("dj.segment_exists")); return; }
+  if (djIsRamp(ed, i)) { djHint(t("dj.ramp_no_segment")); return; }
   djPush(ed);
   // Die Zaehlung laeuft weiter (djRenumberFrom()).
   ed.segs.splice(i + 1, 0, {t: at, bpm: ed.segs[i].bpm, n: ed.bn[b]});
@@ -2658,7 +2764,7 @@ function djCutPhrase(ed, ev) {
     ed.phrases.push({start: at, end, kind: "up", num: 0});
   } else {
     const p = ed.phrases[i];
-    if (at - p.start < 0.05 || p.end - at < 0.05) { ed.undo.pop(); note(t("dj.cut_on_boundary"), "soft"); return; }
+    if (at - p.start < 0.05 || p.end - at < 0.05) { ed.undo.pop(); djHint(t("dj.cut_on_boundary")); return; }
     ed.phrases.splice(i + 1, 0, {start: at, end: p.end, kind: p.kind, num: p.num});
     p.end = at;
   }
@@ -2680,7 +2786,7 @@ function djAddPhrase(ed) {
 }
 function djSetPhraseKind(ed, kind) {
   const p = ed.phrases[ed.selPhrase];
-  if (!p) { note(t("dj.select_phrase"), "soft"); return; }
+  if (!p) { djHint(t("dj.select_phrase")); return; }
   djPush(ed);
   p.kind = kind;
   djTouched(ed, "phrases");
@@ -2689,7 +2795,7 @@ function djSetPhraseKind(ed, kind) {
 function djDeletePhrase(ed) {
   if (djPreviewBlocked(ed)) return;
   const i = ed.selPhrase, p = ed.phrases[i];
-  if (!p) { note(t("dj.select_phrase"), "soft"); return; }
+  if (!p) { djHint(t("dj.select_phrase")); return; }
   djPush(ed);
   const prev = ed.phrases[i - 1], next = ed.phrases[i + 1];
   if (prev && Math.abs(prev.end - p.start) < 0.01) prev.end = p.end;
@@ -2713,10 +2819,13 @@ function djRenderAll(ed) {
   djRenderChrome(ed); djRenderPads(ed); djRenderTools(ed); djRenderSide(ed);
 }
 
+// Analyse-Sperre, in den Reitern ueber den Werkzeugen und unter Info dasselbe Schloss.
+function djLockIcon(on) { return djIcon(on ? "lock" : "lock-open"); }
+
 function djRenderChrome(ed) {
   const prefs = djPrefs();
   djSyncCueBar(ed);
-  ed.root.querySelectorAll(".dj-mode").forEach(b => b.classList.toggle("on", b.dataset.mode === ed.mode));
+  ed.root.querySelectorAll(".dj-mode, .dj-modetab").forEach(b => b.classList.toggle("on", b.dataset.mode === ed.mode));
   ed.root.querySelectorAll(".dj-sidetab").forEach(b => b.classList.toggle("on", b.dataset.side === ed.side));
   ed.root.querySelector(".dj-q").classList.toggle("on", prefs.q);
   ed.root.querySelector('[data-dj="undo"]').disabled = !ed.undo.length;
@@ -2724,8 +2833,10 @@ function djRenderChrome(ed) {
   ed.root.querySelectorAll('.dj-lockbtn').forEach(lock => {
     const field = lock.dataset.field, on = !!(ed.locks && ed.locks[field]), name = t("dj.field_" + field);
     lock.classList.toggle("on", on);
-    lock.innerHTML = `${djIcon(on ? "shield-lock" : "shield")}<span>${esc(name)}</span>`;
+    lock.innerHTML = djLockIcon(on);
     lock.title = t(on ? "dj.analysis_lock_on" : "dj.analysis_lock_off", {field: name});
+    lock.setAttribute("aria-label", lock.title);
+    lock.setAttribute("aria-pressed", String(on));
   });
   djSyncPlayIcon(ed);
 }
@@ -2911,19 +3022,23 @@ function djRampTools(ed, i) {
   const startEnd = `${djToolBtn("rampstart", esc(t("dj.ramp_start_short")), t("dj.ramp_start_title"))}
     ${djToolBtn("rampend", esc(t("dj.ramp_end_short")), t(open ? "dj.ramp_end_open_title" : "dj.ramp_end_title"), {cls: open ? "on" : ""})}`;
   const icon = djIcon("chart-no-axes-column-increasing");
+  const any = ed.segs.some((s, j) => djIsRamp(ed, j));
+  const measure = djToolBtn("rampsmeasure", `${djIcon("trending-up")} ${esc(t(ed.rampFitBusy ? "dj.ramps_busy" : "dj.ramps_measure"))}`,
+    t("dj.ramps_measure_title"), {cls: "wide", attrs: any && !ed.rampFitBusy ? "" : "disabled"});
   if (!ramp) {
     return `<div class="dj-ramp${open ? " open" : ""}"><span class="dj-ramplabel">${icon} ${esc(t("dj.ramp"))}</span>
-      ${startEnd}${open ? `<span class="dj-ramphint">${esc(t("dj.ramp_hint_open"))}</span>` : ""}</div>`;
+      ${startEnd}${open ? `<span class="dj-ramphint">${esc(t("dj.ramp_hint_open"))}</span>` : ""}
+      <span class="dj-spacer"></span>${measure}</div>`;
   }
   const [lo, hi] = djRampBeatLimits(ed, i);
   const beats = ed.segs[i].ramp.beats;
   const anchors = djRampAnchors(ed.segs[i], ed.segs[i + 1]).length;
   const own = djRampAnchors(ed.segs[i], ed.segs[i + 1]).filter(djAnchorManual).length;
   const endBeat = djRampEndBeat(ed, i);
-  const from = djFmtBpm(ed.segs[i - 1].bpm), to = djFmtBpm(ed.segs[i + 1].bpm);
+  const [bpm0, bpm1] = djRampBpms(ed, i), from = djFmtBpm(bpm0), to = djFmtBpm(bpm1);
   const short = bpm => djFmtDec(Math.round(bpm * 100) / 100);
   return `<div class="dj-ramp on">
-    <span class="dj-ramplabel" title="${esc(t("dj.ramp_label_title", {from, to}))}">${icon} ${esc(t("dj.ramp_from_to", {from: short(ed.segs[i - 1].bpm), to: short(ed.segs[i + 1].bpm)}))}</span>
+    <span class="dj-ramplabel" title="${esc(t("dj.ramp_label_title", {from, to}))}">${icon} ${esc(t("dj.ramp_from_to", {from: short(bpm0), to: short(bpm1)}))}</span>
     ${djSegRow(`${djToolBtn("rampinsert", djIcon("diamond-plus"), t("dj.ramp_insert_title"), {attrs: beats + 1 > hi ? "disabled" : ""})}
       ${djToolBtn("rampremove", djIcon("diamond-minus"), t("dj.ramp_remove_title"), {attrs: beats - 1 < Math.max(1, lo) ? "disabled" : ""})}`)}
     ${djSegRow(`${djToolBtn("rampcount", djIcon("minus"), t("dj.ramp_fewer"), {attrs: `data-d="-1" ${beats - 1 < Math.max(1, lo) ? "disabled" : ""}`})}
@@ -3032,10 +3147,10 @@ function djCueRow(ed, cue, letter) {
   </div>`;
 }
 
+// Herkunft laut Server (origin): eine blosse Messung heisst "Eigene Analyse", nicht "Bearbeitet".
 function djSourceLabel(field, ed) {
-  if (ed.edited[field]) return t("dj.source_edited");
-  const src = ed.src[field];
-  return src ? t("dj.source_" + src) : t("dj.source_none");
+  const from = ed.origin[field];
+  return t(from ? `dj.source_${from}${from === "edited" ? "" : "_own"}` : "dj.source_none");
 }
 
 // Memory-Liste (Hoechstzahl Plaetze); ihre Hoehe bestimmt die der ganzen Seitenleiste.
@@ -3149,7 +3264,7 @@ function djPreviewEndBtnHtml() {
 
 // Auto Cue hat Cues fuer einen Track, der schon welche hat (ed.autocue): dieselbe
 // Vorschau wie bei Rekordbox. Sicherheit und Hinweise stehen hier bewusst nicht
-// (Nutzervorgabe), nur in logs/autocue.log.
+// (Nutzervorgabe), nur in logs/autocue.log und in der Historie (djShowHistory()).
 function djRenderAutoCueBanner(ed) {
   const el = ed.root.querySelector(".dj-acbanner"), ac = ed.autocue;
   el.hidden = !ac || !!(ed.preview && ed.preview.kind === "rekordbox");
@@ -3210,9 +3325,7 @@ function djPreviewStand(pv) { return pv.side === pv.kind ? pv.alt : pv.saved; }
 function djPreviewState(saved, data, fields) {
   const out = {...saved};
   if (fields.includes("grid")) {
-    const segs = data.grid.segments || djSegmentsFromBeats(data.grid.beats || []);
-    for (const s of segs) if (s.ramp) s.ramp = djRampFromServer(s.ramp);
-    out.segs = JSON.stringify(segs);
+    out.segs = JSON.stringify(djSegsFromServer(data.grid));
   }
   if (fields.includes("phrases")) {
     out.phrases = JSON.stringify((data.phrases.items || []).map(p => ({start: p.start, end: p.end, kind: p.kind, num: p.num || 0})));
@@ -3272,6 +3385,7 @@ function djApplyAutoCue(ed, cues) {
   ed.cues = cues;
   ed.selCue = null;
   ed.autocueCues = cues.map(c => ({...c}));
+  ed.autocueApplied = true;
   ed.autocue = null;
   djTouched(ed, "cues");
   if (AUTOCUE_PROPOSALS.delete(ed.path)) render();
@@ -3298,7 +3412,7 @@ function djPreviewNoteClear(ed) {
 // Waehrend der Vorschau erlaubt: Abspielen, Springen, Zoomen, Loops, Ansicht.
 const DJ_PREVIEW_ACTIONS = new Set(["toggle", "jump", "prevcue", "nextcue", "zoomin", "zoomout", "mode", "side",
   "q", "loopin", "loopout", "looplen", "loopexit", "cuejump", "tempomark", "memorynav", "metro", "gridscope",
-  "rbpreview", "rbpreviewend"]);
+  "rbpreview", "rbpreviewend", "shortcuts"]);
 
 // Eine Abgleich-Aktion ausfuehren. Der Server antwortet mit dem neuen Stand des
 // Tracks, Rueckgaengig beginnt danach von vorn.
@@ -3338,7 +3452,7 @@ async function djRbUpdate(ed) {
   if (((ed.rb && ed.rb.pending) || []).includes("tags")) fields.push("tags");
   // Eigene Acapella-Analyse (Vocal-Leiste), die Rekordbox noch nicht hat.
   if (((ed.rb && ed.rb.pending) || []).includes("vocals")) fields.push("vocals");
-  if (!fields.length) { note(t("dj.rb_nothing"), "soft"); return; }
+  if (!fields.length) { djHint(t("dj.rb_nothing")); return; }
   const changed = (ed.rb && ed.rb.changed) || [];
   const names = fields.map(f => t("dj.field_" + f)).join(", ");
   const warn = changed.length ? " " + t("dj.rb_update_overwrites", {fields: changed.map(f => t("dj.field_" + f)).join(", ")}) : "";
@@ -3396,56 +3510,367 @@ function djSetCueColor(ed, id, rgb) {
   djTouched(ed, "cues");
 }
 
-// Vocal-Leiste im Reiter Info: Herkunft, Analysieren/Neu analysieren, Verwerfen.
-function djVocalsInfoHTML(ed) {
+// ── Reiter Info ─────────────────────────────────────────
+// Oben das Tempo, darunter je Bereich eine Zeile: Herkunft und Umfang, rechts die Aktionen dazu.
+
+function djInfoCount(key, count) { return t(count === 1 ? key + "_one" : key, {count}).replace(/ /g, "\u00a0"); }
+
+function djInfoBtn(action, icon, title, {attrs = "", cls = ""} = {}) {
+  return `<button class="dj-infobtn${cls ? " " + cls : ""}" data-dj="${action}" ${attrs} title="${esc(title)}" aria-label="${esc(title)}">${icon}</button>`;
+}
+
+// parts: Texte der zweiten Zeile, warn: Warnsymbol dahinter (HTML, Erklaerung als Tooltip).
+function djInfoRow(icon, name, parts, buttons = "", {warn = "", title = ""} = {}) {
+  return `<div class="dj-inforow2">
+      <span class="dj-infoicon">${icon}</span>
+      <div${title ? ` title="${esc(title)}"` : ""}><b>${esc(name)}</b><span>${esc(parts.filter(Boolean).join(" · "))}${warn}</span></div>
+      ${buttons}
+    </div>`;
+}
+
+// Tempo des Grids als Folge (103 → 128), ab vier Tempi als Spanne. Daneben, ob der BPM-Tag passt.
+function djInfoTempoHTML(ed) {
+  const fmt = v => djFmtDec(Math.round(v * 100) / 100);
+  const bp = Number(ed.r.bp) || 0, seq = ed.tempoSeq || [];
+  const grid = !ed.segs.length ? "" : seq.length > 3 ? `${fmt(Math.min(...seq))} – ${fmt(Math.max(...seq))}`
+    : seq.length ? seq.map(fmt).join(" → ") : fmt(ed.tempoMain || ed.segs[0].bpm);
+  const off = !!grid && bpmGridOff(bp, ed.tempoSpan, ed.tempoMain, seq);
+  const sub = !grid ? t(bp ? "dj.info_bpm_tag_only" : "dj.info_bpm_unknown")
+    : bp ? t("dj.info_bpm_tag", {bpm: fmt(bp)}) : t("dj.info_bpm_no_tag");
+  return `<div class="dj-infotempo"><div><b>${grid || (bp ? fmt(bp) : "–")}</b> ${esc(t("field.bpm"))}</div>
+      <span${off ? ' class="warn"' : ""}>${off ? djIcon("triangle-alert") : ""}${esc(sub)}</span></div>`;
+}
+
+// Herkunft eines Felds. In der Vorschau steht dort der andere Stand, nicht der eigene.
+function djInfoOrigin(ed, field) {
+  const key = field === "grid" ? "segs" : field, pv = ed.preview;
+  if (pv && pv.side && pv.saved && djState(ed)[key] !== pv.saved[key]) return t("dj.info_preview");
+  return djSourceLabel(field, ed);
+}
+
+function djInfoVocalsHTML(ed) {
   const v = ed.vocals;
   if (!v || v.source === "off") return "";
-  const measured = v.origin === "tracktab";
-  return `<div class="dj-inforow"><span>${esc(t("vocals.field"))}</span><b>${esc(djVocalsText(ed))}</b>
-      ${measured && v.source === "rekordbox" ? `<button class="dj-link" data-dj="vocalsdiscard" title="${esc(t("vocals.discard_title"))}">${esc(t("vocals.discard"))}</button>` : ""}
-    </div>
-    ${djVocalsMeasurable() ? `<button class="dj-addrow" data-dj="vocals"${ed.vocalsBusy || DJ_VOCALS_WATCH ? " disabled" : ""} title="${
-      esc(t("vocals.analyse_title"))}">${djIcon("mic-vocal")} ${esc(t(measured ? "vocals.analyse_again" : "vocals.analyse"))}</button>` : ""}`;
+  const own = v.origin === "tracktab";
+  const text = ed.vocalsBusy ? t("vocals.state_running") : own ? t("dj.source_tracktab_own")
+    : v.origin === "rekordbox" ? t("vocals.state_rekordbox") : t("vocals.state_none");
+  // Eigene Analyse loeschen: blass, solange es keine gibt. Ohne Stem-Modell und ohne eigene ganz weg.
+  const discard = own || djVocalsMeasurable() ? djInfoBtn("vocalsdiscard", djIcon("trash"),
+    t(!own ? "vocals.discard_none" : v.rb_has && v.source === "rekordbox" ? "vocals.discard_title" : "vocals.discard_only"), djInfoOff(!own)) : DJ_INFO_GAP;
+  const measure = djVocalsMeasurable() ? djInfoBtn("vocals", djIcon("refresh-cw"),
+    `${t(own ? "vocals.analyse_again" : "vocals.analyse")}\n${t("vocals.analyse_title")}`,
+    {attrs: ed.vocalsBusy || DJ_VOCALS_WATCH ? "disabled" : ""}) : "";
+  return djInfoRow(ICONS.analyseVocals, t("vocals.field"), [text, own && v.stale && !ed.vocalsBusy ? t("dj.info_stale") : ""],
+    discard + (measure || DJ_INFO_GAP) + DJ_INFO_GAP, {title: djVocalsText(ed)});
+}
+
+// Drei feste Spalten je Zeile (Zuruecksetzen, Analysieren, Schloss): wo es eins davon nicht
+// gibt, steht ein Platzhalter.
+const DJ_INFO_GAP = '<span class="dj-infogap"></span>';
+// Blass, aber klickbar: der Tooltip nennt den Grund (gesperrte Knoepfe haben keinen).
+function djInfoOff(off, attrs = "") { return off ? {attrs: `${attrs} aria-disabled="true"`, cls: "off"} : {attrs}; }
+
+// Zuruecksetzen eines Felds: moeglich nur, wo es etwas aendert -- eine blosse Messung ist schon
+// die Quelle. Ohne Quelle dahinter (src leer) bleibt danach nichts uebrig: das ist Loeschen.
+function djResetInfo(ed, f) {
+  const src = ed.src[f], field = t("dj.field_" + f);
+  const filled = !!(f === "grid" ? ed.segs : ed[f]).length;
+  const can = !!ed.edited[f] && (src ? !(ed.origin[f] === "tracktab" && src === "tracktab") : filled);
+  const source = src ? t(`dj.source_${src}_own`) : "";
+  return {can, src, title: src ? t(can ? "dj.info_reset" : "dj.info_reset_none", {field, source})
+    : t(can ? "dj.info_delete" : "dj.info_delete_none", {field})};
 }
 
 function djInfoHTML(ed) {
-  const seg = ed.segs.length ? ed.segs[djSegIndexAt(ed, djPos(ed))] : null;
-  const row = (field, label) => `<div class="dj-inforow">
-      <span>${esc(label)}</span><b>${esc(djSourceLabel(field, ed))}</b>
-      ${ed.edited[field] ? `<button class="dj-link" data-dj="reset" data-field="${field}">${esc(t("dj.reset"))}</button>` : ""}
-    </div>`;
+  // Immer da, sonst blass (Nutzervorgabe): die Zeilen springen nicht.
+  const reset = f => {
+    const {can, src, title} = djResetInfo(ed, f);
+    return djInfoBtn("reset", djIcon(src ? "undo-2" : "trash"), title, djInfoOff(!can, `data-field="${f}"`));
+  };
+  // Gesperrt bleibt der Knopf klickbar: djMeasure() sagt dann, warum nichts passiert.
+  const tools = (f, label) => reset(f)
+    + (PHRASES_AVAILABLE ? djInfoBtn("measure", djIcon("refresh-cw"), t(ed.locks[f] ? "dj.analysis_locked" : label),
+      {attrs: `data-what="${f}"`, cls: ed.locks[f] ? "off" : ""}) : DJ_INFO_GAP)
+    + djInfoBtn("analysislock", djLockIcon(ed.locks[f]),
+      t(ed.locks[f] ? "dj.analysis_lock_on" : "dj.analysis_lock_off", {field: t("dj.field_" + f)}),
+      {attrs: `data-field="${f}" aria-pressed="${ed.locks[f]}"`, cls: ed.locks[f] ? "on" : ""});
+  const ramps = ed.segs.filter((s, i) => djIsRamp(ed, i)).length, changes = (ed.tempoSeq || []).length - 1;
+  const hot = ed.cues.filter(c => c.kind === "hot").length, memory = ed.cues.length - hot;
+  // Anzahlen bleiben beisammen (geschuetzte Leerzeichen, auch djInfoCount()), umbrochen wird nur davor.
+  const autocue = AUTOCUE_AVAILABLE ? djInfoBtn("autocue", djIcon("square-sparkles"), `${t("dj.autocue")} — ${t("dj.autocue_title")}`,
+    {attrs: ed.autocueBusy ? "disabled" : ""}) : DJ_INFO_GAP;
+  const unsure = ed.uncertain && ed.origin.phrases === "tracktab" && ed.phrases.length
+    ? ` <span class="warn" role="img" data-tip-now="" title="${esc(t("dj.uncertain"))}" aria-label="${esc(t("dj.uncertain"))}">${djIcon("triangle-alert")}</span>` : "";
   return `<div class="dj-info">
-    ${row("grid", t("dj.field_grid"))}
-    ${row("phrases", t("dj.field_phrases"))}
-    ${row("cues", t("dj.field_cues"))}
-    ${ed.uncertain && !ed.edited.phrases ? `<div class="dj-note">${esc(t("dj.uncertain"))}</div>` : ""}
-    ${seg ? `<div class="dj-inforow"><span>${esc(t("dj.grid_bpm"))}</span><b>${djFmtBpm(seg.bpm)}</b></div>` : ""}
-    ${ed.r.bp ? `<div class="dj-inforow"><span>${esc(t("dj.tag_bpm"))}</span><b>${esc(String(ed.r.bp))}</b></div>` : ""}
-    ${["grid", "phrases"].map(f => `<div class="dj-inforow">
-      <span>${esc(t("dj.analysis_lock", {field: t("dj.field_" + f)}))}</span><b>${esc(t(ed.locks[f] ? "dj.analysis_lock_active" : "dj.analysis_lock_inactive"))}</b>
-      <button class="dj-link" data-dj="analysislock" data-field="${f}">${esc(t(ed.locks[f] ? "dj.analysis_lock_release" : "dj.analysis_lock_set"))}</button>
-    </div>`).join("")}
-    ${PHRASES_AVAILABLE ? [["grid", ICONS.analyseGrid, "bulk.dj_grid"], ["phrases", ICONS.analysePhrases, "bulk.dj_phrases"], ["both", ICONS.analyseBoth, "dj.measure"]].map(([what, icon, label]) => {
-      const off = what === "both" ? ed.locks.grid && ed.locks.phrases : ed.locks[what];
-      return `<button class="dj-addrow" data-dj="measure" data-what="${what}"${off ? ` disabled title="${esc(t("dj.analysis_locked"))}"` : ""}>${icon} ${esc(t(label))}</button>`;
-    }).join("") : ""}
-    ${djVocalsInfoHTML(ed)}
-    ${AUTOCUE_AVAILABLE ? `<button class="dj-addrow" data-dj="autocue"${ed.autocueBusy ? " disabled" : ""} title="${
-      esc(t("dj.autocue_title"))}">${djIcon("square-sparkles")} ${esc(t("dj.autocue"))}</button>` : ""}
-    <div class="dj-note">${esc(t("dj.storage_note"))}</div>
-    <div class="dj-keys">
-      ${[["Space", "dj.key_play"], [djKeyName(DJ_FN_KEYS.cue), "dj.key_cue"], [djKeyName(DJ_FN_KEYS.memory), "dj.key_memory"], [djKeyName(DJ_FN_KEYS.cut), "dj.key_cut"], ["1–8", "dj.key_hot"], ["⇧ 1–8", "dj.key_hot_delete"],
-         [djKeyName("KeyQ") + "–" + djKeyName("KeyP"), "dj.key_loops"],
-         ["← →", "dj.key_jump"], [djJumpKeys().map(([k]) => djKeyName(k)).join(" ") + " + ← →", "dj.key_jumps"], ["⇧ ← →", "dj.key_jump_bar"],
-         [djKeyName(DJ_FN_KEYS.tap), "dj.key_tap"], ["+ −", "dj.key_zoom"], ["⌘Z", "dj.key_undo"], ["⌫", "dj.key_delete"], ["⌥", "dj.key_alt"]]
-        .map(([k, label]) => `<div><kbd>${esc(k)}</kbd><span>${esc(t(label))}</span></div>`).join("")}
-    </div>
+    ${djInfoTempoHTML(ed)}
+    ${djInfoRow(ICONS.analyseGrid, t("dj.field_grid"), ed.segs.length
+      ? [djInfoOrigin(ed, "grid"), ramps ? djInfoCount("dj.info_ramps", ramps) : changes > 0 ? djInfoCount("dj.info_changes", changes) : ""]
+      : [t("vocals.state_none")], tools("grid", "bulk.dj_grid"))}
+    ${djInfoRow(ICONS.analysePhrases, t("dj.field_phrases"), ed.phrases.length
+      ? [djInfoOrigin(ed, "phrases"), djInfoCount("dj.info_phrases", ed.phrases.length)]
+      : [t("vocals.state_none")], tools("phrases", "bulk.dj_phrases"), {warn: unsure})}
+    ${djInfoVocalsHTML(ed)}
+    ${djInfoRow(djIcon("bookmark"), t("dj.field_cues"), ed.cues.length
+      ? [djInfoOrigin(ed, "cues"), t("dj.info_cues", {hot, memory}).replace(/ /g, "\u00a0")] : [t("dj.info_no_cues")], reset("cues") + autocue + DJ_INFO_GAP)}
+    ${djAnalyseBtnHTML(ed)}
   </div>`;
+}
+
+// Schritte von "Analysieren" in ihrer Reihenfolge (Nutzervorgabe), nur was eingerichtet ist.
+// off: gesperrt, wird ausgelassen.
+function djAnalyseSteps(ed) {
+  return [
+    PHRASES_AVAILABLE && {id: "grid", icon: ICONS.analyseGrid, name: t("dj.field_grid"), off: ed.locks.grid},
+    PHRASES_AVAILABLE && {id: "phrases", icon: ICONS.analysePhrases, name: t("dj.field_phrases"), off: ed.locks.phrases},
+    djVocalsMeasurable() && {id: "vocals", icon: ICONS.analyseVocals, name: t("vocals.field")},
+    AUTOCUE_AVAILABLE && {id: "autocue", icon: djIcon("square-sparkles"), name: t("dj.autocue")},
+  ].filter(Boolean);
+}
+
+// Ein Knopf fuer alles, seine Icons sind die Schritte. Laeuft er, ist der aktuelle hervorgehoben.
+function djAnalyseBtnHTML(ed) {
+  const steps = djAnalyseSteps(ed);
+  if (!steps.length) return "";
+  const run = DJ_ANALYSE && DJ_ANALYSE.path === ed.path ? DJ_ANALYSE : null;
+  const names = off => steps.filter(s => !!s.off === off).map(s => s.name).join(", ");
+  const title = !names(false) ? t("dj.analysis_locked")
+    : `${t("dj.analyse_all_title", {steps: names(false)})}${names(true) ? " " + t("dj.analyse_all_locked", {steps: names(true)}) : ""}`;
+  const icons = steps.map(s => `<span class="${run && run.steps.includes(s.id) ? "now" : s.off || run ? "off" : ""}">${s.icon}</span>`).join("");
+  return `<div class="dj-infoacts"><button class="dj-btn${!run && !ed.segs.length && !ed.phrases.length && names(false) ? " on" : ""}${run ? " running" : ""}" data-dj="analyseall" title="${
+    esc(title)}"${DJ_ANALYSE || !names(false) ? " disabled" : ""}><span class="dj-steps">${icons}</span>${esc(t(run ? "dj.ramps_busy" : "vocals.ask_start"))}</button></div>`;
+}
+
+// ── Historie eines Tracks (/api/dj-history, app/djhistory.py) ──
+// Der Server liefert nur Daten, Texte entstehen hier: djHistoryEntry() -> {title, lines, more},
+// dieselben Angaben fuer Anzeige und "Kopieren".
+
+function djHistoryCueName(c) {
+  const spot = c.slot ? t("autocue.note_hot", {letter: "ABCDEFGH"[c.slot - 1]}) : t("dj.history_memory");
+  return c.name ? t("dj.history_cue", {cue: spot, name: c.name}) : spot;
+}
+
+// Entfernte und neue Cues zu Aenderungen paaren: Hot Cue ueber den Platz, Memory Cue ueber
+// dieselbe Stelle, sonst ueber den Namen.
+function djHistoryCueLines(ch) {
+  const added = (ch.added || []).slice(), pairs = [], removed = [];
+  const take = test => { const i = added.findIndex(test); return i < 0 ? null : added.splice(i, 1)[0]; };
+  for (const old of ch.removed || []) {
+    const hit = old.slot ? take(c => c.slot === old.slot)
+      : take(c => !c.slot && Math.abs(c.at - old.at) < 0.002) || (old.name && take(c => !c.slot && c.name === old.name));
+    if (hit) pairs.push([old, hit]); else removed.push(old);
+  }
+  const loop = c => (c.loop == null ? t("dj.history_loop_none") : t("dj.loop_until", {time: djFmt(c.loop)}));
+  const lines = [];
+  for (const [old, c] of pairs) {
+    const parts = [];
+    if (old.at !== c.at) parts.push(`${djFmt(old.at)} → ${djFmt(c.at)}`);
+    if (old.name !== c.name) parts.push(t("dj.history_name", {old: old.name || "–", name: c.name || "–"}));
+    if (old.loop !== c.loop || !old.active !== !c.active) parts.push(loop(c) + (c.active ? ` (${t("dj.history_loop_active")})` : ""));
+    if (String(old.color) !== String(c.color)) parts.push(t("dj.history_color"));
+    lines.push([c.slot, c.at, `${djHistoryCueName(old)}: ${parts.join(", ")}`]);
+  }
+  for (const c of added) lines.push([c.slot, c.at, t("dj.history_cue_added", {cue: djHistoryCueName(c), time: djFmt(c.at)})
+    + (c.loop == null ? "" : `, ${loop(c)}`)]);
+  for (const c of removed) lines.push([c.slot, c.at, t("dj.history_cue_removed", {cue: djHistoryCueName(c), time: djFmt(c.at)})]);
+  return lines.sort((a, b) => (a[0] || 9) - (b[0] || 9) || a[1] - b[1]).map(l => l[2]);
+}
+
+function djHistoryGrid(g) {
+  if (!g) return "–";
+  return g.bpm.map(djFmtBpm).join(" → ") + " BPM" + (g.ramps ? `, ${t("dj.history_ramps", {count: g.ramps})}` : "");
+}
+
+function djHistoryChanges(changes) {
+  const lines = [], more = [];
+  const from = (a, b) => (a && a !== b ? `${a} → ${b}` : b);
+  if (changes.grid) {
+    const {before, after, reset} = changes.grid;
+    lines.push(`${t("dj.field_grid")}: ` + (reset ? t("dj.history_reset")
+      : from(before && djHistoryGrid(before), djHistoryGrid(after))
+        + (before && after && before.start !== after.start ? `, ${t("dj.history_grid_start", {old: djFmt(before.start), time: djFmt(after.start)})}` : "")));
+  }
+  if (changes.phrases) {
+    const {before, after, reset} = changes.phrases;
+    lines.push(`${t("dj.field_phrases")}: ` + (reset ? t("dj.history_reset")
+      : from(before == null ? "" : String(before), String(after))));
+  }
+  if (changes.cues) {
+    const c = changes.cues;
+    lines.push(`${t("dj.field_cues")}: ` + (c.reset ? t("dj.history_reset") : t("autocue.counts", {hot: c.hot, memory: c.memory})));
+    more.push(...djHistoryCueLines(c));
+  }
+  return {lines, more};
+}
+
+const DJ_HISTORY_OUTCOMES = ["saved", "proposed", "unchanged", "preview", "none", "badgrid"];
+const DJ_HISTORY_MEASURED = ["done", "none", "locked", "skipped", "error"];
+
+function djHistoryEntry(e) {
+  const fields = list => (list || []).map(f => t("dj.field_" + f)).join(", ");
+  if (e.event === "edit" || e.event === "autocue_apply") {
+    return {title: t(e.event === "edit" ? "dj.history_edit" : "dj.history_autocue_apply")
+      + (e.saves > 1 ? ` (${t("dj.history_saves", {count: e.saves})})` : ""), ...djHistoryChanges(e.changes || {})};
+  }
+  if (e.event === "autocue") {
+    const known = DJ_HISTORY_OUTCOMES.includes(e.outcome);
+    return {title: known ? t("dj.history_autocue_" + e.outcome, {count: e.cues}) : `Auto Cue: ${e.outcome}`,
+      lines: [...(e.reasons || []), ...autocueNoteLines(e.notes)],
+      more: (e.checks || []).map(c => t(c.level === "missing" ? "dj.history_check_missing" : "dj.history_check",
+        {role: autocueRoleName(c.role), conf: Math.round((c.confidence || 0) * 100), limit: Math.round((c.limit || 0) * 100)}))
+        .concat(e.model ? [t("dj.history_model", {model: e.model})] : [])};
+  }
+  if (e.event === "autocue_discard") return {title: t("dj.history_autocue_discard"), lines: [], more: []};
+  if (e.event === "lock") {
+    return {title: t("dj.history_lock"), more: [], lines: Object.entries(e.locks || {}).map(([f, on]) =>
+      `${t("dj.field_" + f)}: ${t(on ? "dj.history_locked" : "dj.history_unlocked")}`)};
+  }
+  if (e.event === "measure") {
+    const what = fields(e.fields || (e.what === "both" ? ["grid", "phrases"] : [e.what]));
+    const lines = [];
+    if (e.grid) lines.push(`${t("dj.field_grid")}: ${djHistoryGrid(e.grid)}`);
+    if (e.phrases != null) lines.push(`${t("dj.field_phrases")}: ${e.phrases}`);
+    if (e.no_tempo) lines.push(t("dj.history_no_tempo"));
+    if (e.uncertain) lines.push(t("dj.uncertain"));
+    if (e.status === "done" && !e.applied) lines.push(t("dj.history_not_applied"));
+    if (e.error) lines.push(e.error);
+    return {title: t("dj.history_measure_" + (DJ_HISTORY_MEASURED.includes(e.status) ? e.status : "none"), {fields: what}), lines, more: []};
+  }
+  // Aenderungsprotokoll: Name wie in der Statistik. Bei Rekordbox-Aktionen sind es Feldnamen.
+  const known = String(e.detail || "").split(",").filter(Boolean);
+  const own = known.length && known.every(f => ["grid", "phrases", "cues", "tags", "vocals"].includes(f));
+  const key = statsActionKey(e.action), name = t(key);
+  return {title: name === key ? e.action : name, lines: e.detail ? [own ? fields(known) : e.detail] : [], more: []};
+}
+
+function djHistoryWhen(e) {
+  const at = new Date(e.time.replace(" ", "T")), since = e.since && new Date(e.since.replace(" ", "T"));
+  const clock = d => d.toLocaleTimeString(LANG, {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+  return {day: at.toLocaleDateString(LANG, {weekday: "short", day: "2-digit", month: "2-digit", year: "numeric"}),
+    time: since ? `${clock(since)} – ${clock(at)}` : clock(at)};
+}
+
+// Heutiger Stand: gilt auch fuer alles, was vor dem ersten Eintrag der Historie entstanden ist.
+function djHistoryState(ed, state) {
+  const when = ts => new Date(ts * 1000).toLocaleString(LANG, {dateStyle: "medium", timeStyle: "short"});
+  const rows = ["grid", "phrases", "cues"].map(f => [t("dj.field_" + f), djSourceLabel(f, ed)]);
+  const a = state.analysis;
+  if (a) {
+    const origin = f => (a[f] ? `${t("dj.field_" + f)} ${t(a[f] === "rekordbox" ? "dj.source_tracktab_rb_own" : "dj.history_measured")}` : "");
+    rows.push([t("dj.history_state_analysis"), [when(a.ts), origin("grid"), origin("phrases")].filter(Boolean).join(" · ")]);
+  }
+  if (state.edited && state.edited.fields.length) rows.push([t("dj.history_state_edited"), when(state.edited.ts)]);
+  if (state.rekordbox) rows.push([t("dj.history_state_rekordbox"), when(state.rekordbox.ts)]);
+  if (state.vocals) rows.push([t("dj.history_state_vocals"), when(state.vocals.ts)]);
+  return rows;
+}
+
+async function djFetchHistory(path, sources) {
+  const res = await fetch("/api/dj-history?path=" + encodeURIComponent(path) + (sources ? "&sources=1" : ""));
+  const data = await res.json();
+  if (!res.ok || !data.ok) throw new Error(data.error || String(res.status));
+  return data;
+}
+
+async function djShowHistory(ed) {
+  let data;
+  try {
+    await djSave(ed);                  // die letzte Bearbeitung soll schon drinstehen
+    data = await djFetchHistory(ed.path);
+  } catch (err) { note(t("error.generic", {error: err.message}), true); return; }
+  if (!ed.closed) djOpenHistory(ed, data);
+}
+
+// Aus dem Zeilenmenue. Ohne Editor weiss nur der Server (sources), woher Beatgrid, Phrasen
+// und Cues kommen; der offene Track nimmt djShowHistory() (speichert vorher).
+async function djShowRowHistory(r) {
+  if (DJ && !DJ.closed && DJ.path === r.p && DJ.loaded) { djShowHistory(DJ); return; }
+  try {
+    const data = await djFetchHistory(r.p, true);
+    djOpenHistory({r, path: r.p, origin: data.sources}, data);
+  } catch (err) { note(t("error.generic", {error: err.message}), true); }
+}
+
+// ed: DJ-Editor oder das Noetigste davon {r, path, origin}.
+function djOpenHistory(ed, data) {
+  const ov = document.getElementById("djHistoryOverlay");
+  const rows = djHistoryState(ed, data.state || {});
+  const items = data.entries.map(e => ({...djHistoryWhen(e), ...djHistoryEntry(e)}));
+  document.getElementById("djHistoryTrack").textContent = displayName(ed.r);
+  document.getElementById("djHistoryState").innerHTML =
+    rows.map(([k, v]) => `<div class="dj-inforow"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("");
+  let day = "";
+  document.getElementById("djHistoryItems").innerHTML = items.map(it => {
+    const head = it.day === day ? "" : `<h4>${esc(it.day)}</h4>`;
+    day = it.day;
+    const list = lines => lines.map(l => `<div>${esc(l)}</div>`).join("");
+    return `${head}<div class="djhist-item"><time>${esc(it.time)}</time><div><b>${esc(it.title)}</b>${list(it.lines)}${
+      it.more.length ? `<details><summary>${esc(t("dj.history_details", {count: it.more.length}))}</summary>${list(it.more)}</details>` : ""}</div></div>`;
+  }).join("") || `<p class="djhist-empty">${esc(t("dj.history_empty"))}</p>`;
+  document.getElementById("djHistoryNote").textContent = t("dj.history_note")
+    + (data.more ? " " + t("dj.history_more", {count: data.more}) : "");
+  document.getElementById("djHistoryCopy").onclick = async () => {
+    const text = [displayName(ed.r), ed.path, "", ...rows.map(r => r.join(": ")), "",
+      ...items.map(it => [`${it.day} ${it.time}  ${it.title}`, ...it.lines.concat(it.more).map(l => "    " + l)].join("\n"))].join("\n");
+    try { await navigator.clipboard.writeText(text); note(t("dj.history_copied")); }
+    catch (err) { note(t("error.generic", {error: err.message}), true); }
+  };
+  document.getElementById("djHistoryLogs").onclick = async () => {
+    try {
+      const res = await (await fetch("/api/log-folder", {method: "POST"})).json();
+      if (!res.ok) throw new Error(res.error || t("error.unknown"));
+    } catch (err) { note(t("error.generic", {error: err.message}), true); }
+  };
+  const prev = document.onkeydown;
+  const close = () => { ov.style.display = "none"; document.onkeydown = prev; };
+  document.getElementById("djHistoryClose").onclick = close;
+  document.onkeydown = ev => { if (ev.key === "Escape") { ev.stopImmediatePropagation(); close(); } };
+  ov.style.display = "flex";
+  document.getElementById("djHistoryItems").scrollTop = 0;
+}
+
+// ── Tastenkuerzel (Knopf mit der Tastatur neben Q) ──────
+// Beschriftung nach dem gewaehlten Layout. rows: [Tasten, Text], caps: Tastenreihe mit Wert darunter.
+// Neue Taste im keydown-Haken unten = Zeile hier.
+function djShortcutGroups() {
+  const fn = name => djKeyName(DJ_FN_KEYS[name]);
+  return [
+    {title: "dj.keys_play", rows: [[[t("dj.keys_space")], "dj.key_play"], [["←", "→"], "dj.key_jump"], [["⇧", "← →"], "dj.key_jump_bar"],
+      [["⌥", "← →"], "dj.key_tempomark"]]},
+    {title: "dj.keys_cues", rows: [[[fn("cue")], "dj.key_cue"], [["1–8"], "dj.key_hot"], [["⇧", "1–8"], "dj.key_hot_delete"],
+      [[fn("memory")], "dj.key_memory"]]},
+    {title: "dj.keys_jumps", note: "dj.key_jumps", caps: djJumpKeys().map(([k, n]) => [djKeyName(k), String(n)])},
+    {title: "dj.keys_loops", note: "dj.key_loops", caps: djLoopKeys().map(([k, n]) => [djKeyName(k), djLoopLabel(n)])},
+    {title: "dj.keys_edit", rows: [[[fn("cut")], "dj.key_cut"], [[fn("tap")], "dj.key_tap"], [["⌫"], "dj.key_delete"], [["⌥"], "dj.key_alt"]]},
+    {title: "dj.keys_general", rows: [[["⌘", "Z"], "dj.key_undo"], [["⇧", "⌘", "Z"], "dj.key_redo"], [["+", "−"], "dj.key_zoom"],
+      [["Esc"], "dj.key_preview_end"]]},
+  ];
+}
+
+function djShowShortcuts(ed) {
+  const ov = document.getElementById("djKeysOverlay");
+  if (ov.style.display === "flex") return;
+  djReleaseJump(ed);
+  const caps = list => list.map(k => `<kbd>${esc(k)}</kbd>`).join("");
+  document.getElementById("djKeysBody").innerHTML = djShortcutGroups().map(g => `<section${g.caps ? ' class="wide"' : ""}>
+      <h4>${esc(t(g.title))}</h4>
+      ${g.note ? `<p>${esc(t(g.note))}</p>` : ""}
+      ${g.caps ? `<div class="djkeys-caps">${g.caps.map(([k, n]) => `<span><kbd>${esc(k)}</kbd>${esc(n)}</span>`).join("")}</div>` : ""}
+      ${(g.rows || []).map(([keys, label]) => `<div class="djkeys-row"><span>${caps(keys)}</span><span>${esc(t(label))}</span></div>`).join("")}
+    </section>`).join("");
+  const closeBtn = document.getElementById("djKeysClose");
+  // Alle Tasten bleiben im Overlay: die Leertaste in app.js liefe sonst dahinter los.
+  // Ohne preventDefault(), damit Leertaste und Eingabe den Knopf ausloesen.
+  const onKey = ev => { ev.stopImmediatePropagation(); if (ev.key === "Escape") close(); };
+  const close = () => { ov.style.display = "none"; window.removeEventListener("keydown", onKey, true); };
+  closeBtn.onclick = close;
+  ov.onclick = ev => { if (ev.target === ov) close(); };
+  window.addEventListener("keydown", onKey, true);
+  ov.style.display = "flex";
+  closeBtn.focus();                  // sonst druckt die Leertaste noch einmal den Knopf dahinter
 }
 
 function djSetSide(ed, side) {
   ed.side = side;
-  djPrefs().side = side; djSavePrefs();
   djRenderChrome(ed);
   djRenderSide(ed);
 }
@@ -3453,8 +3878,9 @@ function djSetSide(ed, side) {
 function djSetMode(ed, mode) {
   ed.mode = mode;
   djPrefs().mode = mode; djSavePrefs();
-  if (mode === "phrase") djSetSide(ed, "phrases");
-  else if (mode === "cue" && ed.side === "phrases") djSetSide(ed, "memory");
+  // Beatgrid zeigt rechts Info, Phrasen die Phrasen, Beatjump/Loop laesst die Seitenleiste stehen (Nutzervorgabe).
+  if (mode === "grid") djSetSide(ed, "info");
+  else if (mode === "phrase") djSetSide(ed, "phrases");
   djRenderTools(ed);
   requestWavePaint();
 }
@@ -3520,7 +3946,8 @@ function djOnClick(ed, ev) {
     case "rampoff": djDissolveRamp(ed); break;
     case "rampcount": djRampCount(ed, Number(d.d)); break;
     case "rampanchor": djRampAnchorHere(ed); break;
-    case "rampfit": djRampFit(ed); break;
+    case "rampfit": if (djRampSeg(ed) >= 0) djRampFit(ed); break;
+    case "rampsmeasure": djRampFit(ed, -1, false, true); break;
     case "rampunpin": djRampDropAnchor(ed); break;
     case "rampinsert": djRampInsertBeat(ed); break;
     case "rampremove": djRampRemoveBeat(ed); break;
@@ -3532,7 +3959,9 @@ function djOnClick(ed, ev) {
       djTouched(ed, "grid");
       break;
     case "measure": djMeasure(ed, d.what || "both"); break;
+    case "analyseall": djAnalyseAll(ed); break;
     case "autocue": djAutoCue(ed); break;
+    case "shortcuts": djShowShortcuts(ed); break;
     case "vocals": djAnalyseVocals([ed.r], {ask: false}); break;
     case "vocalsdiscard": djDiscardVocals(ed); break;
     case "cut": djCutPhrase(ed, ev); break;
@@ -3579,8 +4008,40 @@ function djSelectPhrase(ed, i, jump) {
 
 async function djMeasure(ed, what) {
   const off = what === "both" ? ed.locks.grid && ed.locks.phrases : ed.locks[what];
-  if (off) { note(t("dj.analysis_locked"), "soft"); return; }
+  if (off) { djHint(t("dj.analysis_locked")); return; }
   await analysePhrases([ed.r], false, what);
+}
+
+// "Analysieren": Beatgrid, Phrasen, Vocals, Auto Cue nacheinander, jeder Schritt mit eigener
+// Meldung. Ein Schritt ohne Ergebnis haelt die naechsten nicht auf. Vocals nur, wenn keine
+// aktuelle eigene Messung da ist (rund 20 s, das Ergebnis waere dasselbe).
+async function djAnalyseAll(ed) {
+  const {path, r} = ed, steps = djAnalyseSteps(ed).filter(s => !s.off).map(s => s.id);
+  if (DJ_ANALYSE || !steps.length) return;
+  const show = ids => {
+    DJ_ANALYSE = ids && {path, steps: ids};
+    if (DJ && !DJ.closed && DJ.side === "info") djRenderSide(DJ);
+  };
+  const measure = steps.filter(s => s === "grid" || s === "phrases");
+  try {
+    if (measure.length) {
+      show(measure);
+      await analysePhrases([r], false, measure.length > 1 ? "both" : measure[0]);
+    }
+    if (steps.includes("vocals")) {
+      show(["vocals"]);
+      await djAnalyseVocals([r], {ask: false, force: false, quiet: steps.length > 1});
+    }
+    if (steps.includes("autocue")) {
+      show(["autocue"]);
+      // Inzwischen ein anderer Track offen: dann speichert der Server, wie bei der Sammelaktion
+      // (vorhandene Cues bleiben, dafuer gibt es einen Vorschlag).
+      if (DJ && !DJ.closed && DJ.path === path && DJ.loaded) await djAutoCue(DJ);
+      else await djBulkAutoCue([r], {ask: false});
+    }
+  } finally {
+    show(null);
+  }
 }
 
 // Auto Cue (app/autocue/) fuer den offenen Track. Der Server rechnet nur (ohne apply),
@@ -3610,7 +4071,7 @@ async function djAutoCue(ed) {
     } else if (data.status === "done" && !ed.closed && ed.gridRev !== gridRev) {
       // Beatgrid waehrend der Berechnung geaendert, siehe djDropAutoCue().
       if (AUTOCUE_PROPOSALS.has(ed.path)) autocueDiscard(ed.path);
-      pt.done(t("autocue.stale"), "soft");
+      pt.done(t("autocue.stale"), "soft", {ms: DJ_RESULT_MS});
     } else if (data.status === "done" && !ed.closed) {
       // Eine inzwischen geoeffnete Vorschau zeigt einen ueberholten Stand. Offen gelassen hiesse
       // djPreview() gleich "uebernehmen", und ed.cues waeren nicht die eigenen.
@@ -3629,16 +4090,16 @@ async function djAutoCue(ed) {
           // Ohne gespeicherten eigenen Stand keine Vorschau (den Fehler meldet djSave()):
           // der Vorschlag steht dann im Balken.
           if (!ed.closed) djRenderAll(ed);
-          pt.done(ed.autocue ? `${t("autocue.banner", {hot, memory})} ${extra}`.trim() : t("autocue.stale"), "soft");
+          pt.done(ed.autocue ? `${t("autocue.banner", {hot, memory})} ${extra}`.trim() : t("autocue.stale"), "soft", {ms: DJ_RESULT_MS});
         }
       } else {
         djApplyAutoCue(ed, data.cues.map(djCueFromServer));
         const lines = autocueNoteLines(data.notes);
         pt.done([t("autocue.status_done", {count: data.cues.length}), extra, ...lines].filter(Boolean).join(" "),
-          lines.length ? "soft" : false);
+          lines.length ? "soft" : false, {ms: DJ_RESULT_MS});
       }
     } else {
-      pt.done(`${autocueStatusText(data)} ${extra}`.trim(), true);
+      pt.done(`${autocueStatusText(data)} ${extra}`.trim(), "soft", {ms: DJ_RESULT_MS});
     }
   } catch (err) {
     pt.fail(t("error.generic", {error: err.message}));
@@ -3652,12 +4113,11 @@ async function djAutoCue(ed) {
 // und Messen, ein paar Sekunden). Tracks ohne Cues speichert der Server gleich, fuer alle
 // anderen legt er einen Vorschlag ab (proposed); vorhandene Cues bleiben. Geprueft
 // wird je Track: das Etikett an der Zeile oeffnet die Vorschau (ROW_FLAG_ACTIONS.autocue).
-async function djBulkAutoCue(rows) {
+async function djBulkAutoCue(rows, {ask = true} = {}) {
   const todo = rows.filter(r => !r.gone);
   if (!todo.length) return;
   const label = t("bulk.dj_autocue");
-  const ok = await askConfirmSimple(t("dj.autocue_confirm"), t("dj.autocue_confirm_note", {count: todo.length}), label);
-  if (!ok) return;
+  if (ask && !await askConfirmSimple(t("dj.autocue_confirm"), t("dj.autocue_confirm_note", {count: todo.length}), label)) return;
   if (DJ) await djSave(DJ);
   const pt = progressToast(t("dj.bulk_running", {action: label, count: todo.length}));
   let done = 0, proposed = 0, unchanged = 0, skipped = 0, lastError = "";
@@ -3687,7 +4147,7 @@ async function djBulkAutoCue(rows) {
     + (proposed ? " " + t("autocue.bulk_hint") : "");
   if (fails.length) {
     pt.fail(`${summary} ${t("dj.bulk_failed", {failed: fails.length, error: lastError})}`, {failures: fails, failName: label});
-  } else pt.done(summary, proposed ? "soft" : !done && !unchanged);
+  } else pt.done(summary, proposed || (!done && !unchanged) ? "soft" : false, {ms: DJ_RESULT_MS});
 }
 
 // ── Auto Cue: Hinweise und offene Vorschlaege ───────────
@@ -3698,7 +4158,7 @@ function autocueRoleName(role) {
 }
 
 // Hinweise als Saetze. Derselbe Grund an derselben Stelle steht einmal, mit allen Cues, die
-// er betrifft (ist Drop 2 zu unsicher, fehlen Hot B und C).
+// er betrifft (ist der letzte Drop zu unsicher, fehlen Hot B und C).
 function autocueNoteLines(notes) {
   const groups = new Map();
   for (const n of notes || []) {
@@ -3879,7 +4339,11 @@ async function djRekordboxRun(rows, action, session = rbSessionToken()) {
 }
 
 async function djReset(ed, field) {
-  const ok = await askConfirmSimple(t("dj.reset_title"), t("dj.reset_note"), t("dj.reset"));
+  const {can, src, title} = djResetInfo(ed, field);
+  if (!can) { djHint(title); return; }
+  const ok = src
+    ? await askConfirmSimple(t("dj.reset_title"), t("dj.reset_note", {source: t(`dj.source_${src}_own`)}), t("dj.reset"))
+    : await askConfirmSimple(t("dj.delete_title", {field: t("dj.field_" + field)}), t("dj.delete_note"), t("action.delete"));
   if (!ok || ed.closed) return;
   ed.dirty.delete(field);
   await djSave(ed);
@@ -4685,7 +5149,10 @@ function djDrawTempoBadges(ctx, ed, start, span, w, top, bottom, small) {
     if (!marks[i]) return;
     const x = ((s.t - start) / span) * w;
     let label = djFmtBpm(s.bpm);
-    if (djIsRamp(ed, i)) label += ed.segs[i + 1].bpm >= s.bpm ? " ↗" : " ↘";
+    if (djIsRamp(ed, i)) {
+      const [from, to] = djRampBpms(ed, i);
+      label = djFmtBpm(from) + (to >= from ? " ↗" : " ↘");
+    }
     else if (djRampOpen(ed, i)) label = t("dj.ramp_open_badge", {bpm: djFmtBpm(s.bpm)});
     badge(x, label, true);
   });

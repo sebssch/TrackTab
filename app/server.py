@@ -67,6 +67,7 @@ from . import convert as convert_mod
 from . import coverfill
 from . import coverthumb
 from . import db as db_mod
+from . import djhistory
 from . import errlog
 from . import fswatch
 from . import jobs
@@ -430,7 +431,11 @@ _AUTH_TTL_S = 3.0
 # raeumt -- wer morgens Dateien ablegt und nachmittags importiert, soll nicht
 # vor einem "Unbekannter Pfad" stehen. Jede Benutzung setzt die Frist neu.
 _PICKED_IDLE_S = 12 * 3600
+# Hoechstens so viele Dateien je Auswahl ...
 _PICKED_LIMIT = 2000
+# ... und so viele Freigaben insgesamt. Muss deutlich darueber liegen: die Zeilen
+# frueherer Auswahlen stehen weiter in der Liste und brauchen ihre Freigabe noch.
+_PICKED_TOTAL = 10 * _PICKED_LIMIT
 
 
 class _PickedPaths:
@@ -452,7 +457,7 @@ class _PickedPaths:
     """
 
     def __init__(self, idle_s: float = _PICKED_IDLE_S,
-                 limit: int = _PICKED_LIMIT) -> None:
+                 limit: int = _PICKED_TOTAL) -> None:
         self._data: dict[str, float] = {}
         self._idle_s = idle_s
         self._limit = limit
@@ -470,10 +475,11 @@ class _PickedPaths:
             self._data[path] = now        # Frist laeuft ab der letzten Benutzung
             return True
 
-    def add(self, path: str) -> None:
+    def add(self, *paths: str) -> None:
+        """Eine ganze Auswahl in EINEM Aufruf: am Deckel kostet jeder Aufruf ein Sortieren."""
         now = time.monotonic()
         with self._lock:
-            self._data[path] = now
+            self._data.update(dict.fromkeys(paths, now))
             if len(self._data) <= self._limit:
                 return
             for p, seen in list(self._data.items()):
@@ -2907,7 +2913,8 @@ def _clean_dj_ramp(ramp) -> dict:
     """Tempo-Rampe eines Abschnitts (dj.js, djRampTimes()): Schlagzahl, Anker [[k, s]] bzw.
     [[k, s, 1]] (von Hand gesetzt, "An Audio anpassen" laesst ihn stehen) und das Tempo je
     Schlag, das der Client aus den ungerundeten Zeiten rechnet. octave: Randtempi nach
-    djRampPeriods(); fehlt bei Rampen, die vor dieser Regel gespeichert wurden."""
+    djRampPeriods(); fehlt bei Rampen, die vor dieser Regel gespeichert wurden. from: Tempo am
+    Anfang, wenn direkt davor eine andere Rampe endet (djRampBpms())."""
     beats = int(ramp["beats"])               # 0 = offen ("Rampe Start" ohne Ende)
     if not 0 <= beats <= 4096:
         raise ValueError("Ungültige Rampe")
@@ -2921,7 +2928,11 @@ def _clean_dj_ramp(ramp) -> dict:
     tempos = [round(float(b), 3) for b in ramp.get("tempos") or []]
     if len(anchors) > beats or len(tempos) > beats or any(not 20 <= b <= 400 for b in tempos):
         raise ValueError("Ungültige Rampe")
-    return {"beats": beats, "anchors": anchors, "tempos": tempos, **({"octave": True} if ramp.get("octave") else {})}
+    start = round(float(ramp.get("from") or 0), 3)
+    if start and not 20 <= start <= 400:
+        raise ValueError("Ungültige Rampe")
+    return {"beats": beats, "anchors": anchors, "tempos": tempos, **({"octave": True} if ramp.get("octave") else {}),
+            **({"from": start} if start else {})}
 
 
 def _clean_dj_grid(grid) -> dict | None:
@@ -3664,6 +3675,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._get_dj_track()
         elif route == "/api/dj-rb-preview":
             self._get_dj_rb_preview()
+        elif route == "/api/dj-history":
+            self._get_dj_history()
         elif route == "/api/dj-vocals":
             self._get_dj_vocals()
         elif route == "/api/vocals/status":
@@ -5459,8 +5472,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _post_open_file_pick(self) -> None:
         """
-        Native Dateiauswahl fuer die einfache Einzelpruefung per "Dateien
-        öffnen" -- liefert nur die gewaehlten Pfade zurueck, analysiert wird
+        Native Auswahl von Dateien und Ordnern (auch gemischt) fuer die
+        Einzelpruefung per "Dateien öffnen" -- Ordner werden samt Unterordnern
+        in ihre Audiodateien aufgeloest (scanner.expand_picked()). Liefert nur
+        die Pfade zurueck, analysiert wird
         NICHT hier. Der Client ruft dafuer /api/analyse-path einzeln je Datei
         auf (siehe dropPick in app.js) -- nur so laesst sich beim Auswaehlen
         mehrerer Dateien ein "x von y"-Fortschritt anzeigen, statt dass die
@@ -5473,23 +5488,27 @@ class _Handler(BaseHTTPRequestHandler):
         # Nur die Endungen aus den Einstellungen ("extensions") -- der Dialog
         # sperrt alles andere schon selbst, geprueft wird trotzdem hier: das
         # Ergebnis wird ueber _unscanned_paths fuer /api/audio freigegeben.
-        exts = cfgmod.allowed_extensions(cfgmod.load())
+        cfg = cfgmod.load()
+        exts = cfgmod.allowed_extensions(cfg)
         try:
-            paths = media.choose_audio_files("Tracks öffnen", exts)
+            picked = media.choose_audio_files_or_folders(
+                "Tracks oder Ordner öffnen", exts)
         except Exception as exc:                     # noqa: BLE001
             self._fail(str(exc), 500)
             return
-        if paths is None:
+        if picked is None:
             self._json({"ok": True, "cancelled": True})
             return
-        if not paths:
+        if not picked:
             self._fail("Keine Datei ausgewählt")
             return
-        skipped = [p for p in paths if Path(p).suffix.lower() not in exts]
-        paths = [p for p in paths if Path(p).suffix.lower() in exts]
+        paths, skipped, too_many = scanner.expand_picked(
+            exts, cfg["exclude_dirs"], picked, _PICKED_LIMIT)
+        if too_many:
+            self._json({"ok": True, "too_many": _PICKED_LIMIT, "extensions": exts})
+            return
 
-        for p in paths:
-            self._unscanned_paths.add(p)
+        self._unscanned_paths.add(*paths)
         self._json({"ok": True, "paths": paths, "skipped": skipped,
                     "extensions": exts})
 
@@ -8700,7 +8719,8 @@ class _Handler(BaseHTTPRequestHandler):
         'pending' = eigene Bearbeitung noch nicht dorthin geschrieben.
         preview_load: Probelauf fuer "Rekordbox laden" mit diesen Feldern (Vorschau im
         DJ-Editor) -- dieselbe Rechnung wie nach _post_dj_rekordbox() "load" (Bearbeitung
-        verworfen, festgehaltener Stand = Live-Stand), schreibt aber nichts."""
+        verworfen, festgehaltener Stand = Live-Stand), schreibt aber nichts. Leere Liste:
+        der heutige Stand, ebenfalls ohne zu schreiben (_get_dj_history())."""
         source = str(cfg.get("beatgrid_source") or "fallback")
         state = rekordbox_mod.track_state(path)
         # Festgehaltener Stand mit alter Lesart, Rekordbox unveraendert: still nachlesen.
@@ -8753,7 +8773,8 @@ class _Handler(BaseHTTPRequestHandler):
             edits = db_mod.get_dj_track(conn, path)
             base = db_mod.get_dj_base(conn, path)
             locks = db_mod.dj_locks(conn, path)
-            stored = db_mod.get_phrases(conn, path) if source != "rekordbox" else None
+            own_row = db_mod.get_phrases(conn, path)
+            stored = own_row if source != "rekordbox" else None
             snap = db_mod.get_rb_snapshot(conn, path)
             duration = db_mod.duration_of(conn, path)
             # Offener Auto-Cue-Vorschlag; gehoert er zu einem anderen Beatgrid, nur "stale".
@@ -8810,6 +8831,19 @@ class _Handler(BaseHTTPRequestHandler):
         grid_beats = (grid_edit or {}).get("beats") or [] if grid_edit is not None else beats
         phrase_items = gridstore.phrases_within(edits["phrases"] if edits["phrases"] is not None else phrases,
                                                 grid_beats, duration)
+        # Herkunft fuer die Anzeige: eine Messung mit apply liegt auch in dj_track ("edited"),
+        # ist aber keine Bearbeitung von Hand. Die Sperre zaehlt hier nicht: von Hand oder durch
+        # "Rekordbox Update" gesperrt bleibt eine Messung eine Messung.
+        def shown_origin(field, by_hand, origin, src):
+            if edits[field] is None:
+                return src
+            return "edited" if by_hand else own_source(origin)
+
+        grid_origin = shown_origin("grid", gridstore.grid_hand_edited(edits, own_row),
+                                   gridstore.grid_origin(own_row), grid_source)
+        phrases_origin = shown_origin("phrases", gridstore.phrases_hand_edited(edits, own_row, False),
+                                      gridstore.phrases_origin(own_row), phrase_source)
+        cues_source = "rekordbox" if cues else None
         hashes = _dj_rb_hashes(state)
         tag_diff = rekordbox_mod.tag_diff_map(_tag_rows(cfg, path)).get(path, []) if state["present"] else []
         return {
@@ -8818,12 +8852,14 @@ class _Handler(BaseHTTPRequestHandler):
             "grid": {"beats": grid_beats,
                      "segments": (grid_edit or {}).get("segments"),
                      "locked": bool((grid_edit or {}).get("locked")),
-                     "edited": grid_edit is not None, "source": grid_source},
+                     "edited": grid_edit is not None, "source": grid_source, "origin": grid_origin},
             "phrases": {"items": phrase_items,
                         "edited": edits["phrases"] is not None, "source": phrase_source,
-                        "uncertain": bool(phrase_source == "tracktab" and stored and stored["uncertain"])},
+                        "origin": phrases_origin,
+                        "uncertain": bool(phrases_origin == "tracktab" and own_row and own_row["uncertain"])},
             "cues": {"items": edits["cues"] if edits["cues"] is not None else cues,
-                     "edited": edits["cues"] is not None, "source": "rekordbox" if cues else None},
+                     "edited": edits["cues"] is not None, "source": cues_source,
+                     "origin": "edited" if edits["cues"] is not None else cues_source},
             "rekordbox": {
                 "available": state["available"], "present": state["present"], "analysed": state["analysed"],
                 "changed": [f for f in db_mod.DJ_TRACK_FIELDS
@@ -8861,6 +8897,28 @@ class _Handler(BaseHTTPRequestHandler):
             return
         fields = [f for f in str(q.get("fields") or "").split(",") if f in db_mod.DJ_TRACK_FIELDS]
         self._json(self._dj_track_payload(path, cfgmod.load(), preview_load=fields or list(db_mod.DJ_TRACK_FIELDS)))
+
+    def _get_dj_history(self) -> None:
+        """Historie eines Tracks (djhistory.read()) samt heutigem Stand: woher Beatgrid,
+        Phrasen und Cues kommen und von wann sie sind. Kein self.lock, liest nur.
+        sources=1 (Zeilenmenue, kein Editor offen): dazu die Quelle je Feld."""
+        q = self._query()
+        path = q.get("path", "")
+        if not path or not self._authorize_fast(path):
+            self._reject_missing(path)
+            return
+        cfg = cfgmod.load()
+        conn = db_mod.connect(cfg)
+        try:
+            state = db_mod.dj_state_times(conn, path)
+        finally:
+            conn.close()
+        out = {"ok": True, "state": state, **djhistory.read(path, cfg)}
+        if q.get("sources") == "1":
+            # Leere Liste statt None: Stand wie im Editor, aber ohne etwas zu schreiben.
+            now = self._dj_track_payload(path, cfg, preview_load=[])
+            out["sources"] = {f: now[f]["origin"] for f in db_mod.DJ_TRACK_FIELDS}
+        self._json(out)
 
     def _get_dj_vocals(self) -> None:
         """Vocal-Leiste des DJ-Editors (vocals.payload()). Eigener Endpunkt statt Teil von
@@ -9036,27 +9094,25 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"ok": True})
 
     def _post_dj_ramp_fit(self) -> None:
-        """Schlaege einer Tempo-Rampe (DJ-Editor) an die Anschlaege im Audio legen
-        (beatgrid.fit_ramp()), eigene Anker (`fixed`) bleiben fest. Schreibt nichts, der Client setzt daraus Anker. Zeiten auf
-        TrackTabs Achse wie /api/dj-track. Dekodieren und Suchen ausserhalb von self.lock."""
+        """Rampen im DJ-Editor zwischen ihren Marken messen (beatgrid.fit_ramps()): {path, segs,
+        only: Nummer der Rampe oder null = alle, measure: auch Tempo daneben und Schlagzahl,
+        fresh: Schlagzahl bisher nur geschaetzt}.
+        Schreibt nichts, der Client uebernimmt. Zeiten auf TrackTabs Achse wie /api/dj-track.
+        Dekodieren und Suchen ausserhalb von self.lock."""
         try:
-            payload = json.loads(self._body(10_000).decode("utf-8"))
+            payload = json.loads(self._body(500_000).decode("utf-8"))
             path = str(payload["path"])
-            t0, t1 = _dj_time(payload["t0"]), _dj_time(payload["t1"])
-            bpm0, bpm1, beats = float(payload["bpm0"]), float(payload["bpm1"]), int(payload["beats"])
-            if not (20 <= bpm0 <= 400 and 20 <= bpm1 <= 400 and 2 <= beats <= 4096 and t1 > t0):
-                raise ValueError("Werte außerhalb des Bereichs")
-            # Eigene Anker des Nutzers: bleiben fest, eingepasst wird nur dazwischen.
-            fixed = {}
-            for k, sec in payload.get("fixed") or []:
-                k, sec = int(k), _dj_time(sec)
-                if not (0 < k < beats and t0 < sec < t1):
+            segs = _clean_dj_grid({"segments": payload["segs"], "beats": []})["segments"]
+            only = None if payload.get("only") is None else int(payload["only"])
+            if any(b["t"] <= a["t"] for a, b in zip(segs[:-1], segs[1:])):
+                raise ValueError("Tempowechsel-Marken nicht in zeitlicher Reihenfolge")
+            for a, b in zip(segs[:-1], segs[1:]):
+                beats = (a.get("ramp") or {}).get("beats", 0)
+                if beats > 4096 or any(not (0 < p[0] < beats and a["t"] < p[1] < b["t"])
+                                       for p in (a.get("ramp") or {}).get("anchors", []) if len(p) > 2):
                     raise ValueError("Ungültiger Anker")
-                fixed[k] = sec
-            # Nach "Rampe Ende": Schlagzahl mit verdoppeltem langsameren Tempo zur Auswahl.
-            double = int(payload.get("double") or 0)
-            if double and (fixed or not 2 <= double <= 4096):
-                raise ValueError("Ungültige Schlagzahl")
+            if only is None and sum(bool(s.get("ramp")) for s in segs) > 40:
+                raise ValueError("Zu viele Rampen")
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
@@ -9065,16 +9121,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._reject_missing(path)
             return
         try:
-            decoded = beatgrid_mod._decode(path)
-            if double:
-                beats = beatgrid_mod.ramp_count(path, t0, t1, bpm0, bpm1, beats, double, decoded)
-            fitted = beatgrid_mod.fit_ramp(path, t0, t1, bpm0, bpm1, beats, decoded, fixed)
-            supports = beatgrid_mod.ramp_supports(t0, t1, bpm0, bpm1, beats, fitted, fixed)
+            found = beatgrid_mod.fit_ramps(path, segs, only, bool(payload.get("measure")), bool(payload.get("fresh")))
         except Exception as exc:                       # noqa: BLE001
             self._fail(f"Rampe einpassen fehlgeschlagen: {exc}", 500)
             return
-        self._json({"ok": True, "count": beats, "beats": [list(b) for b in fitted],
-                    "supports": [list(b) for b in supports]})
+        self._json({"ok": True, **found})
 
     def _post_dj_track(self) -> None:
         """Bearbeitungen aus der DJ-Ansicht speichern. Nur die mitgeschickten
@@ -9099,6 +9150,8 @@ class _Handler(BaseHTTPRequestHandler):
             # Von Auto Cue uebernommen (Editor): was davon in den gespeicherten Cues steht.
             auto = _clean_dj_cues(payload.get("autocue")) or []
             auto = [c for c in auto if any(_same_spot(c, k) for k in fields.get("cues") or [])]
+            # Nur beim ersten Speichern nach dem Uebernehmen, fuer den Verlauf (djhistory).
+            applied = bool(payload.get("autocue_applied")) and bool(auto)
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
@@ -9113,6 +9166,7 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         missing = [f for f, v in fields.items() if v is not None and f not in base["rb"]]
+        state = None
         if missing:
             state = rekordbox_mod.track_state(path)
             for f in missing:
@@ -9122,9 +9176,15 @@ class _Handler(BaseHTTPRequestHandler):
                 _base_drop_rb(base, f)
                 base["pushed"].pop(f, None)
         logged = self._autocue_log_new(path, auto, self._own_beats(path, cfg), cfg) if auto else []
+        cues_before = None
+        if fields.get("cues") is not None:
+            cues_before = self._autocue_existing_cues(path, cfg)
+            if not cues_before and state and state["cues"]:
+                cues_before = None        # nur in Rekordbox, Versatz hier nicht bekannt
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
+                before, locks_before = db_mod.get_dj_track(conn, path), db_mod.dj_locks(conn, path)
                 db_mod.save_dj_track(conn, path, fields, base)
                 if auto:
                     db_mod.save_autocue_log(conn, path, logged)
@@ -9133,6 +9193,12 @@ class _Handler(BaseHTTPRequestHandler):
                     db_mod.set_dj_locks(conn, path, locks)
             finally:
                 conn.close()
+        changed = djhistory.changes(before, fields, cues_before)
+        if changed:
+            djhistory.write(path, "autocue_apply" if applied and "cues" in changed else "edit", cfg, changes=changed)
+        switched = {f: bool(v) for f, v in (locks or {}).items() if f in locks_before and bool(v) != locks_before[f]}
+        if switched:
+            djhistory.write(path, "lock", cfg, locks=switched)
         self._json({"ok": True, "path": path})
 
     @staticmethod
@@ -9513,7 +9579,18 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _measure_phrases(self, path: str, cfg: dict, what: str, apply: bool, mode=None) -> dict:
         """Kern von /api/phrases, auch fuer /api/autocue (Track ohne jedes Grid).
-        Antwort wie der Endpunkt; Messfehler gehen als Ausnahme an den Aufrufer."""
+        Antwort wie der Endpunkt; Messfehler gehen als Ausnahme an den Aufrufer.
+        Jeder Lauf steht im Verlauf des Tracks (djhistory), auch einer ohne Ergebnis."""
+        try:
+            out = self._measure_phrases_run(path, cfg, what, apply, mode)
+        except Exception as exc:
+            djhistory.write(path, "measure", cfg, what=what, status="error", error=str(exc)[:300])
+            raise
+        found = out.pop("found", {})
+        djhistory.write(path, "measure", cfg, what=what, status=out["status"], **found)
+        return out
+
+    def _measure_phrases_run(self, path: str, cfg: dict, what: str, apply: bool, mode) -> dict:
         # what: was gemessen werden soll; Gesperrtes faellt heraus.
         locks = self._analysis_locks(path, cfg)
         wanted = {"grid", "phrases"} if what == "both" else {what} & {"grid", "phrases"}
@@ -9579,8 +9656,15 @@ class _Handler(BaseHTTPRequestHandler):
                     db_mod.save_dj_track(conn, path, fields, base, auto_lock=False)
             finally:
                 conn.close()
+        # found: nur fuer den Verlauf, _measure_phrases() nimmt es wieder heraus.
+        found: dict = {"fields": sorted(wanted), "applied": bool(fields),
+                       "uncertain": bool(result["uncertain"]), "no_tempo": no_tempo}
+        if "grid" in wanted:
+            found["grid"] = djhistory.grid_info({"beats": result["beats"]})
+        if "phrases" in wanted:
+            found["phrases"] = len(result["phrases"])
         return {"ok": True, "status": "done", "path": path, "uncertain": result["uncertain"],
-                "no_tempo": no_tempo}
+                "no_tempo": no_tempo, "found": found}
 
     def _autocue_inputs(self, path: str, cfg: dict) -> dict:
         """Grid und Phrasen fuer Auto Cue: TrackTabs eigener Stand (Bearbeitung, dann
@@ -9775,7 +9859,9 @@ class _Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
-        self._autocue_drop_proposals([path], cfgmod.load())
+        cfg = cfgmod.load()
+        self._autocue_drop_proposals([path], cfg)
+        djhistory.write(path, "autocue_discard", cfg)
         self._json({"ok": True})
 
     def _post_genremood(self) -> None:

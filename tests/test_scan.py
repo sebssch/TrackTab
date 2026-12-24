@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from app import config, db, errlog, jobs, server
+from app import config, db, errlog, jobs, scanner, server
 from tests.test_store import add_track
 
 
@@ -15,6 +15,69 @@ def wait_for(cond, seconds=5.0):
         if time.time() > end:
             raise AssertionError("Zeit abgelaufen")
         time.sleep(0.01)
+
+
+class ExpandPicked(unittest.TestCase):
+    """Dateien oeffnen: Dateien und Ordner gemischt."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ("a/2.mp3", "a/1.MP3", "a/cover.jpg", "a/._1.mp3", "a/sub/3.flac",
+                     "a/Alt/4.mp3", "a/.versteckt/5.mp3", "b.mp3", "notiz.txt"):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+    def expand(self, *names, limit=100):
+        files, skipped, too_many = scanner.expand_picked(
+            [".mp3", ".flac"], ["alt"], [str(self.root / n) for n in names], limit)
+        rel = lambda paths: [str(Path(p).relative_to(self.root)) for p in paths]
+        return rel(files), rel(skipped), too_many
+
+    def test_files_and_folders_mixed(self):
+        self.assertEqual(self.expand("b.mp3", "a", "notiz.txt", "a/2.mp3"),
+                         (["b.mp3", "a/1.MP3", "a/2.mp3", "a/sub/3.flac"], ["notiz.txt"], False))
+
+    def test_limit(self):
+        self.assertEqual(self.expand("a", limit=3)[2], False)
+        self.assertEqual(self.expand("a", limit=2), ([], [], True))
+
+    def pick(self, picked):
+        handler = server._Handler.__new__(server._Handler)
+        with mock.patch.object(server.media, "choose_audio_files_or_folders", return_value=picked), \
+                mock.patch.object(server._Handler, "_unscanned_paths", server._PickedPaths()) as allowed, \
+                mock.patch.object(server._Handler, "_json") as answer:
+            handler._post_open_file_pick()
+        return answer.call_args[0][0], allowed
+
+    def test_only_audio_files_are_released(self):
+        data, allowed = self.pick([str(self.root / "a")])
+        self.assertIn(str(self.root / "a/2.mp3"), data["paths"])
+        self.assertIn(str(self.root / "a/2.mp3"), allowed)
+        self.assertNotIn(str(self.root / "a"), allowed)
+        self.assertNotIn(str(self.root / "a/cover.jpg"), allowed)
+
+    def test_second_large_pick_keeps_the_first(self):
+        allowed = server._PickedPaths()
+        first = [f"/a/{i}.mp3" for i in range(server._PICKED_LIMIT)]
+        second = [f"/b/{i}.mp3" for i in range(server._PICKED_LIMIT)]
+        allowed.add(*first)
+        allowed.add(*second)
+        self.assertTrue(all(p in allowed for p in first + second))
+
+    def test_oldest_release_goes_first(self):
+        allowed = server._PickedPaths(idle_s=float("inf"), limit=2)
+        with mock.patch.object(server.time, "monotonic", side_effect=[1, 2, 3]):
+            for p in ("/1.mp3", "/2.mp3", "/3.mp3"):
+                allowed.add(p)
+        self.assertNotIn("/1.mp3", allowed)
+        self.assertIn("/2.mp3", allowed)
+        self.assertIn("/3.mp3", allowed)
+
+    def test_cancelled(self):
+        self.assertEqual(self.pick(None)[0], {"ok": True, "cancelled": True})
 
 
 class ScanState(unittest.TestCase):

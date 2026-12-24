@@ -80,7 +80,7 @@ TrackTab bemerkt neue Audiodateien in deinen Musikordnern von selbst (Käufe aus
 <details>
 <summary><b>Einzelprüfung neuer Dateien</b> — Dateien prüfen, bevor sie in die Bibliothek kommen</summary>
 
-Dateien außerhalb der Bibliothek lassen sich öffnen, messen, taggen, umbenennen, konvertieren und danach in Music.app importieren. Jede geöffnete Datei wird gleich mit der Bibliothek verglichen: liegt dort schon eine Kopie, trägt die Zeile das Etikett **Bereits in Bibliothek** (gleicher Ton) bzw. **Bereits in Bibliothek?** (Interpret, Titel und Länge passen).
+Dateien außerhalb der Bibliothek, auch ganze Ordner, lassen sich öffnen, messen, taggen, umbenennen, konvertieren und danach in Music.app importieren. Jede geöffnete Datei wird gleich mit der Bibliothek verglichen: liegt dort schon eine Kopie, trägt die Zeile das Etikett **Bereits in Bibliothek** (gleicher Ton) bzw. **Bereits in Bibliothek?** (Interpret, Titel und Länge passen).
 
 → [Details im Handbuch](manual.de.md#einzelprüfung-von-neuen-dateien-nicht-in-der-mediathek) · [Screenshot](docs/017-einzelpruefung.png)
 
@@ -89,7 +89,7 @@ Dateien außerhalb der Bibliothek lassen sich öffnen, messen, taggen, umbenenne
 <details>
 <summary><b>DJ-Ansicht</b> — Beatgrid, Rampen, Phrasen, Cues, Rekordbox-Abgleich</summary>
 
-Eigene Ansicht für TrackTab-, Music- und Rekordbox-Listen: Hot Cues, Memory Cues, lückenlose Loops, Beatgrid (inkl. Tempowechsel und Rampen für Transition-Tracks) und Phrasen bearbeiten, ähnlich wie in Rekordbox. Tempo, Takt und Phrasen (Intro, Up/Verse, Down/Bridge, Chorus, Outro) erkennt TrackTab auch selbst, ohne Rekordbox: mit festem Tempo, mit Tempowechseln und Rampen oder automatisch, mit Rückgängig und Tastenkürzeln. Eine Vocal-Leiste zeigt, wo im Track gesungen wird (aus Rekordbox oder per eigener Acapella-Analyse). Speichert in der eigenen Datenbank; Abgleich mit Rekordbox in beide Richtungen auf Knopfdruck, bei Abweichungen mit Vorschau beider Stände, vor dem Schreiben mit Rückfrage und Sicherung. Waveform-Quelle, -Farbe und Metronom-Klang sind einstellbar. Die eigene Erkennung läuft nur auf Apple-Silicon-Macs ab macOS 14; vorhandene Rekordbox-Daten haben auf Wunsch Vorrang.
+Eigene Ansicht für TrackTab-, Music- und Rekordbox-Listen: Hot Cues, Memory Cues, lückenlose Loops, Beatgrid (inkl. Tempowechsel und Rampen für Transition-Tracks) und Phrasen bearbeiten, ähnlich wie in Rekordbox. Tempo, Takt und Phrasen (Intro, Up/Verse, Down/Bridge, Chorus, Outro) erkennt TrackTab auch selbst, ohne Rekordbox: mit festem Tempo, mit Tempowechseln und Rampen oder automatisch, mit Rückgängig und Tastenkürzeln. Eine Vocal-Leiste zeigt, wo im Track gesungen wird (aus Rekordbox oder per eigener Acapella-Analyse). Die **Historie** nennt je Track, was wann gemessen, bearbeitet und mit Rekordbox abgeglichen wurde. Speichert in der eigenen Datenbank; Abgleich mit Rekordbox in beide Richtungen auf Knopfdruck, bei Abweichungen mit Vorschau beider Stände, vor dem Schreiben mit Rückfrage und Sicherung. Waveform-Quelle, -Farbe und Metronom-Klang sind einstellbar. Die eigene Erkennung läuft nur auf Apple-Silicon-Macs ab macOS 14; vorhandene Rekordbox-Daten haben auf Wunsch Vorrang.
 
 → [Details im Handbuch](manual.de.md#dj-ansicht) · [Beatgrid & Phrasen](manual.de.md#beatgrid-und-phrasen) · [Screenshot](docs/031-dj-ansicht.png) · [Screenshot: Rampe](docs/030-dj-ansicht-ramp.png) · [Screenshot: Rekordbox schreiben](docs/034-rekordbox-schreiben.png) · [Screenshot: Einstellungen](docs/040-dj-ansicht-settings.png)
 
@@ -147,7 +147,7 @@ Erkennt den Stil eines Tracks (400 Discogs-Stile, z. B. „Electro House 69 %“
 <details>
 <summary><b>Auto Cue</b> — Cues automatisch setzen, gelernt aus deinen eigenen</summary>
 
-Setzt Hot und Memory Cues eines Tracks selbst (Break 1, Build, Drop, Intro, Outro u. a.) auf Basis von Beatgrid und Phrasen. Das Modell lernt aus deinen eigenen, von Hand gesetzten Cues — du trainierst es in den Einstellungen oder importierst eines. Die Slot-Belegung (welche Stelle auf welchen Hot Cue mit welcher Farbe, auf Wunsch als Loop) legst du selbst fest. Hat ein Track schon Cues, bleiben sie, bis du den Vorschlag nach einer Vorschau übernimmst.
+Setzt Hot und Memory Cues eines Tracks selbst (Break 1, letzter Drop, Intro, Outro u. a.) auf Basis von Beatgrid und Phrasen. Das Modell lernt aus deinen eigenen, von Hand gesetzten Cues — du trainierst es in den Einstellungen oder importierst eines. Die Slot-Belegung (welche Stelle auf welchen Hot Cue mit welcher Farbe, auf Wunsch als Loop) legst du selbst fest. Hat ein Track schon Cues, bleiben sie, bis du den Vorschlag nach einer Vorschau übernimmst.
 
 → [Details im Handbuch](manual.de.md#auto-cue) · [Screenshot: Modelle & Training](docs/032-dj-autocue-model.png) · [Screenshot: Slot-Belegung](docs/033-dj-autocue-setting.png)
 
@@ -192,9 +192,9 @@ Regelbasierte Listen nach dem Vorbild von Apple Music: „entspricht allen/belie
 <details>
 <summary><b>Bitraten Analyse</b> — Fake-Transcodes per Cutoff-Analyse aufdecken</summary>
 
-Spektrale Cutoff-Analyse (MP3, M4A, FLAC, WAV, AIFF). Diese deckt hochgerechnete/transcodierte Dateien auf. Ein Spektrogramm mit Cutoff-Linie zeigt die Grenze auf einen Klick. Analyseergebnisse sind filterbar nach **Fake**, **Verdächtig**, **Korrekt** 
+Spektrale Cutoff-Analyse (MP3, M4A, FLAC, WAV, AIFF). Diese deckt hochgerechnete/transcodierte Dateien auf. Ein Spektrogramm mit Cutoff-Linie zeigt die Grenze auf einen Klick. Analyseergebnisse sind filterbar nach **Fake**, **Verdächtig**, **Korrekt**.
 
-Direktes Umkodieren auf die gemessene Bitrate oder manuelles eingeben der gewünschten Bitrate möglich
+Direktes Umkodieren auf die gemessene Bitrate oder manuelles Eingeben der gewünschten Bitrate möglich.
 
 *Wichtig: Das Ergebnis ist eine Prüfliste, kein Urteil. Ein niedriger Cutoff kann auch von einem bandbegrenzten Master, einem Vinyl-Rip oder einer alten Aufnahme stammen.*
 
@@ -214,7 +214,7 @@ Zeigt pro Track, ob er schon in Music.app bzw. [Rekordbox](https://rekordbox.com
 <details>
 <summary><b>Waveform zum Anhören</b> — farbige Wellenform mit Hot Cues</summary>
 
-Stellt die Waveform der Datei an. Enthält Hot- und Memory-Cues aus Rekordbox (falls vorhanden), und zeigt die Waveform selbst farbig (RGB oder 3-Band, einstellbar) statt grau, wenn der Track in Rekordbox analysiert ist.
+Zeigt die Waveform der Datei. Enthält Hot- und Memory-Cues aus Rekordbox (falls vorhanden), und zeigt die Waveform selbst farbig (RGB oder 3-Band, einstellbar) statt grau, wenn der Track in Rekordbox analysiert ist.
 
 Zifferntasten **1–8** springen zu Hot Cue A–H. In Bearbeiten und Player werden Cues nur angezeigt; bearbeiten lassen sie sich in der DJ-Ansicht.
 
@@ -250,7 +250,7 @@ Schnellaktionen lassen sich in den Einstellungen individuell festlegen. Die hint
 - In [Mixed In Key](https://mixedinkey.com/) öffnen
 - Im [Audio-Editor öffnen](technical_functions.de.md#im-audio-editor-öffnen) (z. B. [iZotope RX](https://www.izotope.com/products/rx-advanced), [Audacity](https://www.audacityteam.org/) )
 - In der eingestellten DAW öffnen (z. B. [Logic](https://www.apple.com/de/logic-pro/), [Ableton](https://www.ableton.com/de/) – nur sichtbar, wenn konfiguriert)
-- Der ausgewählte Track wird direkt auf den hinterlegten Plattformen gesucht, jede Suchseite mit ihrem Favicon als Icon. Standardmäßig stehen Beatport, SoundCloud, DJ City und Zip DJ zur Verfügung. Weitere Plattformen können jederzeit in den Einstellungen hinzugefügt werden.
+- Der ausgewählte Track wird direkt auf den hinterlegten Plattformen gesucht, jede Suchseite mit ihrem Favicon als Icon. Standardmäßig stehen Beatport, SoundCloud, DJ City, Zip DJ, iTunes Store und YouTube zur Verfügung. Weitere Plattformen können jederzeit in den Einstellungen hinzugefügt werden.
 
 → [Details im Handbuch](manual.de.md#die-buttonleiste)
 
@@ -259,7 +259,7 @@ Schnellaktionen lassen sich in den Einstellungen individuell festlegen. Die hint
 <details>
 <summary><b>Playlisten & Ordner</b> — eigene Playlisten und verschachtelte Ordner</summary>
 
-Seitenleiste mit Listen-Baum, in der Breite verstellbar und in beiden Ansichten gleich. Eigene Playlisten und verschachtelte Ordner, Tracks per Drag & Drop oder über einen Auswahldialog hinein, freie Reihenfolge per Ziehen, Rückgängig/Wiederherstellen je Playlist (auch Cmd+Z), Duplizieren und Warteschlange. Export als **CSV** und **M3U8** aus ganzen Listen, Filterungen oder einzelnen Tracks.
+Seitenleiste mit Listen-Baum, in der Breite verstellbar und in allen Ansichten gleich. Eigene Playlisten und verschachtelte Ordner, Tracks per Drag & Drop oder über einen Auswahldialog hinein, freie Reihenfolge per Ziehen, Rückgängig/Wiederherstellen je Playlist (auch Cmd+Z), Duplizieren und Warteschlange. Export als **CSV** und **M3U8** aus ganzen Listen, Filterungen oder einzelnen Tracks.
 
 → [Details im Handbuch](manual.de.md#playlisten-und-ordner) · [Screenshot](docs/015-neue-plalist.png)
 
@@ -295,7 +295,7 @@ Bis zu 4 eigene Playlisten lassen sich als Merkliste markieren (z. B. „Neu kau
 <details>
 <summary><b>Ansichten: Bearbeiten, Player & DJ</b> — drei Ansichten und ein Mediaplayer</summary>
 
-Umschaltbar zwischen der vollständigen Bearbeiten-Ansicht, einer reduzierten Player-Ansicht fürs reine Anhören und der DJ-Ansicht. Der Listen-Baum bleibt in beiden Ansichten vollständig bedienbar und behält seine Auswahl. Ein fixer Mediaplayer (Play/Pause, Vor/Zurück, Zufallswiedergabe, Titel-/Listen-Wiederholung, Warteschlange über die ganze Liste, per Drag & Drop sortierbar) läuft ansichtsübergreifend weiter, inklusive Wellenform-Anzeige mit Hot-Cue-Sprüngen in der Bearbeiten-Ansicht.
+Umschaltbar zwischen der vollständigen Bearbeiten-Ansicht, einer reduzierten Player-Ansicht fürs reine Anhören und der DJ-Ansicht. Der Listen-Baum bleibt in allen Ansichten vollständig bedienbar und behält seine Auswahl. Ein fixer Mediaplayer (Play/Pause, Vor/Zurück, Zufallswiedergabe, Titel-/Listen-Wiederholung, Warteschlange über die ganze Liste, per Drag & Drop sortierbar) läuft ansichtsübergreifend weiter, inklusive Wellenform-Anzeige mit Hot-Cue-Sprüngen in der Bearbeiten-Ansicht.
 
 → [Details im Handbuch](manual.de.md#ansichten-bearbeiten-player-und-dj) · [Screenshot: Player-Ansicht](docs/001-player-view.png) · [Screenshot: Warteschlange](docs/012-warteschlange.png)
 
@@ -387,7 +387,7 @@ Eigener Seitenleisten-Ordner mit Listen für Genre, Album und Künstler, gruppie
 
 ## Unterstützen
 
-Dieses Projekt hat unzählige Arbeitsstunden und eine jede Menge an Tokens (Claude.ai) verschlungen.
+Dieses Projekt hat unzählige Arbeitsstunden und jede Menge Tokens (Claude.ai) verschlungen.
 
 Gefällt dir TrackTab? Dann würde ich mich über eine kleine Spende freuen: [paypal.me/SGabler](https://paypal.me/SGabler)
 

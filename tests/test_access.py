@@ -166,6 +166,31 @@ class Access(unittest.TestCase):
         self.assertEqual(self.call("/api/ignored", cookie=head["Set-Cookie"].split(";")[0])[0], 200)
         self.assertNotIn("Set-Cookie", self.call(f"/api/access-status?id={rid}")[1])
 
+    def test_granted_request_is_not_replaced(self):
+        """Zwischen "Erlauben" und dem Abholen darf keine zweite Anfrage die Freigabe verdraengen."""
+        with mock.patch.object(access, "_ask", return_value=True) as ask:
+            rid = access.request("de")["id"]
+            for _ in range(100):
+                if access._request["state"] == "granted":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(self.call("/api/access-request", "POST", body={})[0], 429)
+            self.assertEqual(ask.call_count, 1)
+            self.assertIn("Set-Cookie", self.call(f"/api/access-status?id={rid}")[1])
+            # Nie abgeholt (Tab geschlossen): nach kurzer Zeit geht es wieder.
+            self.assertIsNotNone(access.request("de"))
+            for _ in range(100):
+                if access._request["state"] == "granted":
+                    break
+                time.sleep(0.02)
+            access._request["ts"] -= access._GRANT_HOLD_S + 1
+            again = access.request("de")
+            self.assertIsNotNone(again)
+            for _ in range(100):
+                if access.status(again["id"]) != "waiting":
+                    break
+                time.sleep(0.02)
+
     def test_dialog_deny(self):
         _, state, head = self.ask(False)
         self.assertEqual(state, "denied")

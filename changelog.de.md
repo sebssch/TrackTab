@@ -11,8 +11,16 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 - Schutz beim Tag-Schreiben: Vor jeder Änderung an Tags oder Cover hält TrackTab den alten Stand der Datei fest. Bricht das Schreiben ab (voller Speicher, Absturz, Laufwerk getrennt), wird er zurückgespielt, notfalls beim nächsten Start. Ohne zusätzlichen Platzbedarf auf APFS-Laufwerken.
 - Auto Cue: Hat ein Track schon Cues, ersetzt Auto Cue sie nicht mehr sofort. Im DJ-Editor siehst du zuerst eine Vorschau („Vorschau Auto Cue“ / „Vorschau bestehende Cues“) und übernimmst oder verwirfst sie. Bei mehreren Tracks entsteht für jeden Track mit Cues ein Vorschlag, in der DJ-Liste am Etikett „Auto-Cue-Vorschlag“ zu erkennen; Tracks ohne Cues bekommen sie weiterhin direkt.
 - Auto Cue: Jeder Slot lässt sich als Loop setzen (4, 8, 16, 32 oder 64 Schläge). Reicht der Platz bis zum Trackende nicht, wird der Loop kürzer. Ein Memory-Loop je Track kann „Automatisch aktiv“ sein und startet dann beim Abspielen von selbst (in Rekordbox „Active Loop“).
+- Auto Cue: Automatische Memory Cues sitzen jetzt dort, wo sich die Musik ändert (Bass, Drums oder Melodie setzen ein oder aus, eine Phrase beginnt), statt stumpf in der Mitte eines Bereichs. Sie bleiben im 32-Beat-Raster, die letzten 32 Beats vor dem Ende bleiben frei.
+- Auto Cue: Folgt auf die erkannte Outro-Stelle noch ein Drop, liegt das Outro erst dahinter, am Ende des Tracks.
+- Auto Cue, Slot-Belegung: Bei Regeln steht jetzt „vor (-)“ und „nach (+)“. Die Abstände 256 und 512 Schläge sind entfallen, ebenso die doppelten Stellen „Erster Schlag“ (gleich Intro), „32 Schläge vor Drop 1“ und „Build (32 Schläge vor Drop 2)“ samt eigener Sicherheit: Die Regel „32 Schläge vor“ setzt dasselbe. Gespeicherte Belegungen setzen ihre Cues weiter an dieselben Stellen.
+- Auto Cue, Slot-Belegung: „Drop 2“ heißt jetzt „Letzter Drop“, denn der kann auch der einzige oder dritte sein. „Build 1“ und „Build 2“ sind entfallen, weil Auto Cue sie in vielen Tracks nicht fand. Gespeicherte Regeln darauf zählen jetzt ab 32 Schlägen vor dem Drop.
 - Auto Cue: Bekommt ein Track ohne Cues neue, nennt die Meldung im DJ-Editor, welche fehlen und warum (Stelle nicht erkannt, zu unsicher, kein Platz). Jeder Lauf steht zusätzlich in der Datei `autocue.log` im Protokoll-Ordner.
-- Beatgrid: TrackTab erkennt Tempowechsel und Rampen jetzt auch ohne Tempoangabe im Dateinamen, auch kleine Wechsel wie 128 auf 126 BPM (Modi Flex und Auto). Bei Tracks mit festem Tempo ändert sich nichts.
+- Auto Cue, Training: Letzter Drop und Break 1 sind nicht mehr Pflicht. Es genügt eine beliebige Stelle auf einem Hot Cue, zum Beispiel nur Break 1 und Drop 1. Nicht belegte Stellen schätzt Auto Cue, und die Einstellungen zeigen je Stelle, ob sie gelernt wird. Mit letztem Drop und Break 1 trifft es weiterhin am besten; vorhandene Modelle gelten unverändert. Modelle ohne diese beiden Stellen lassen sich nicht in ältere TrackTab-Fassungen importieren.
+- Beatgrid: TrackTab erkennt Tempowechsel und Rampen jetzt auch ohne Tempoangabe im Dateinamen, auch kleine Wechsel wie 128 auf 126 BPM (Modi Flex und Auto). Trap-Übergänge wie 70 → 128 werden in der Rampe als 140 → 128 gezählt, statt mitten in der Rampe umzuspringen. Bei Tracks mit festem Tempo ändert sich nichts.
+- DJ-Ansicht: Neuer Knopf „Rampen analysieren“ im Beatgrid-Editor. Du setzt nur Start und Ende jeder Rampe, TrackTab misst dazwischen Schlagzahl und Schläge und berichtigt das Tempo davor und danach, wenn es nicht zum Audio passt. Das gilt für alle Rampen im Track auf einmal, auch für direkt aneinanderstoßende (100 → 120 → 140), und nach „Rampe Ende“ von selbst.
+- DJ-Ansicht und Bearbeiten: „Historie“ im „…“-Menü jeder Zeile zeigt, wann was gemessen, bearbeitet, von Auto Cue gesetzt oder weggelassen, übernommen und mit Rekordbox abgeglichen wurde. Änderungen und Messungen werden ab dieser Version festgehalten.
+- Einzelprüfungen: „Dateien öffnen“ nimmt jetzt auch Ordner, einzeln oder zusammen mit Dateien. Unterordner werden mit durchsucht, bei mehr als 100 Dateien fragt TrackTab vorher nach. Jeder Track erscheint, sobald er gemessen ist, und der Lauf lässt sich abbrechen.
 - Fehlgeschlagene Analysen beim Scan und beim Aufnehmen neuer Dateien erscheinen als Hinweis mit Anzahl; „Details“ nennt je Track den Grund.
 
 ### Changed
@@ -27,12 +35,20 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 - Backups: Von mehreren Backups in derselben Stunde zählt nur das letzte, ältere Stände bleiben dadurch länger erhalten. Der Stand vor einer Wiederherstellung wird eigens gesichert.
 - Mehr Fehler landen im Fehlerprotokoll, statt still übergangen zu werden; derselbe Fehler höchstens alle zehn Minuten.
 - Aufgeklappter Track: Unter der Wellenform stehen die Messwerte als Kacheln mit kurzer Einordnung (Cutoff, Lautheit, True Peak, Dynamik, Format, Samplerate, Dateigröße). Der Abspielen-Knopf sitzt links neben der Wellenform, die Zeit oben rechts darin.
-- Auto Cue: Abstände stehen überall in Schlägen statt in Takten („32 Schläge vor Drop 2“ statt „8 Takte“). Deine Slot-Belegung bleibt unverändert.
-- Auto Cue: Eine Regel mit festem Abstand richtet sich nach der Sicherheit ihrer Stelle: Steht der Cue auf Drop 2, steht auch der davor. „Übrige Cues“ gilt nur noch für automatisch verteilte Memory Cues.
+- Auto Cue: Abstände stehen überall in Schlägen statt in Takten („32 Schläge vor dem letzten Drop“ statt „8 Takte“). Deine Slot-Belegung bleibt unverändert.
+- Auto Cue: Eine Regel mit festem Abstand richtet sich nach der Sicherheit ihrer Stelle: Steht der Cue auf dem letzten Drop, steht auch der davor. „Übrige Cues“ gilt nur noch für automatisch verteilte Memory Cues.
 - Auto Cue: Automatische Memory Cues verteilen sich gleichmäßiger und reichen bis zur nächsten sicher erkannten Stelle, statt bei einer unsicheren wegzufallen. Wird außer dem Intro nichts erkannt, bleiben die bisherigen Cues stehen.
 - DJ-Ansicht: „An Audio anpassen“ trifft Rampen genauer, auch wenn die Tempoänderung erst nach „Rampe Start“ beginnt. Ist ein Tempo im halben Takt gezählt (70 → 128 ist in Wirklichkeit 140 → 128), zählt TrackTab die Schläge der Rampe passend.
+- DJ-Ansicht: Gelbe Hinweise verschwinden nach einigen Sekunden von selbst, statt auf einen Klick zu warten. Fehler bleiben stehen.
+- DJ-Ansicht: „Info“ steht als erster Reiter in der Seitenleiste und ist beim Öffnen eines Tracks ausgewählt. Die Tastenkürzel stehen nicht mehr darin, sondern in einem eigenen Fenster, zu öffnen über den Knopf mit der Tastatur neben „Q“.
+- DJ-Ansicht: „Info“ ist neu geordnet: oben das Tempo mit Hinweis, wenn der BPM-Tag der Datei nicht passt, darunter je eine Zeile für Beatgrid, Phrasen, Vocals und Cues mit Herkunft, Anzahl und den Aktionen dazu. Eine reine Messung heißt dort und in der Historie jetzt „Eigene Analyse“ statt „bearbeitet“. Vocals haben überall dasselbe neue Mikrofon-Symbol.
+- DJ-Ansicht: „Analysieren“ unter Info misst jetzt nacheinander Beatgrid, Phrasen und Vocals und setzt danach die Cues mit Auto Cue. Was nicht eingerichtet oder gesperrt ist, entfällt; die Symbole auf dem Knopf zeigen die Schritte.
+- DJ-Ansicht: Die Seitenleiste zeigt die Reiter in der Reihenfolge Info, Phrasen, Memory Cue, Hot Cue. Der Reiter „Beatgrid“ über den Werkzeugen öffnet rechts Info, „Phrasen“ die Phrasen, „Beatjump/Loop“ lässt die Seitenleiste, wie sie ist.
+- DJ-Ansicht: Die Analyse-Sperre ist jetzt ein Schloss direkt im Reiter „Beatgrid“ bzw. „Phrasen“ und unter Info, statt eines Schilds daneben.
+- DJ-Ansicht: Unter Info steht Auto Cue als Symbol in der Zeile der Cues. Beim Zurücksetzen nennt TrackTab, welcher Stand danach gilt; gibt es keinen, steht dort ein Papierkorb und der Bereich wird gelöscht. Das Symbol ist immer da und blass, wenn es nichts zu tun gibt. „Wo wird gespeichert?“ steht jetzt im Tooltip des App-Symbols in der Waveform.
 
 ### Fixed
+- DJ-Ansicht: Eine Rampe oder ein „ab hier“ verschobenes Raster vor der Stelle, an der das Beatgrid verankert ist, brachte die Tempowechsel-Marken durcheinander; „An Audio anpassen“ und „Rampen analysieren“ brachen dann ab. Betroffene Tracks werden beim Öffnen im DJ-Editor berichtigt.
 - Wiedergabe: Schnelles Weiterspringen meldete fälschlich „Wiedergabe fehlgeschlagen“, und ein Wiederholungsversuch konnte einen schon übersprungenen Track erneut laden.
 - Warteschlange: Tracks, die während der Wiedergabe in den Papierkorb gelegt wurden oder als „Datei fehlt“ gelten, werden übersprungen, statt die Wiedergabe anzuhalten.
 - Zwei Benutzerkonten auf einem Mac: Lief TrackTab schon in einem Konto, öffnete ein Start im anderen dessen Bibliothek statt der eigenen. Jetzt bekommt jedes Konto sein eigenes TrackTab.
@@ -40,6 +56,7 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 - Rekordbox: Phrasen lagen falsch, wenn das Beatgrid dort nach der Phrasenanalyse geändert wurde (etwa bei „100 → 128 BPM“): Sie endeten zu früh oder liefen über das Trackende hinaus. TrackTab erkennt das meist und rechnet sie um, von Hand verschobene bleiben. **Nach dem Update einmal „Mit Rekordbox abgleichen“ starten.**
 - Rekordbox: Wurde nur das Beatgrid nach Rekordbox geschrieben, zeigten die dort vorhandenen Phrasen danach auf falsche Stellen. Sie werden jetzt mitgeführt.
 - Beatgrid: Ein einzelner defekter Abschnitt in der Datei verhinderte die Tempoerkennung des ganzen Tracks.
+- Suche: In Safari schob sich beim Tippen und Löschen der Kontakte-Knopf des Browsers über den Text im Suchfeld.
 - Scan: Ein kurzer Verbindungsaussetzer ließ einen laufenden Scan als fertig erscheinen.
 - Scan: Schnipsel, die für eine Analyse zu kurz sind, zählten bei jedem Update wieder als „ohne Daten“.
 

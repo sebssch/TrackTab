@@ -15,10 +15,10 @@ check_playlist: "Prüfliste"       # an diesen Tracks wird gemessen, nie gelernt
 name: ""
 
 # Was gelernt wird, kommt aus der Slot-Belegung der Instanz (Einstellungen ->
-# Auto Cue), wie in der App. Drop 2 und Break 1 muessen dort auf einem Hot Cue
-# liegen. Nur zum Ausprobieren laesst sich hier eine feste Hot-Cue-Zuordnung
-# setzen (A..H); Pflicht drop2 + break1, optional drop1, break2, outro_start --
-# die uebrigen lernen dann aus den Memory Cues.
+# Auto Cue), wie in der App. Mindestens eine Stelle muss dort auf einem Hot Cue
+# liegen, am besten der letzte Drop (drop2) und Break 1. Nur zum Ausprobieren laesst
+# sich hier eine feste Hot-Cue-Zuordnung setzen (A..H) aus drop2, break1, drop1,
+# break2, outro_start -- mit drop2 + break1 lernen die uebrigen aus den Memory Cues.
 # label_slots: {drop2: C, break1: A}
 
 # Nach der Rueckfrage kommt das neue Modell in die Modellbibliothek der Instanz

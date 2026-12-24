@@ -9,7 +9,8 @@ Kern (train_core(), aufgerufen aus job.py) mit ihren eigenen Daten.
     1  Instanz: DB, config.local.yaml und Rekordbox-Pfad kommen aus ihr
        (config.use_base_dir()).
     2  Tracks: Training = Playlist "Training", Messung = "Pruefliste", beide nur
-       mit Hand-Cues Hot A + Hot C; Ueberschneidung = Abbruch.
+       mit Hand-Cues auf den gelernten Hot Cues (labels.required_slots());
+       Ueberschneidung = Abbruch.
     3  Vorbereiten: Versatz messen, fehlende Grids aus Rekordbox uebernehmen
        (schreibt in die DB der Instanz -- dieselbe Uebernahme wie in der App).
     4  Export der Takt-Merkmale (nur Geaendertes), 5 Grundmodelle, 6 Anker-Kette.
@@ -226,7 +227,8 @@ def collect(cfg: dict, training: str, check: str, gold_file: str | None, log, ne
         conn.close()
     ls = label_slots if label_slots is not None else labels.DEFAULT_LABEL_SLOTS
     req = sorted("ABCDEFGH"[s - 1] for s in labels.required_slots(ls))
-    need = " + ".join(f"Hot {c}" for c in req) if req else "zum Lernen"
+    need = " + ".join(f"Hot {c}" for c in req) if req else \
+        "(" + " oder ".join(f"Hot {c}" for c in sorted("ABCDEFGH"[s - 1] for s in ls.values())) + ")"
     both = set(train_paths) & set(check_paths)
     if both:
         raise TrainError(f"{len(both)} Tracks stehen in „{train_name}“ UND in „{check_name}“ -- "
@@ -319,6 +321,11 @@ def train_core(cfg: dict, params: dict, staging: Path, work: Path, log,
     log("Gelernt wird: " + ", ".join(
         [f"{r} = Hot {letters[s - 1]}" for r, s in label_slots.items()]
         + [f"{r} aus Memory Cues" for r in memory_roles]))
+    free = labels_mod.is_free(label_slots)
+    if free:
+        log("  Ohne den letzten Drop fehlt der Bezug: jede Stelle wird fuer sich gelernt.")
+    if plan["lost"]:
+        log("  Aus Memory Cues so nicht lernbar, Auto Cue schaetzt sie: " + ", ".join(plan["lost"]))
     if memory_roles:
         n_mem = labels_mod.count_with_memory(train_items)
         log(f"  {n_mem} von {len(train_items)} Trainingstracks haben Memory Cues")
@@ -342,8 +349,9 @@ def train_core(cfg: dict, params: dict, staging: Path, work: Path, log,
     t0 = time.time()
     try:
         bar = base.train(files, str(staging), folds, log=log, min_tracks=MIN_PROBE if probe else 20,
-                         label_slots=label_slots, progress=phase("base"), cancel=cancel)
-        chn = chain.train(files, str(staging), folds, log=log, min_tracks=MIN_PROBE if probe else 20,
+                         label_slots=label_slots, progress=phase("base"), cancel=cancel,
+                         min_labels=0 if probe else 10)
+        chn = chain.no_chain() if free else chain.train(files, str(staging), folds, log=log, min_tracks=MIN_PROBE if probe else 20,
                           min_labels=0 if probe else 10, label_slots=label_slots,
                           progress=phase("chain"), cancel=cancel, memory_roles=memory_roles)
     except base.Cancelled:
@@ -376,7 +384,9 @@ def train_core(cfg: dict, params: dict, staging: Path, work: Path, log,
                 "dataset_version": dataset.DATASET_VERSION,
                 "feature_version": bar["meta"]["feature_version"],
                 "label_slots": labels_mod.letters(label_slots), "memory_roles": list(memory_roles),
-                "suggested_slots": suggested, "skipped": chn["meta"].get("skipped", []),
+                "suggested_slots": suggested, "skipped": ([r for r in label_slots if r not in bar["meta"]["own_roles"]] if free
+                                              else chn["meta"].get("skipped", [])),
+                "free": free,
                 "own_roles": sorted(set(bar["meta"].get("own_roles", []))
                                     | {r for r in ("drop1", "break1", "break2", "outro_start")
                                        if r in chn["meta"].get("feature_names", {})}

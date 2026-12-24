@@ -76,11 +76,11 @@ class Track:
 
 def load_tracks(files: list[str], seed: int, log=print, label_slots: dict | None = None,
                 cancel=None, memory_roles=None) -> list[Track]:
-    """label_slots: Hot-Cue-Zuordnung (labels.learn_plan()["hot"]), Drop 2 ist Pflicht
-    (der Bezug). Rollen der Kette mit eigenem Hot Cue (Drop 1, Break 2, Outro) nehmen
-    ihr Label aus diesem Slot, Rollen in memory_roles aus den Memory Cues
-    (position_labels()), alle uebrigen bekommen keines (None = wie frueher alle aus
-    den Memory Cues). Ein Track ohne Drop 2 faellt heraus."""
+    """label_slots: Hot-Cue-Zuordnung (labels.learn_plan()["hot"]), Drop 2 ist der Bezug,
+    ohne ihn gibt es keine Kette (no_chain()). Rollen der Kette mit eigenem Hot Cue
+    (Drop 1, Break 2, Outro) nehmen ihr Label aus diesem Slot, Rollen in memory_roles
+    aus den Memory Cues (position_labels()), alle uebrigen bekommen keines (None = wie
+    frueher alle aus den Memory Cues). Ein Track ohne Drop 2 faellt heraus."""
     ls = label_slots or DEFAULT_LABEL_SLOTS
     c_slot = ls["drop2"]
     direct = {r: int(ls[r]) for r in ("drop1", "break2", "outro_start") if r in ls}
@@ -133,6 +133,15 @@ def load_tracks(files: list[str], seed: int, log=print, label_slots: dict | None
         except Exception as exc:                   # noqa: BLE001
             log(f"  uebersprungen {os.path.basename(path)}: {type(exc).__name__}: {exc}")
     return tracks
+
+
+def no_chain() -> dict:
+    """Ergebnis fuer ein freies Training (labels.is_free()): ohne Drop 2 gibt es keine
+    Kette, die Laufzeit rechnet allein mit den Modellen aus base.py. Die Metadaten
+    bleiben, weil Import (package.check()) und Lader die Merkmalsversion pruefen."""
+    return {"meta": {"feature_version": CHAIN_FEATURE_VERSION, "trained_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                     "n_tracks": 0, "labels": {}, "feature_names": {}, "oof": {}, "skipped": []},
+            "calibration": {}, "summary": {}}
 
 
 def _rows(t: Track, role: str, d1, label, outro_bars: tuple = OUTRO_CANDIDATE_BARS):
@@ -221,7 +230,7 @@ def train(files: list[str], out_dir: str, n_folds: int = 5, seed: int = 42, save
     # Outro: ganzer Bereich nach Drop 2 bis zum Ausklang, Abstand der Regel aus den
     # eigenen Outro-Labels (frueher fest 8..32 Takte, Regel +16).
     outro_bars, outro_default = learned_outro(tracks)
-    log(f"  Outro: gesucht +8..+{outro_bars[-1]} Takte nach Drop 2 bis zum Ausklang, "
+    log(f"  Outro: gesucht +8..+{outro_bars[-1]} Takte nach dem letzten Drop bis zum Ausklang, "
         f"Regel +{outro_default} Takte")
     steps, step = 2 * n_folds + (4 if save else 0), 0
 

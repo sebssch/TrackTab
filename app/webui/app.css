@@ -189,6 +189,11 @@
   input[type=search], select { background:var(--bg); color:var(--fg); border:1px solid var(--line);
           border-radius:7px; padding:7px 10px; font-size:14px; }
   input[type=search] { min-width:260px; flex:1; }
+  /* Safari blendet in Textfeldern seinen Kontakte-Knopf (AutoFill) IN das Feld ein und
+     schiebt ihn ueber den Text -- im schmalen Such-Badge blieb davon nichts uebrig.
+     TrackTab fragt nirgends Kontaktdaten ab, deshalb ueberall aus. */
+  input::-webkit-contacts-auto-fill-button { display:none !important; visibility:hidden;
+    pointer-events:none; width:0; margin:0; }
   /* Suchfeld als Box: Lupe, Such-Badges, Eingabe und Trefferzahl in einem Rahmen. */
   .searchwrap { position:relative; min-width:260px; flex:1; display:flex; align-items:center;
                 flex-wrap:wrap; gap:6px; min-height:36px; padding:3px 10px; cursor:text;
@@ -245,7 +250,7 @@
   .searchwrap.pending .searchpend { display:inline-flex; align-items:center; gap:5px; flex:0 1 auto;
     max-width:100%; border:1px dashed var(--accent); border-radius:4px; padding:0 7px;
     color:var(--accent); font-size:12px; font-weight:600; }
-  .searchwrap.pending .searchpend input[type=search] { flex:0 1 auto; min-width:3ch; padding:3px 0;
+  .searchwrap.pending .searchpend input[type=search] { flex:0 1 auto; min-width:3ch; max-width:40ch; padding:3px 0;
     font-size:13px; color:var(--fg); }
   /* Eigenes × des Badges statt des Browser-Loeschknopfs (der schob sich ueber den Text). */
   .searchwrap.pending .searchpend input[type=search]::-webkit-search-cancel-button { display:none; }
@@ -495,13 +500,16 @@
                 cursor:pointer; opacity:.75; }
   .toast-undo svg { width:15px; height:15px; }
   .toast-undo:hover { opacity:1; background:rgba(255,255,255,.18); }
-  /* "Details" bei fehlgeschlagenen Tracks (addFailureDetails() in app.js). */
-  .toast-details { display:inline-block; margin:6px 10px 2px 0; padding:2px 10px; border-radius:6px;
+  /* "Details" bei fehlgeschlagenen Tracks (addFailureDetails() in app.js), "Abbrechen" waehrend
+     eines Laufs (progressToast() mit onCancel). */
+  .toast-details, .toast-cancel { display:inline-block; margin:6px 10px 2px 0; padding:2px 10px; border-radius:6px;
                    border:1px solid rgba(255,255,255,.55); background:transparent; color:#fff;
                    font:inherit; font-size:13px; cursor:pointer; }
   .toast-text + .toast-details { margin-left:0; }
   span.toast-text + .toast-details { margin-left:10px; }
-  .toast-details:hover { background:rgba(255,255,255,.18); }
+  .toast-details:hover, .toast-cancel:hover:not(:disabled) { background:rgba(255,255,255,.18); }
+  .toast-cancel { margin-right:0; }
+  .toast-cancel:disabled { opacity:.6; cursor:default; }
   /* Fortschritts-Toast (progressToast()) -- Balken am unteren Rand statt der
      frueheren Statuszeile ueber der Einzelprüfungen-Tabelle. */
   .toast.progress { padding-bottom:10px; }
@@ -1832,6 +1840,38 @@ body.overlay-open { overflow:hidden; }
 .failitem b { color:var(--fg); }
 .failitem .failpath { color:var(--dim); font-size:12px; overflow-wrap:anywhere; }
 .failitem .failreason { color:var(--fake); overflow-wrap:anywhere; }
+/* Historie eines Tracks (#djHistoryOverlay, djShowHistory() in dj.js): DJ-Ansicht und Zeilenmenue in Bearbeiten. */
+.confirmbox.djhistbox { max-width:680px; width:92vw; max-height:calc(100vh - 64px); box-sizing:border-box;
+                        display:flex; flex-direction:column; }
+.djhistbox h3 { margin-bottom:2px; }
+.djhist-track { margin:0 0 12px; color:var(--dim); font-size:13px; overflow-wrap:anywhere; }
+.djhist-state { flex:none; display:flex; flex-direction:column; gap:3px; padding:10px 12px; border:1px solid var(--line);
+                border-radius:8px; font-size:12px; }
+.djhist-state .dj-inforow > span { flex:0 0 170px; }
+.djhist-items { flex:1 1 auto; min-height:120px; overflow-y:auto; margin-top:12px; font-size:13px; line-height:1.45; }
+.djhist-items h4 { position:sticky; top:0; margin:0; padding:8px 0 4px; background:var(--card); font-size:12px; color:var(--dim); }
+.djhist-item { display:grid; grid-template-columns:142px 1fr; gap:12px; padding:7px 0; border-top:1px solid var(--line); }
+.djhist-item time { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; }
+.djhist-item > div { min-width:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.djhist-item > div > div, .djhist-item details { color:var(--dim); font-size:12px; }
+.djhist-item summary { cursor:pointer; color:var(--accent); }
+.djhist-empty { color:var(--dim); }
+.djhistbox .confirmnote { margin:12px 0 0; font-size:12px; }
+/* Tastenkuerzel der DJ-Ansicht (#djKeysOverlay, djShowShortcuts() in dj.js). */
+.confirmbox.djkeysbox { max-width:720px; width:92vw; max-height:calc(100vh - 64px); box-sizing:border-box; display:flex; flex-direction:column; }
+.djkeys { flex:1 1 auto; min-height:0; overflow-y:auto; display:grid; grid-template-columns:1fr 1fr; gap:20px 32px; font-size:13px; }
+.djkeys section { min-width:0; }
+.djkeys section.wide { grid-column:1 / -1; }
+.djkeys h4 { margin:0 0 6px; font-size:12px; font-weight:600; color:var(--dim); }
+.djkeys p { margin:0 0 8px; }
+.djkeys-row { display:grid; grid-template-columns:104px 1fr; align-items:center; gap:12px; min-height:32px; border-top:1px solid var(--line); }
+.djkeys-row > span:first-child { display:flex; gap:4px; }
+.djkeys-caps { display:flex; flex-wrap:wrap; gap:8px; }
+.djkeys-caps span { display:flex; flex-direction:column; align-items:center; gap:3px; min-width:42px; color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; }
+.djkeys kbd { display:inline-block; box-sizing:border-box; min-width:24px; padding:3px 7px; border:1px solid var(--line); border-bottom-width:2px; border-radius:5px;
+  background:var(--bg); color:var(--fg); font:inherit; font-size:12px; line-height:1.2; text-align:center; white-space:nowrap; }
+.djkeys-caps kbd { width:100%; padding:7px 0; font-size:14px; }
+@media (max-width:640px) { .djkeys { grid-template-columns:1fr; } }
 /* Auswahl der Tracks, die beim Uebertragen ueberschrieben werden (#rbPushOverlay). */
 .confirmbox.rbpushbox { max-width:640px; width:92vw; }
 .rbpushtools { display:flex; gap:6px; margin:10px 0 8px; flex-wrap:wrap; }
@@ -3491,7 +3531,6 @@ body[data-layout="dj"] table.trk > tbody > tr.row.expanded:hover + tr.detail .gr
   padding:0 7px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg);
   font:inherit; font-size:12px; font-variant-numeric:tabular-nums; cursor:pointer; white-space:nowrap; }
 .dj-btn svg { width:15px; height:15px; display:block; }
-.dj-lockbtn { padding:0 7px; font-size:11px; }
 .dj-btn:hover:not(:disabled):not(.on) { background:color-mix(in srgb, var(--fg) 8%, var(--card)); }
 .dj-btn:disabled { opacity:.4; cursor:default; }
 .dj-btn.on { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
@@ -3564,10 +3603,20 @@ canvas.dj-zoom { height:220px; cursor:grab; }
 .dj-pad i { position:absolute; right:2px; top:2px; display:none; padding:1px; border-radius:4px; background:rgba(0,0,0,.45); }
 .dj-pad i svg { width:12px; height:12px; display:block; }
 .dj-pad.on:hover i { display:block; }
-.dj-modes { display:inline-flex; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:2px; }
-.dj-mode { border:none; background:none; color:var(--fg); font:inherit; font-size:12px; height:24px; padding:0 10px; border-radius:6px; cursor:pointer; white-space:nowrap; }
+.dj-modes { display:inline-flex; background:var(--bg); border:1px solid var(--line); border-radius:9px; padding:2px; gap:8px; }
+.dj-mode { border:none; background:none; color:var(--fg); font:inherit; font-size:12px; height:28px; padding:0 12px; border-radius:7px; cursor:pointer; white-space:nowrap; }
 .dj-mode:hover { background:rgba(127,127,127,.12); }
-.dj-mode.on { background:var(--card); color:var(--accent); font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.12); }
+/* Aktiv nur Farbe und Flaeche, nicht fetter: sonst passt die Strichstaerke der Icons nicht (Nutzervorgabe). */
+.dj-mode.on { color:var(--accent); }
+.dj-mode.on:hover { background:none; }
+/* Reiter samt Schloss der Analyse-Sperre: zwei Knoepfe auf einer Flaeche. */
+.dj-modetab { display:inline-flex; align-items:center; border-radius:7px; }
+.dj-modetab.on { background:var(--card); box-shadow:0 1px 2px rgba(0,0,0,.12); }
+.dj-lockbtn { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; margin:0 3px 0 -6px; padding:0; border:none; border-radius:6px; background:none; color:var(--dim); cursor:pointer; }
+.dj-lockbtn svg { width:13px; height:13px; display:block; }
+.dj-lockbtn:not(.on) { opacity:.65; }
+.dj-lockbtn:hover { background:rgba(127,127,127,.14); color:var(--fg); opacity:1; }
+.dj-lockbtn.on { color:var(--accent); }
 .dj-sep { width:1px; height:18px; background:var(--line); margin:0 3px; }
 .dj-toollabel { display:inline-flex; align-items:center; gap:4px; color:var(--dim); font-size:12px; white-space:nowrap; }
 .dj-toollabel svg { width:14px; height:14px; }
@@ -3580,12 +3629,14 @@ canvas.dj-zoom { height:220px; cursor:grab; }
 .dj-rampend.warn { color:var(--susp); }
 /* Zusammengehoerige Knoepfe brechen nur gemeinsam um. */
 .dj-group { display:inline-flex; align-items:center; gap:6px; }
+/* Rueckgaengig, Q und Tastenkuerzel bleiben auch in der zweiten Zeile rechts. */
+.dj-endgroup { margin-left:auto; }
 .dj-bpminput { width:76px; height:28px; padding:0 6px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); font:inherit; font-size:13px; font-variant-numeric:tabular-nums; }
 /* Werkzeugleiste unter den Reitern: Zeilen (.dj-trow) aus beschrifteten Gruppen (djToolGroup()),
    Knopfreihen ohne Abstand (djSegRow()), Rampe als eigener Kasten (djRampTools()). */
 .dj-tools { flex-direction:column; align-items:stretch; flex-wrap:nowrap; gap:10px; padding:10px; }
 /* Nur der Inhalt des Reiters ist hinterlegt (Karte wie die Seitenleiste .dj-side); Reiter-Umschalter,
-   Memory Cue, Sperren, Rueckgaengig und Q stehen frei in der Zeile darueber (Nutzervorgabe). */
+   Memory Cue, Rueckgaengig und Q stehen frei in der Zeile darueber (Nutzervorgabe). */
 .dj-tools { border:1px solid var(--line); border-radius:8px; background:var(--card); }
 /* Beatjump/Loop luftiger: mehr Abstand zwischen den Gruppen und breitere Wert-Knoepfe. */
 .dj-tools[data-mode="cue"] { gap:18px; padding:14px; }
@@ -3593,10 +3644,8 @@ canvas.dj-zoom { height:220px; cursor:grab; }
 .dj-tools[data-mode="cue"] .dj-tbtns { gap:10px; }
 .dj-tools[data-mode="cue"] .dj-btn.kb { min-width:48px; padding:5px 10px; }
 .dj-tools[data-mode="cue"] .dj-jumpmid { margin:0 4px; }
-/* Reiter-Umschalter: die fette Schrift des aktiven Reiters ist schon reserviert (unsichtbare
-   Zweitzeile ueber data-text), sonst rueckt beim Umschalten alles daneben um ein paar Pixel. */
-.dj-mode { display:inline-grid; align-items:center; justify-items:center; }
-.dj-mode::after { content:attr(data-text); font-weight:600; visibility:hidden; height:0; overflow:hidden; }
+.dj-mode { display:inline-flex; align-items:center; gap:6px; }
+.dj-mode svg { width:14px; height:14px; flex:none; }
 /* Aktive Schalter in den Werkzeugen hell hinterlegt statt in voller Hauptfarbe. */
 .dj-tools .dj-btn.on { background:color-mix(in srgb, var(--accent) 14%, var(--card)); border-color:color-mix(in srgb, var(--accent) 55%, var(--line)); color:var(--accent); }
 .dj-tools .dj-btn.on:hover:not(:disabled) { background:color-mix(in srgb, var(--accent) 22%, var(--card)); border-color:var(--accent); }
@@ -3683,7 +3732,7 @@ canvas.dj-zoom { height:220px; cursor:grab; }
 .dj-rbstate { font-size:11px; color:var(--dim); }
 .dj-rbstate.warn { color:#c97a00; }
 .dj-rbbtns { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
-.dj-rbbtn { display:inline-flex; align-items:center; justify-content:center; gap:4px; min-width:0; height:28px; padding:0 4px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); font:inherit; font-size:11px; cursor:pointer; white-space:nowrap; }
+.dj-rbbtn { display:inline-flex; align-items:center; justify-content:center; gap:4px; min-width:0; height:34px; padding:0 4px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); font:inherit; font-size:11px; cursor:pointer; white-space:nowrap; }
 .dj-rbbtn:hover { background:color-mix(in srgb, var(--fg) 8%, var(--card)); }
 .dj-rbbtn svg { width:13px; height:13px; flex:none; }
 .dj-colorpop { position:absolute; left:8px; right:8px; z-index:5; display:grid; grid-template-columns:repeat(9, minmax(0, 34px)); justify-content:center; gap:5px; padding:8px; background:var(--card); border:1px solid var(--line); border-radius:8px; box-shadow:0 4px 14px rgba(0,0,0,.2); }
@@ -3691,13 +3740,35 @@ canvas.dj-zoom { height:220px; cursor:grab; }
 .dj-swatch { aspect-ratio:1; min-width:0; padding:0; border:none; border-radius:50%; cursor:pointer; }
 .dj-swatch:hover { box-shadow:0 0 0 2px var(--dim); }
 .dj-swatch.on { box-shadow:0 0 0 2px var(--card), 0 0 0 4px var(--fg); }
-.dj-info { display:flex; flex-direction:column; gap:6px; padding:6px; font-size:12px; }
+/* Reiter Info (djInfoHTML()): Tempo, je Bereich eine Zeile mit Aktionen, zwei Knoepfe, Fusszeile. */
+.dj-info { padding:8px; font-size:12px; line-height:1.35; }
+.dj-info svg { width:15px; height:15px; flex:none; display:block; }
+.dj-info .warn { color:var(--susp); }
+.dj-infotempo { padding-bottom:10px; color:var(--dim); }
+.dj-infotempo b { color:var(--fg); font-size:22px; font-weight:600; font-variant-numeric:tabular-nums; }
+.dj-infotempo > span { display:flex; align-items:center; gap:4px; font-size:11px; }
+.dj-infotempo > span svg { width:13px; height:13px; }
+.dj-inforow2 { display:flex; align-items:center; gap:2px; min-height:44px; box-sizing:border-box; padding:3px 0; border-top:1px solid var(--line); }
+.dj-infoicon { margin-right:7px; color:var(--dim); }
+.dj-inforow2 > div { flex:1 1 0; min-width:0; }
+.dj-inforow2 b { display:block; font-weight:600; }
+.dj-inforow2 > div > span { display:block; color:var(--dim); font-size:11px; font-variant-numeric:tabular-nums; }
+.dj-inforow2 .warn { display:inline-block; vertical-align:-2px; margin-left:2px; cursor:help; }
+.dj-inforow2 .warn svg { width:13px; height:13px; }
+.dj-infobtn { display:inline-flex; align-items:center; justify-content:center; flex:none; width:26px; height:26px; padding:0; border:none; border-radius:6px; background:none; color:var(--dim); cursor:pointer; }
+.dj-infobtn:hover:not(:disabled) { background:rgba(127,127,127,.14); color:var(--fg); }
+.dj-infogap { flex:none; width:26px; }
+.dj-infobtn.on { background:var(--accent-bg); color:var(--accent); }
+.dj-infobtn.off, .dj-infobtn:disabled { opacity:.4; cursor:default; }
+.dj-steps { display:inline-flex; align-items:center; gap:7px; margin-right:4px; }
+.dj-steps .off { opacity:.4; }
+.dj-infoacts .dj-btn.running { opacity:1; cursor:progress; }
+.dj-steps .now { color:var(--accent); animation:djVocalPulse 1.2s ease-in-out infinite; }
+.dj-infoacts { display:grid; grid-auto-columns:minmax(0, 1fr); grid-auto-flow:column; gap:6px; padding-top:10px; border-top:1px solid var(--line); }
+/* Zeilen "Name: Wert" oben in der Historie. */
 .dj-inforow { display:flex; align-items:baseline; gap:6px; }
 .dj-inforow > span { color:var(--dim); flex:1 1 auto; }
 .dj-inforow > b { font-weight:600; font-variant-numeric:tabular-nums; }
-.dj-link { border:none; background:none; padding:0; color:var(--accent); font:inherit; font-size:11px; cursor:pointer; }
-.dj-link:hover { text-decoration:underline; }
-.dj-note { color:var(--dim); font-size:11px; line-height:1.4; }
 /* Beatjump-Anzeige bei gehaltener Taste: ueber der Listenspalte (left/width aus djShowJumpHud()), nimmt keine Klicks an. */
 .dj-jumphud { position:fixed; top:50%; transform:translateY(-50%); z-index:9000; box-sizing:border-box; display:flex; flex-direction:column; align-items:center; gap:2px;
   padding:14px 12px 12px; border:1px solid var(--line); border-radius:16px; color:var(--fg); background:color-mix(in srgb, var(--card) 78%, transparent);
@@ -3713,9 +3784,6 @@ canvas.dj-zoom { height:220px; cursor:grab; }
 .dj-jumphud-keys span.on { color:var(--fg); font-weight:700; }
 .dj-jumphud-keys span.on kbd { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
 @media (prefers-reduced-motion: reduce) { .dj-jumphud { transition:none; } }
-.dj-keys { display:grid; gap:3px; margin-top:4px; padding-top:8px; border-top:1px solid var(--line); }
-.dj-keys > div { display:flex; align-items:center; gap:6px; color:var(--dim); font-size:11px; }
-.dj-keys kbd { flex:none; min-width:34px; }
 @media (max-width:1100px) {
   .dj { grid-template-columns:minmax(0, 1fr); }
   .dj-pads { grid-template-columns:repeat(4, minmax(0, 1fr)); }

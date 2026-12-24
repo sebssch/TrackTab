@@ -13,8 +13,16 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Protection when writing tags: before every change to tags or cover, TrackTab keeps the file’s previous state. If writing is interrupted (disk full, crash, drive disconnected), it is restored, if necessary at the next start. No additional space needed on APFS drives.
 - Auto Cue: if a track already has cues, Auto Cue no longer replaces them right away. In the DJ editor you first see a preview (“Preview Auto Cue” / “Preview existing cues”) and then apply or discard it. With several tracks, every track that has cues gets a suggestion, shown in the DJ list by the label “Auto Cue suggestion”; tracks without cues still get them directly.
 - Auto Cue: every slot can be set as a loop (4, 8, 16, 32 or 64 beats). If there isn’t enough room before the end of the track, the loop gets shorter. One memory loop per track can be “Active automatically” and then starts by itself during playback (“Active Loop” in Rekordbox).
+- Auto Cue: Automatic memory cues now sit where the music changes (bass, drums or melody come in or drop out, a phrase starts) instead of bluntly in the middle of a section. They stay on the 32-beat grid, and the last 32 beats before the end stay free.
+- Auto Cue: if another drop follows the detected outro spot, the outro now comes after it, at the end of the track.
+- Auto Cue, slot assignment: rules now read “before (-)” and “after (+)”. The distances 256 and 512 beats are gone, and so are the duplicate spots “First beat” (same as Intro), “32 beats before drop 1” and “Build (32 beats before drop 2)” with its own confidence setting: the rule “32 beats before” sets the same cue. Saved assignments keep setting their cues at the same spots.
+- Auto Cue, slot assignment: “Drop 2” is now called “Last drop”, because it can also be the only or the third one. “Build 1” and “Build 2” are gone because Auto Cue did not find them in many tracks. Saved rules based on them now count from 32 beats before the drop.
 - Auto Cue: when a track without cues gets new ones, the notice in the DJ editor names which are missing and why (spot not detected, too uncertain, no room). Every run is also recorded in the file `autocue.log` in the log folder.
-- Beat grid: TrackTab now detects tempo changes and ramps even if the file name states no tempo, including small changes such as 128 to 126 BPM (modes Flex and Auto). Nothing changes for tracks with a fixed tempo.
+- Auto Cue, training: the last drop and Break 1 are no longer required. Any single spot on a hot cue is enough, for example only Break 1 and Drop 1. Auto Cue estimates spots you leave out, and the settings show for each spot whether it is learned. It still works best with the last drop and Break 1; existing models stay valid unchanged. Models without these two spots cannot be imported into older TrackTab versions.
+- Beat grid: TrackTab now detects tempo changes and ramps even if the file name states no tempo, including small changes such as 128 to 126 BPM (modes Flex and Auto). Trap transitions such as 70 → 128 are counted as 140 → 128 within the ramp instead of switching halfway through it. Nothing changes for tracks with a fixed tempo.
+- DJ view: new “Analyse ramps” button in the beat grid editor. You only set the start and end of each ramp, TrackTab measures the number and position of the beats in between and corrects the tempo before and after if it does not match the audio. This covers all ramps in the track at once, including ramps directly next to each other (100 → 120 → 140), and also runs by itself after “Ramp end”.
+- DJ view and Edit: “History” in the “…” menu of each row shows when something was measured, edited, set or left out by Auto Cue, applied and synced with Rekordbox. Edits and measurements are recorded from this version on.
+- Single checks: “Open files” now also takes folders, on their own or together with files. Subfolders are searched too, and with more than 100 files TrackTab asks first. Each track appears as soon as it has been measured, and the run can be cancelled.
 - Analyses that fail during a scan or while adding new files are reported in a notice with their number; “Details” gives the reason for each track.
 
 ### Changed
@@ -29,12 +37,20 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Backups: of several backups within the same hour only the last one counts, so older states are kept longer. The state before a restore is backed up separately.
 - More errors end up in the error log instead of being passed over silently; the same error at most every ten minutes.
 - Expanded track: below the waveform the measurements appear as tiles with a short assessment (cutoff, loudness, true peak, dynamics, format, sample rate, file size). The Play button sits to the left of the waveform, the time in its top right corner.
-- Auto Cue: distances are given in beats instead of bars everywhere (“32 beats before Drop 2” instead of “8 bars”). Your slot assignment stays the same.
-- Auto Cue: a rule with a fixed distance follows the confidence of its spot: if the cue on Drop 2 is set, so is the one before it. “Other cues” now only applies to automatically distributed memory cues.
+- Auto Cue: distances are given in beats instead of bars everywhere (“32 beats before the last drop” instead of “8 bars”). Your slot assignment stays the same.
+- Auto Cue: a rule with a fixed distance follows the confidence of its spot: if the cue on the last drop is set, so is the one before it. “Other cues” now only applies to automatically distributed memory cues.
 - Auto Cue: automatic memory cues are spread more evenly and reach up to the next spot detected with confidence, instead of being dropped at an uncertain one. If nothing is detected apart from the intro, the previous cues stay in place.
 - DJ view: “Fit to audio” matches ramps more precisely, even if the tempo only starts to change after “Ramp start”. If one tempo is counted in half time (70 → 128 is really 140 → 128), TrackTab counts the beats of the ramp accordingly.
+- DJ view: yellow notices disappear by themselves after a few seconds instead of waiting for a click. Errors stay.
+- DJ view: “Info” is now the first tab in the side panel and selected when a track is opened. The keyboard shortcuts moved from there to a window of their own, opened with the keyboard button next to “Q”.
+- DJ view: “Info” has a new layout: the tempo at the top with a notice if the BPM tag of the file doesn’t match, below it one row each for beat grid, phrases, vocals and cues with origin, number and the matching actions. A mere measurement is now called “Own analysis” there and in the history instead of “edited”. Vocals have the same new microphone symbol everywhere.
+- DJ view: “Analyse” under Info now measures beat grid, phrases and vocals one after the other and then sets the cues with Auto Cue. Anything not set up or locked is left out; the symbols on the button show the steps.
+- DJ view: the tabs in the side panel are now in the order Info, Phrases, Memory Cue, Hot Cue. The “Beat grid” tab above the tools opens Info on the right, “Phrases” opens the phrases, “Beatjump/Loop” leaves the side panel as it is.
+- DJ view: the analysis lock is now a padlock right in the “Beat grid” and “Phrases” tabs and under Info, instead of a shield next to them.
+- DJ view: under Info, Auto Cue is now a symbol in the cues row. When you reset an area, TrackTab names what applies afterwards; if there is nothing to go back to, a trash symbol is shown and the area is deleted. The symbol is always there, and pale when there is nothing to do. “Where is it saved?” is now in the tooltip of the app icon in the waveform.
 
 ### Fixed
+- DJ view: a ramp, or a grid shifted “from here”, placed before the spot where the beat grid is anchored mixed up the order of the tempo change markers; “Fit to audio” and “Analyse ramps” then failed. Affected tracks are corrected when opened in the DJ editor.
 - Playback: skipping quickly wrongly reported “Playback failed”, and a retry could reload a track that had already been skipped.
 - Queue: tracks moved to the Trash or marked “File missing” during playback are skipped instead of stopping playback.
 - Two user accounts on one Mac: if TrackTab was already running in one account, starting it in the other opened that account’s library instead of its own. Now every account gets its own TrackTab.
@@ -42,6 +58,7 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Rekordbox: phrases were in the wrong place if the beat grid had been changed there after the phrase analysis (for example on “100 → 128 BPM” tracks): they ended too early or ran past the end of the track. TrackTab usually detects this and converts them; phrases moved by hand stay as they are. **After updating, run “Sync with Rekordbox” once.**
 - Rekordbox: if only the beat grid was written to Rekordbox, the phrases already there pointed to the wrong spots afterwards. They are now carried along.
 - Beat grid: a single damaged section in the file prevented tempo detection for the whole track.
+- Search: in Safari, the browser’s contacts button covered the text in the search field while typing and deleting.
 - Scan: a brief connection drop made a running scan appear finished.
 - Scan: snippets too short for an analysis counted as “without data” again on every update.
 

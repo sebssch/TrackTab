@@ -80,7 +80,7 @@ TrackTab notices new audio files in your music folders by itself (iTunes purchas
 <details>
 <summary><b>Single check of new files</b> — check files before they enter the library</summary>
 
-Files outside the library can be opened, measured, tagged, renamed, converted and then imported into Music.app. Every opened file is compared with the library right away: if a copy already exists there, the row is labelled **Already in library** (same audio) or **Already in library?** (artist, title and length match).
+Files outside the library, including whole folders, can be opened, measured, tagged, renamed, converted and then imported into Music.app. Every opened file is compared with the library right away: if a copy already exists there, the row is labelled **Already in library** (same audio) or **Already in library?** (artist, title and length match).
 
 → [Details in the manual](manual.md#single-check-of-new-files-not-in-the-library) · [Screenshot](docs/017-einzelpruefung.png)
 
@@ -89,7 +89,7 @@ Files outside the library can be opened, measured, tagged, renamed, converted an
 <details>
 <summary><b>DJ view</b> — beat grid, ramps, phrases, cues, Rekordbox sync</summary>
 
-A view of its own for TrackTab, Music and Rekordbox lists: edit hot cues, memory cues, gapless loops, beat grid (including tempo changes and ramps for transition tracks) and phrases, similar to Rekordbox. TrackTab also detects tempo, bars and phrases (Intro, Up/Verse, Down/Bridge, Chorus, Outro) itself, without Rekordbox: with a fixed tempo, with tempo changes and ramps or automatically, with undo and keyboard shortcuts. A vocal strip shows where the track has vocals (from Rekordbox or TrackTab’s own acapella analysis). Saves to its own database; sync with Rekordbox in both directions at the push of a button, with a preview of both versions when they differ and with confirmation and backup before writing. Waveform source, colour and metronome sound are adjustable. The own detection only runs on Apple Silicon Macs from macOS 14; existing Rekordbox data takes precedence on request.
+A view of its own for TrackTab, Music and Rekordbox lists: edit hot cues, memory cues, gapless loops, beat grid (including tempo changes and ramps for transition tracks) and phrases, similar to Rekordbox. TrackTab also detects tempo, bars and phrases (Intro, Up/Verse, Down/Bridge, Chorus, Outro) itself, without Rekordbox: with a fixed tempo, with tempo changes and ramps or automatically, with undo and keyboard shortcuts. A vocal strip shows where the track has vocals (from Rekordbox or TrackTab’s own acapella analysis). The **history** shows for each track what was measured, edited and synced with Rekordbox, and when. Saves to its own database; sync with Rekordbox in both directions at the push of a button, with a preview of both versions when they differ and with confirmation and backup before writing. Waveform source, colour and metronome sound are adjustable. The own detection only runs on Apple Silicon Macs from macOS 14; existing Rekordbox data takes precedence on request.
 
 → [Details in the manual](manual.md#dj-view) · [Beat grid & phrases](manual.md#beat-grid-and-phrases) · [Screenshot](docs/031-dj-ansicht.png) · [Screenshot: ramp](docs/030-dj-ansicht-ramp.png) · [Screenshot: writing to Rekordbox](docs/034-rekordbox-schreiben.png) · [Screenshot: settings](docs/040-dj-ansicht-settings.png)
 
@@ -147,7 +147,7 @@ Detects a track’s style (400 Discogs styles, e.g. “Electro House 69 %”), i
 <details>
 <summary><b>Auto Cue</b> — set cues automatically, learned from your own</summary>
 
-Sets a track’s hot and memory cues itself (Break 1, Build, Drop, Intro, Outro and others) based on beat grid and phrases. The model learns from your own cues set by hand — you train it in the settings or import one. The slot assignment (which spot on which hot cue with which colour, optionally as a loop) is yours to define. If a track already has cues, they stay until you apply the suggestion after a preview.
+Sets a track’s hot and memory cues itself (Break 1, last drop, Intro, Outro and others) based on beat grid and phrases. The model learns from your own cues set by hand — you train it in the settings or import one. The slot assignment (which spot on which hot cue with which colour, optionally as a loop) is yours to define. If a track already has cues, they stay until you apply the suggestion after a preview.
 
 → [Details in the manual](manual.md#auto-cue) · [Screenshot: models & training](docs/032-dj-autocue-model.png) · [Screenshot: slot assignment](docs/033-dj-autocue-setting.png)
 
@@ -214,7 +214,7 @@ Shows per track whether it is already in Music.app or [Rekordbox](https://rekord
 <details>
 <summary><b>Waveform for listening</b> — coloured waveform with hot cues</summary>
 
-Turns on the file’s waveform. Contains hot and memory cues from Rekordbox (if present), and shows the waveform itself in colour (RGB or 3-band, adjustable) instead of grey if the track is analysed in Rekordbox.
+Shows the file’s waveform. Contains hot and memory cues from Rekordbox (if present), and shows the waveform itself in colour (RGB or 3-band, adjustable) instead of grey if the track is analysed in Rekordbox.
 
 Number keys **1–8** jump to hot cue A–H. In Edit and Player, cues are only displayed; they can be edited in the DJ view.
 
@@ -250,7 +250,7 @@ Quick actions can be set individually in the settings. The stored programs are t
 - Open in [Mixed In Key](https://mixedinkey.com/)
 - Open in the audio editor (e.g. [iZotope RX](https://www.izotope.com/products/rx-advanced), [Audacity](https://www.audacityteam.org/))
 - Open in the configured DAW (e.g. [Logic](https://www.apple.com/logic-pro/), [Ableton](https://www.ableton.com/) – only visible if configured)
-- The selected track is searched directly on the stored platforms, each search page with its favicon as icon. Beatport, SoundCloud, DJ City and Zip DJ are available by default. More platforms can be added at any time in the settings.
+- The selected track is searched directly on the stored platforms, each search page with its favicon as icon. Beatport, SoundCloud, DJ City, Zip DJ, iTunes Store and YouTube are available by default. More platforms can be added at any time in the settings.
 
 → [Details in the manual](manual.md#the-button-bar)
 
@@ -259,7 +259,7 @@ Quick actions can be set individually in the settings. The stored programs are t
 <details>
 <summary><b>Playlists & folders</b> — your own playlists and nested folders</summary>
 
-Sidebar with list tree, adjustable in width and the same in both views. Your own playlists and nested folders, tracks in via drag & drop or a selection dialog, free order by dragging, undo/redo per playlist (also Cmd+Z), duplicate and queue. Export as **CSV** and **M3U8** from whole lists, filtered results or individual tracks.
+Sidebar with list tree, adjustable in width and the same in all views. Your own playlists and nested folders, tracks in via drag & drop or a selection dialog, free order by dragging, undo/redo per playlist (also Cmd+Z), duplicate and queue. Export as **CSV** and **M3U8** from whole lists, filtered results or individual tracks.
 
 → [Details in the manual](manual.md#playlists-and-folders) · [Screenshot](docs/015-neue-plalist.png)
 
@@ -295,7 +295,7 @@ Up to 4 of your own playlists can be marked as a favorite list (e.g. “Buy new�
 <details>
 <summary><b>Views: Edit, Player & DJ</b> — three views and a media player</summary>
 
-Switchable between the full Edit view, a reduced Player view for pure listening and the DJ view. The list tree stays fully usable in both views and keeps its selection. A fixed media player (play/pause, previous/next, shuffle, track/list repeat, queue across the whole list, sortable via drag & drop) keeps running across views, including a waveform display with hot-cue jumps in the Edit view.
+Switchable between the full Edit view, a reduced Player view for pure listening and the DJ view. The list tree stays fully usable in all views and keeps its selection. A fixed media player (play/pause, previous/next, shuffle, track/list repeat, queue across the whole list, sortable via drag & drop) keeps running across views, including a waveform display with hot-cue jumps in the Edit view.
 
 → [Details in the manual](manual.md#views-edit-player-and-dj) · [Screenshot: Player view](docs/001-player-view.png) · [Screenshot: queue](docs/012-warteschlange.png)
 

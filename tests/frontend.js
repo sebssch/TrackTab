@@ -42,6 +42,50 @@ function load(fakes, run) {
 const same = (a, b, msg) => assert.deepStrictEqual(JSON.parse(JSON.stringify(a)), b, msg);
 
 const tests = {
+  async "Dateien oeffnen: Zeilen erscheinen waehrend des Laufs, Abbrechen beendet ihn"() {
+    // Jede Messung dauert eine Sekunde; `at(n)` laeuft, waehrend Datei n gemessen wird.
+    const run = async (count, at = () => {}) => {
+      let now = 0;
+      const ctl = {drops: [], detail: null, drawn: [], asked: [], done: null, cancel: null, auto: []};
+      const fakes = {console, ctl, drops: ctl.drops, BPMKEY_AUTO: true, BPMKEY_AVAILABLE: true, GENREMOOD_AUTO: false,
+        GENREMOOD_AVAILABLE: false, t: (k, v) => k + (v ? JSON.stringify(v) : ""), setDropsVisible() {},
+        performance: {now: () => now}, document: {querySelector: s => (s.includes("detail") ? ctl.detail : null)},
+        renderDrops: () => { ctl.detail = null; ctl.drawn.push(ctl.drops.map(r => r.p)); },
+        fromServerRow: row => ({p: row.path}), analyseBpmKey: async rows => { ctl.auto.push(rows.map(r => r.p)); },
+        progressToast: (text, opts) => { ctl.cancel = opts && opts.onCancel;
+          return {update() {}, done: (text, warn, o) => { ctl.done = {text, warn, fails: o.failures.length}; }}; },
+        fetch: async (url, req) => {
+          const [path] = JSON.parse(req.body).paths;
+          ctl.asked.push(path);
+          now += 1000;
+          at(ctl.asked.length, ctl);
+          return {json: async () => (path === "bad" ? {ok: false, error: "x"} : {ok: true, rows: [{path}]})};
+        }, count};
+      const paths = Array.from({length: count}, (_, k) => (k === 2 ? "bad" : "f" + (k + 1)));
+      await load({...fakes, paths}, "() => { [analysePathsSequential, DROP_DRAW_MS]; return checkPickedPaths(paths); }");
+      return ctl;
+    };
+    let c = await run(6);
+    same(c.drawn[0], ["f1"]);                                   // gleich nach der ersten Datei
+    assert.ok(c.drawn.length > 2 && c.drawn.length < 6);        // danach gedrosselt
+    same(c.drops.map(r => r.p), ["f6", "f5", "f4", "f2", "f1"]);
+    same([c.done.warn, c.done.fails], ["soft", 1]);
+    same(c.auto, [["f1", "f2", "f4", "f5", "f6"]]);
+    // Aufgeklappter Track: erst am Ende wieder zeichnen.
+    c = await run(6, (n, x) => { if (n === 2) x.detail = {}; });
+    same(c.drawn.map(d => d.length), [1, 5]);
+    // Abbrechen waehrend Datei 4: sie wird noch fertig, danach kommt keine mehr, auch kein Auto-Lauf.
+    c = await run(6, (n, x) => { if (n === 4) x.cancel(); });
+    same(c.asked.length, 4);
+    same(c.drops.map(r => r.p), ["f4", "f2", "f1"]);
+    assert.ok(c.done.text.startsWith("drop.pick.cancelled") && c.done.warn === "soft");
+    same(c.auto, []);
+    // Erst bei der letzten Datei geklickt: der Lauf ist vollstaendig.
+    c = await run(2, (n, x) => { if (n === 2) x.cancel(); });
+    assert.ok(c.done.text.startsWith("drop.pick.done"));
+    // Eine einzelne Datei hat keinen Abbrechen-Knopf.
+    assert.equal((await run(1)).cancel, null);
+  },
   "Rampe ueber die Oktave: Tempi passen zur Schlagzahl"() {
     // Dieselben Werte wie test_ramp_periods_follow_beat_count (tests/test_tempolines.py).
     for (const [a, b, span, beats, want] of [[70, 128, 28.632, 64, [140, 128]], [70, 128, 28.632, 44, [70, 128]],
@@ -52,6 +96,24 @@ const tests = {
     const ed = {segs: [{t: 0, bpm: 70, n: 1}, {t: 57.0243, bpm: 70, n: 1, ramp: {beats: 44, anchors: []}}, {t: 85.6565, bpm: 128, n: 1}]};
     assert.equal(load({ed}, "() => djRampDefaultBeats(ed, 1)"), 44);
     assert.equal(load({ed}, "() => djRampDefaultBeats(ed, 1, djRampOctaves(70, 128)[1])"), 64);
+  },
+  "Rampe ueber die Oktave: gerades Stueck darin zerlegt sie nicht"() {
+    const beats = [];
+    let t = 0, n = 0;
+    const add = (count, bpm) => { for (let k = 0; k < count; k++, n++) { beats.push([Math.round(t), n % 4 + 1]); t += 60000 / bpm(k); } };
+    add(32, () => 70);
+    const from = t / 1000;
+    add(24, k => 140 - k * 0.3 + (k % 2 ? 2 : -2));
+    add(14, () => 132);
+    add(26, k => 131.5 - k * 0.13 + (k % 2 ? 2 : -2));
+    add(64, () => 128);
+    const segs = load({beats}, "() => djSegmentsFromBeats(beats)");
+    same(segs.map(s => (s.ramp ? s.ramp.beats : 0)), [0, 64, 0]);
+    assert.ok(Math.abs(segs[1].t - from) < 0.002);
+    // Ein eigenes Tempo ausserhalb der beiden Nachbarn bleibt ein Abschnitt.
+    beats.length = t = n = 0;
+    add(32, () => 100); add(8, k => 101 + 3 * k); add(16, () => 140); add(8, k => 138 - k * 1.4); add(64, () => 126);
+    assert.ok(load({beats}, "() => djSegmentsFromBeats(beats)").some(s => !s.ramp && Math.round(s.bpm) === 140));
   },
   "Rampe ueber die Oktave: vorher gespeicherte bleibt, wie sie ist"() {
     const seg = {t: 100, bpm: 124, n: 1, ramp: {beats: 16, anchors: [[8, 104.1]]}};
@@ -73,23 +135,117 @@ const tests = {
       const fakes = {ed, t: k => k, note: () => {}, djRenderTools: () => {}, djTouched: () => {}, djPush: () => {}, djRenumberFrom: () => {},
         fetch: (url, req) => {
           const b = JSON.parse(req.body);
-          sent.push([b.t1, b.beats, b.double > 0]);
+          sent.push([b.segs[2].t, b.only, b.measure]);
           return new Promise(done => answers.push(() => done({ok: true, json: async () => (
-            {ok: true, count: b.double || b.beats, beats: [[1, b.t0 + 0.4, 1]], supports: []})})));
+            {ok: true, tempos: [], ramps: [{i: 1, count: 64, beats: [[1, 57.4, 1]], supports: []}]})})));
         }};
       const step = async () => { answers.shift()(); await new Promise(setImmediate); await new Promise(setImmediate); };
-      const fit = "[djRampFit, djRampSig, djRampAnchors, djAnchorManual, djIsRamp, djRampOctaves, djRampDefaultBeats, djRampBeatRest, djRampBeatLimits];";
+      const fit = "[djRampFit, djRampSig, djRampAnchors, djAnchorManual, djManualAnchors, djIsRamp, djRampFrom, djSegBeats];";
       load(fakes, `() => { ${fit} djRampFit(ed, 1, true, true); }`);
       change(ed, () => load(fakes, `() => { ${fit} djRampFit(ed, 1, true, true); }`));
       while (answers.length) await step();
       return {sent, ramp: ed.segs[1].ramp, busy: ed.rampFitBusy};
     };
     let got = await run((ed, again) => { ed.segs[2].t = 85.6565; again(); });
-    same(got.sent, [[85, 44, true], [85.6565, 44, true]]);
+    same(got.sent, [[85, 1, true], [85.6565, 1, true]]);
     same([got.ramp.beats, got.ramp.octave, got.busy], [64, true, false], "die Wahl der Schlagzahl kommt an");
     // Danach rueckgaengig gemacht: der vorgemerkte Aufruf gilt nicht mehr.
     got = await run((ed, again) => { ed.segs[2].t = 85.6565; again(); ed.segs[2].t = 84; });
     same([got.sent.length, got.ramp.beats], [1, 44]);
+  },
+  async "Rampen analysieren: alle auf einmal, ein Rueckgaengig-Schritt"() {
+    const seg = (t, bpm, ramp) => ({t, bpm, n: 1, ...(ramp ? {ramp: {beats: 4, anchors: [[1, t + 0.5, 1], [2, t + 1]]}} : {})});
+    const ed = {path: "/a", segs: [seg(0, 128), seg(10, 128, 1), seg(20, 128), seg(30, 128, 1), seg(40, 128)]};
+    let sent, pushed = 0;
+    const notes = [];
+    load({ed, t: (k, v) => [k, v && (v.bpm || v.n)].join(":"), note: x => notes.push(x), djRenderTools: () => {}, djTouched: () => {}, djPush: () => pushed++,
+      fetch: async (url, req) => { sent = JSON.parse(req.body); return {ok: true, json: async () => ({ok: true, tempos: [{i: 2, t: 20, bpm: 110}],
+        ramps: [{i: 1, count: 5, beats: [[1, 10.5, 0], [2, 11.1, 0.9], [3, 12, 0]], supports: [[3, 12]]}, {i: 3, count: 4, beats: [[1, 30.5, 0], [2, 31, 0]], supports: []}]})}; }},
+      "() => { [djRampSig, djRampAnchors, djAnchorManual, djManualAnchors, djIsRamp, djRenumberFrom, djSegBeats, djFmtBpm, djRampFrom]; djRampFit(ed, -1, false, true); }");
+    await new Promise(setImmediate); await new Promise(setImmediate);
+    same([sent.only, sent.segs[1].ramp.anchors, pushed], [null, [[1, 10.5, 1]], 1]);
+    same(ed.segs[1].ramp, {beats: 5, anchors: [[1, 10.5, 1], [2, 11.1], [3, 12]], octave: true});
+    same([ed.segs[2].bpm, ed.segs[3].bpm, ed.segs[3].ramp.anchors.length, ed.segs[2].n], [110, 110, 2, 2]);
+    same(notes, ["dj.ramps_done:1 dj.ramps_tempos:110.00"]);
+  },
+  async "Rampen messen: gezaehlt wird nur neu, was sich geaendert hat"() {
+    const fit = async (segs, answer, measure) => {
+      const ed = {path: "/a", segs};
+      load({ed, t: k => k, note: () => {}, djRenderTools: () => {}, djTouched: () => {}, djPush: () => {},
+        fetch: async () => ({ok: true, json: async () => ({ok: true, tempos: [], joints: [], ...answer})})},
+        `() => { [djRampSig, djRampAnchors, djAnchorManual, djManualAnchors, djIsRamp, djRenumberFrom, djRenumberBack, djSegBeats, djFmtBpm, djRampFrom];
+          djRampFit(ed, 1, true, ${measure}); }`);
+      await new Promise(setImmediate); await new Promise(setImmediate);
+      return ed.segs;
+    };
+    const ramp = (count, i = 1) => ({i, count, beats: [[1, 48.5, 1]], supports: []});
+    // Gleiche Schlagzahl: eine 1, die nicht zur durchgehenden Zaehlung passt, bleibt.
+    const grid = () => [{t: 0, bpm: 120, n: 1}, {t: 48, bpm: 120, n: 1, ramp: {beats: 16, anchors: []}},
+                        {t: 56, bpm: 120, n: 1}, {t: 71, bpm: 120, n: 1}];
+    same((await fit(grid(), {ramps: [ramp(16)]}, false)).map(s => s.n), [1, 1, 1, 1]);
+    same((await fit(grid(), {ramps: [ramp(17)]}, true)).map(s => s.n), [1, 1, 2, 4]);
+    // Tempo vor der Rampe berichtigt (98 statt 96 Schlaege): die 1 an der Marke bleibt.
+    const segs = await fit(grid(), {tempos: [{i: 0, t: 0, bpm: 122.5}], ramps: [ramp(16)]}, true);
+    same([segs[0].bpm, ...segs.map(s => s.n)], [122.5, 3, 1, 1, 1]);
+  },
+  async "Rampen direkt hintereinander: Tempo an der gemeinsamen Marke"() {
+    const ed = {path: "/a", segs: [{t: 0, bpm: 100, n: 1}, {t: 48, bpm: 100, n: 1, ramp: {beats: 16, anchors: [], octave: true}},
+      {t: 56.7, bpm: 100, n: 1, ramp: {beats: 16, anchors: [], octave: true}}, {t: 64, bpm: 140, n: 1}]};
+    const bpms = i => load({ed, i}, "() => djRampBpms(ed, i)");
+    same([bpms(1), bpms(2)], [[100, 100], [100, 140]], "vorher gespeicherte bleiben, wie sie sind");
+    load({ed, t: k => k, note: () => {}, djRenderTools: () => {}, djTouched: () => {}, djPush: () => {},
+      fetch: async () => ({ok: true, json: async () => ({ok: true, tempos: [], joints: [{i: 2, bpm: 120}],
+        ramps: [{i: 1, count: 16, beats: [[1, 48.6, 1]], supports: []}, {i: 2, count: 16, beats: [[1, 57.2, 1]], supports: []}]})})},
+      "() => { [djRampSig, djRampAnchors, djAnchorManual, djManualAnchors, djIsRamp, djSegBeats, djRampFrom]; djRampFit(ed, -1, true, true); }");
+    await new Promise(setImmediate); await new Promise(setImmediate);
+    same([bpms(1), bpms(2)], [[100, 120], [120, 140]]);
+    same(load({ed}, "() => djRampFromServer(ed.segs[2].ramp).from"), 120);
+    delete ed.segs[1].ramp;
+    same(bpms(2), [100, 140], "ohne Rampe davor gilt wieder der Nachbar");
+  },
+  "Marke vor einem spaet verankerten ersten Abschnitt: Reihenfolge bleibt"() {
+    const need = "[djSegIndexAt, djNearestBeat, djLowerBeat, djIsRamp, djSegToStart, djGridStartTolerance];";
+    const grid = bpm => ({segs: [{t: 89.5258, bpm, n: 3}], dur: 200, phrases: [], bt: [], bn: [], pos: 62.3});
+    const fakes = ed => ({ed, t: k => k, note: x => ed.notes.push(x), djPos: e => e.pos, djPush: () => {}, djCarryPhrases: () => {},
+                          djTouched: e => e.rebuild(), djPrefs: () => ({gridHere: true})});
+    const run = (ed, code) => {
+      ed.notes = [];
+      return load({...fakes(ed)}, `() => { ${need} ed.rebuild = () => djRebuildBeats(ed); djRebuildBeats(ed); const before = [Array.from(ed.bt), Array.from(ed.bn)];
+        const got = ${code}; djRebuildBeats(ed); return {got, before, after: [Array.from(ed.bt), Array.from(ed.bn)]}; }`);
+    };
+    const close = (a, b, msg) => {
+      assert.equal(a[0].length, b[0].length, msg);
+      assert.ok(a[0].every((x, k) => Math.abs(x - b[0][k]) < 1e-6), msg);
+      same(a[1], JSON.parse(JSON.stringify(b[1])), msg);
+    };
+    const ordered = segs => segs.every((s, k) => !k || s.t > segs[k - 1].t);
+    for (const code of ["djRampStart(ed)", "djGridFrom(ed)"]) {
+      const ed = grid(128), r = run(ed, code);
+      assert.equal(ed.segs.length, 2, code);
+      assert.ok(ordered(ed.segs), code + " " + JSON.stringify(ed.segs));
+      close(r.after, r.before, code + ": Schlaege bleiben");
+    }
+    // Am ersten Schlag gibt es kein Tempo davor.
+    let ed = grid(128);
+    ed.pos = 0;
+    run(ed, "djRampStart(ed)");
+    same([ed.segs.length, ed.notes], [1, ["dj.ramp_start_first"]]);
+    ed = grid(128);
+    ed.pos = 0;
+    assert.equal(run(ed, "djGridFrom(ed)").got, 0);
+    assert.equal(ed.segs.length, 1);
+    // So gespeicherte Grids oeffnen in richtiger Reihenfolge, mit denselben Schlaegen.
+    for (const [a, b] of [[128, 70], [70, 128]]) {
+      const stored = [{t: 89.5258, bpm: a, n: 3}, {t: 62.3383, bpm: a, n: 1, ramp: {beats: 48, anchors: [], octave: true}}, {t: 91.0521, bpm: b, n: 1}];
+      ed = {...grid(a), segs: JSON.parse(JSON.stringify(stored))};
+      const r = run(ed, "(ed.segs = djSegsFromServer({segments: ed.segs}))");
+      assert.ok(ordered(ed.segs));
+      same(ed.segs.slice(1).map(s => s.t), [62.3383, 91.0521]);
+      close(r.after, r.before, "Schlaege bleiben");
+    }
+    same(load({segs: [{t: 27.8799, bpm: 140, n: 4}, {t: 0.0239, bpm: 140, n: 1}, {t: 27.4525, bpm: 150, n: 1}, {t: 27.0423, bpm: 150, n: 1}]},
+      "() => djOrderSegs(segs).map(s => Math.round(s.t * 100) / 100)"), [0.02, 0.02, 27.04]);
+    same(load({}, "() => [djOrderSegs([]), djOrderSegs([{t: 50, bpm: 120, n: 1}])]"), [[], [{t: 50, bpm: 120, n: 1}]]);
   },
   "Auto Cue: Vorschlag und offener Editor folgen dem Umbenennen"() {
     const entry = {};
@@ -293,12 +449,50 @@ const tests = {
     const lines = notes => load({notes, t: tr}, "() => autocueNoteLines(notes)");
     const weak = {code: "weak", role: "drop2", confidence: 0.15, limit: 0.18};
     same(lines([{...weak, slot: 2, name: "B"}, {...weak, slot: 3, name: "C"}]),
-      ["Hot B, Hot C weggelassen: Drop 2 zu unsicher (15 %, nötig 18 %)."]);
+      ["Hot B, Hot C weggelassen: Letzter Drop zu unsicher (15 %, nötig 18 %)."]);
     same(lines([{code: "loop_short", role: "memory_2", slot: null, name: "Drop", wanted: 64, beats: 32}]),
       ["Memory „Drop“: Loop auf 32 statt 64 Schläge gekürzt."]);
     for (const code of ["missing", "tail", "outside", "same_spot", "budget", "zone", "loop_none", "only_intro"]) {
       assert.ok(!/undefined|\{/.test(lines([{code, role: "drop1", slot: null, name: "X"}])[0]), code);
     }
+  },
+
+  "DJ-Historie: Eintraege als Saetze"() {
+    const de = vm.runInNewContext(read("i18n/de.js") + ";I18N_DE");
+    const tr = (k, v) => (de[k] || k).replace(/\{(\w+)\}/g, (_, n) => v[n]);
+    const entry = e => load({e, t: tr}, "() => { const r = djHistoryEntry(e); return [r.title, r.lines, r.more]; }");
+    const c = (slot, at, name = "", extra = {}) => ({slot, at, name, color: [1, 2, 3], ...extra});
+    same(entry({event: "edit", saves: 3, changes: {cues: {hot: 1, memory: 1,
+      removed: [c(1, 60, "Drop"), c(0, 5, "Weg"), c(0, 30, "Pad")],
+      added: [c(1, 62, "Drop"), c(0, 30, "Pad", {loop: 38, active: true}), c(2, 90)]}}}),
+      ["Bearbeitet (3 Änderungen)", ["Cues: 1 Hot Cues, 1 Memory Cues"],
+        ["Hot A „Drop“: 01:00.000 → 01:02.000", "Hot B gesetzt: 01:30.000", "Memory „Weg“ entfernt: 00:05.000",
+          "Memory „Pad“: Loop bis 00:38.000 (automatisch aktiv)"]]);
+    same(entry({event: "edit", changes: {phrases: {reset: true}, grid: {before: {bpm: [128], ramps: 0, start: 0.1},
+      after: {bpm: [100, 128], ramps: 1, start: 0.1}}}}),
+      ["Bearbeitet", ["Beatgrid: 128.00 BPM → 100.00 → 128.00 BPM, Rampen: 1", "Phrasen: zurückgesetzt"], []]);
+    same(entry({event: "measure", what: "both", status: "locked"}), ["Nicht gemessen, weil gesperrt: Beatgrid, Phrasen", [], []]);
+    same(entry({event: "autocue", outcome: "saved", cues: 13, model: "m1",
+      notes: [{code: "budget", role: "x", slot: null, name: "After Letzter Drop"}],
+      checks: [{role: "drop2", confidence: 0.5, limit: 0.18, level: "ok"}, {role: "break1", level: "missing"}]}),
+      ["Auto Cue: 13 Cues gesetzt", ["Memory „After Letzter Drop“ weggelassen: kein Memory-Platz mehr frei."],
+        ["Letzter Drop: Sicherheit 50 %, nötig 18 %", "Break 1: nicht erkannt", "Modell: m1"]]);
+    same(entry({event: "file", action: "rekordbox-dj-update", detail: "cues,grid"}),
+      ["DJ-Ansicht: Rekordbox aktualisiert", ["Cues, Beatgrid"], []]);
+    same(entry({event: "file", action: "neu-und-unbekannt", detail: ""}), ["neu-und-unbekannt", [], []]);
+    for (const e of [{event: "autocue_apply", changes: {}}, {event: "autocue_discard"}, {event: "lock", locks: {grid: true}},
+      ...load({}, "() => DJ_HISTORY_OUTCOMES").map(outcome => ({event: "autocue", outcome, cues: 1})),
+      ...load({}, "() => DJ_HISTORY_MEASURED").map(status => ({event: "measure", what: "grid", status}))]) {
+      assert.ok(!/undefined|\{|dj\./.test(entry(e).flat().join()), JSON.stringify(e));
+    }
+  },
+
+  "DJ-Hinweise verschwinden von selbst"() {
+    const args = load({note: (...a) => a}, `() => djHint("x")`);
+    same(args, ["x", "soft", false, 6000]);
+    // Gelbe Ergebnisse von Auto Cue ebenso; stehen bleiben nur Fehler und sticky.
+    const dj = read("dj.js");
+    for (const line of dj.split("\n").filter(l => /pt\.done\(.*"soft"/.test(l))) assert.ok(line.includes("DJ_RESULT_MS"), line);
   },
 
   async "DJ-Vorschau: nichts geht verloren, nichts uebernimmt sich selbst"() {
@@ -307,7 +501,7 @@ const tests = {
     const editor = opts => {
       const sent = [], toasts = [], none = () => {};
       const ed = {path: "/a", segs: [], phrases: [], cues: [cue(1)], undo: [], redo: [], dirty: new Set(),
-        edited: {}, locks: {}, preview: null, autocue: {cues: [cue(9)]}, audio: {close: none}, r: {}};
+        edited: {}, origin: {}, locks: {}, preview: null, autocue: {cues: [cue(9)]}, audio: {close: none}, r: {}};
       const fakes = {ed, opts, sent, DJ_NEXT_ID: 0, setTimeout: () => 0, clearTimeout: none, clearInterval: none,
         AUTOCUE_PROPOSALS: new Map([["/a", {path: "/a", hot: 1, memory: 0}]]), DJ: ed, state: {layout: "dj"},
         players: new Map(), queueAudio: {}, t: k => k, note: none, render: none, requestWavePaint: none,
@@ -326,7 +520,7 @@ const tests = {
       const need = `[djPreview, djPreviewApply, djApplyAutoCue, djPreviewStand, djPreviewShow, djPreviewSet, djPreviewEnd,
         djPreviewLeave, djState, djSave, djPayload, djQueueSave, djClose, djAutoCue, autocueClearProposal, djCueFromServer,
         djTouched, djPush, djRenumberPhrases, djPhraseIsHigh, djPhraseCategory, djNewId, autocueNoteLines,
-        djDropAutoCue, autocueDiscard]`;
+        djDropAutoCue, autocueDiscard, DJ_RESULT_MS, djHint, DJ_HINT_MS]`;
       return {ed, sent, toasts, fakes, run: code => load(fakes, `() => { ${need}; return (async () => { ${code} })(); }`)};
     };
     const shown = ed => JSON.parse(JSON.stringify(ed.cues)).map(c => c.position_s);
@@ -384,6 +578,92 @@ const tests = {
     };
     await e.run(`await djAutoCue(ed);`);
     same([e.ed.autocue, e.ed.preview, shown(e.ed), e.toasts], [null, null, [1], ["autocue.stale"]], "Grid waehrend der Berechnung geaendert");
+  },
+
+  "Reiter Info: Messung ist keine Bearbeitung, Zuruecksetzen nur mit Wirkung"() {
+    const info = ed => load({ed: {r: {bp: 103}, segs: [], phrases: [], cues: [], tempoSeq: [], tempoSpan: null, tempoMain: null, vocals: null,
+        locks: {grid: false, phrases: false}, edited: {}, origin: {}, src: {}, preview: null, ...ed},
+      ICONS: {}, djIcon: name => name, PHRASES_AVAILABLE: true, AUTOCUE_AVAILABLE: true, djVocalsMeasurable: () => false,
+      t: (k, v) => (k === "dj.decimal_sep" ? "," : k + (v ? ":" + Object.values(v).join("/") : ""))}, "() => djInfoHTML(ed)");
+    // Der Knopf ist immer da, moeglich ist es nur ohne aria-disabled.
+    const resets = html => [...html.matchAll(/data-dj="reset" data-field="(\w+)" title/g)].map(m => m[1]);
+    const pale = html => [...html.matchAll(/off" data-dj="reset" data-field="(\w+)" aria-disabled="true" title="([\w.]+)/g)].map(m => m.slice(1));
+    const segs = [{t: 0, bpm: 103, n: 1}, {t: 30, bpm: 103, n: 1, ramp: {beats: 32, anchors: []}}, {t: 45, bpm: 128, n: 1}];
+    const grid = {segs, tempoSeq: [103, 128], tempoSpan: [103, 128], tempoMain: 128, edited: {grid: true}};
+
+    const fresh = info({});
+    assert.ok(/<b>103<\/b>/.test(fresh) && fresh.includes("dj.info_bpm_tag_only"));
+    assert.ok(/class="dj-btn on" data-dj="analyseall"/.test(fresh), "ohne Analyse hervorgehoben");
+    const measured = info({...grid, origin: {grid: "tracktab"}, src: {grid: "tracktab"}});
+    assert.ok(measured.includes("103 → 128") && measured.includes("dj.source_tracktab_own · dj.info_ramps_one:1"), measured);
+    assert.ok(/class="warn">triangle-alertdj\.info_bpm_tag:103/.test(measured), "BPM-Tag passt nicht zum laengsten Tempo");
+    same(resets(measured), []);
+    same(pale(measured), [["grid", "dj.info_reset_none"], ["phrases", "dj.info_delete_none"], ["cues", "dj.info_delete_none"]]);
+    same(resets(info({edited: {cues: true}, origin: {cues: "edited"}})), [], "alle Cues entfernt: nichts zu loeschen");
+    const cues = [{kind: "hot"}];
+    same(resets(info({cues, edited: {cues: true}, origin: {cues: "edited"}})), ["cues"]);
+    same(pale(info({cues, origin: {cues: "rekordbox"}, src: {cues: "rekordbox"}}))[2], ["cues", "dj.info_reset_none"]);
+    same(resets(info({...grid, origin: {grid: "tracktab"}, src: {grid: "rekordbox"}})), ["grid"]);
+    const edited = info({...grid, origin: {grid: "edited"}, src: {grid: "tracktab"}, locks: {grid: true, phrases: false}});
+    same(resets(edited), ["grid"]);
+    assert.ok(edited.includes("dj.source_edited") && /data-field="grid" aria-pressed="true"/.test(edited));
+
+    // Zuruecksetzen ohne Quelle dahinter loescht: Papierkorb. Das Schloss folgt der Sperre.
+    assert.ok(/dj\.info_reset:Beatgrid\/[^>]*>undo-2</.test(edited.replace(/dj\.field_grid/g, "Beatgrid")), edited);
+    const alone = info({...grid, origin: {grid: "edited"}, src: {grid: null}});
+    assert.ok(/data-dj="reset" data-field="grid" title="dj\.info_delete:[^>]*>trash</.test(alone), alone);
+    assert.ok(/aria-pressed="true"[^>]*>lock</.test(edited) && /data-field="grid" aria-pressed="false"[^>]*>lock-open</.test(alone));
+    assert.ok(/data-dj="autocue"[^>]*>square-sparkles</.test(edited), "Auto Cue steht als Symbol in der Zeile der Cues");
+  },
+
+  async "Analysieren: alle verfuegbaren Schritte nacheinander, Gesperrtes und Fehlendes nicht"() {
+    const run = async ({locks = {}, phrases = true, vocals = true, autocue = true, other = false} = {}) => {
+      const log = [], r = {p: "/a.mp3"}, ed = {path: r.p, r, locks, segs: [], phrases: [], loaded: true, side: "info"};
+      const fakes = {ed, ICONS: {}, SVG: () => "", LUCIDE_ICONS: {}, t: k => k, PHRASES_AVAILABLE: phrases, AUTOCUE_AVAILABLE: autocue,
+        djVocalsMeasurable: () => vocals, DJ: ed, DJ_ANALYSE: null, djRenderSide() {},
+        analysePhrases: async (rows, drop, what) => { log.push(what); if (other) fakes.ctxOther(); },
+        djAnalyseVocals: async (rows, o) => { log.push(`vocals ${o.force} ${o.quiet}`); },
+        djAutoCue: async () => { log.push("autocue"); }, djBulkAutoCue: async (rows, o) => { log.push(`bulk ${o.ask}`); }};
+      fakes.ctxOther = () => { ed.closed = true; };
+      const html = load(fakes, "() => djAnalyseBtnHTML(ed)");
+      await load(fakes, "() => { djAnalyseSteps(ed); return djAnalyseAll(ed); }");
+      return [log, (html.match(/<span class="(off)?">/g) || []).length, / disabled/.test(html)];
+    };
+    same(await run(), [["both", "vocals false true", "autocue"], 4, false]);
+    same(await run({vocals: false}), [["both", "autocue"], 3, false]);
+    same(await run({autocue: false, locks: {grid: true}}), [["phrases", "vocals false true"], 3, false]);
+    same(await run({phrases: false, autocue: false}), [["vocals false false"], 1, false]);
+    same(await run({vocals: false, autocue: false, locks: {grid: true, phrases: true}}), [[], 2, true]);
+    same(await run({phrases: false, vocals: false, autocue: false}), [[], 0, false]);
+    same((await run({other: true}))[0], ["both", "vocals false true", "bulk false"], "Editor inzwischen zu");
+  },
+
+  "Zeilenmenue: Historie in Bearbeiten und DJ direkt vor Loeschen"() {
+    for (const layout of ["edit", "dj"]) {
+      const items = load({r: {p: "/a.mp3"}, state: {layout}, apiMode: true, REKORDBOX_NAME: "", BPMKEY_AVAILABLE: false, GENREMOOD_AVAILABLE: false,
+        PHRASES_AVAILABLE: false, STEMS_AVAILABLE: false, ICONS: {}, LUCIDE_ICONS: {}, SVG: () => "", t: k => k,
+        currentPlaylistNode: () => null, currentRekordboxPlaylist: () => null, currentMusicPlaylist: () => null,
+        isFixable: () => false, keyNeedsSync: () => false, djVocalsMeasurable: () => false}, "() => rowMoreMenuItems(r)");
+      same(items.slice(-4).map(i => i.head || i.label), ["rowmenu.group_info", "dj.history", "bulk.group_delete", "rowmenu.trash"], layout);
+    }
+  },
+
+  "Reiter: Beatgrid zeigt Info, Phrasen die Phrasen, Beatjump laesst die Leiste stehen"() {
+    const ed = {mode: "cue", side: "hot"};
+    const set = mode => load({ed, mode, djPrefs: () => ({}), djSavePrefs() {}, djRenderChrome() {}, djRenderSide() {}, djRenderTools() {},
+      requestWavePaint() {}}, "() => djSetMode(ed, mode)");
+    const sides = ["grid", "cue", "phrase", "cue"].map(mode => { set(mode); return ed.side; });
+    same(sides, ["info", "info", "phrases", "phrases"]);
+  },
+
+  "Tastenkuerzel: Beschriftung folgt dem Layout, jeder Text ist uebersetzt"() {
+    const de = vm.runInNewContext(read("i18n/de.js") + ";I18N_DE");
+    const groups = layout => load({DJ_KEY_LAYOUT: layout, LANG: "de", t: k => { assert.ok(de[k], k); return de[k]; }},
+      "() => { const g = djShortcutGroups(); g.forEach(x => [x.title, x.note, ...(x.rows || []).map(r => r[1])].forEach(k => k && t(k))); return g; }");
+    const loops = layout => groups(layout).find(g => g.title === "dj.keys_loops").caps;
+    same(loops("qwertz").slice(5, 8), [["Z", "2"], ["U", "1"], ["I", "1/2"]]);
+    same(loops("qwerty")[5], ["Y", "2"]);
+    same(loops("azerty").slice(0, 2), [["A", "64"], ["Z", "32"]]);
   },
 
   "Uebersetzungen: gleiche Schluessel und Platzhalter"() {

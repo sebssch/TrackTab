@@ -25,6 +25,7 @@ Musikstruktur. Liest nur, schreibt weder Datei noch DB.
 """
 from __future__ import annotations
 
+import functools
 import math
 import re
 import subprocess
@@ -1302,6 +1303,15 @@ def _finish(segs: list, frames, x, sr: int) -> list:
     return beats_of(segs, phase if anchored is None else anchored)
 
 
+def _lines_downbeat(frames, sr: int, lines: list, one: float | None) -> float:
+    """Takt 1 zu den Abschnitten aus tempolines.segments(), gemessen am ersten langen."""
+    if one is not None:
+        return one
+    long = next((i for i, s in enumerate(lines) if s.beats() >= 8), 0)
+    opening = [b[0] for b in beats_of(lines[:long + 1], 0)]
+    return _grid_phase(frames, sr, opening)[1] if len(opening) >= 8 else opening[0]
+
+
 def analyse(path: str, mode: str = "auto", use_title: bool = True) -> dict | None:
     """Beatgrid einer Datei. None, wenn sich kein Tempo finden laesst.
     used = tatsaechlich verwendeter Modus ("normal"/"flex", bei "auto" das Ergebnis;
@@ -1323,9 +1333,8 @@ def analyse(path: str, mode: str = "auto", use_title: bool = True) -> dict | Non
     confidence = min(max((own - rival) / own, 0.0), 1.0) if own > 0 else 0.0
     rd = _Reader(v, rate, origin, _AttackMap(band, sr), _kick_envelope(klp, sr))
     frames = _band_frames(x, sr)
-    used, segs = "normal", None
+    used, segs, down = "normal", None, None
     hint = title_bpms(path) if use_title and mode in ("flex", "auto") else None
-    down = None
     if hint:
         # Transition-Track mit beiden Tempi im Namen: Tempo A, Rampe bzw. harter
         # Wechsel, Tempo B. Klappt das nicht oder trifft Flex klar besser, wie bisher Flex.
@@ -1348,16 +1357,15 @@ def analyse(path: str, mode: str = "auto", use_title: bool = True) -> dict | Non
     if mode in ("flex", "auto"):
         # Eigene Suche nach Tempowechseln und Rampen (tempolines.py). Sie gilt, wenn sie mehr
         # als ein Tempo findet und die Anschlaege mindestens so gut trifft; gegen ein bisher
-        # festes Tempo muss sie klar besser sein.
+        # festes Tempo muss sie klar besser sein. Zaehlt sie irgendwo eine Rampe ueber die Oktave
+        # doppelt, liegen mehr Schlaege auf schwachen Anschlaegen: derselbe Nachlass wie dort.
         from . import tempolines
-        lines = tempolines.segments(rd, best["bpm"], hint)
+        lines, one, octave = tempolines.segments(
+            rd, best["bpm"], hint, lambda beats: _grid_phase(frames, sr, beats)[1]) or (None, None, False)
         steady = not segs or not has_tempo_change(beats_of(segs, 0))
-        if lines and (tempolines.support(rd, lines)
-                      >= tempolines.support(rd, segs or []) * (_LINES_GAIN if steady else 1.0)):
-            segs, used = lines, "transition"
-            long = next((i for i, s in enumerate(lines) if s.beats() >= 8), 0)
-            opening = [b[0] for b in beats_of(lines[:long + 1], 0)]
-            down = _grid_phase(frames, sr, opening)[1] if len(opening) >= 8 else opening[0]
+        gain = (_LINES_GAIN if steady else 1.0) * (tempolines._OCTAVE_KEEP if octave else 1.0)
+        if lines and tempolines.support(rd, lines) >= tempolines.support(rd, segs or []) * gain:
+            segs, used, down = lines, "transition", _lines_downbeat(frames, sr, lines, one)
     if not segs:
         return None
     if down is not None:
@@ -1392,6 +1400,15 @@ _TRANS_BACK = 8        # Rampenbeginn bis so viele Schlaege vor dem Ende der A-U
 _TRANS_MAX_BEATS = 96  # laengste Rampe
 _TRANS_CONTEXT = 32    # Schlaege der Geraden vor/nach der Rampe, die in die Bewertung eingehen
 _TRANS_KEEP = 1.05     # Flex gewinnt nur, wenn es mehr als 5 % mehr Anschlaege trifft
+_MARK_WINDOW, _MARK_MIN = 60.0, 6.0  # Tempo neben einer Rampe: hoechstens/mindestens so viele Sekunden
+_MARK_KEEP = 0.003     # so nah am gemessenen Tempo bleibt das im Editor eingestellte stehen
+_MARK_GAIN = 1.05      # so viel mehr muss ein anderes Tempo treffen
+_COUNT_OFF = 0.2       # Schlagzahl: Kosten je Schlag fuer die Abweichung von der Laenge (log), entscheidet in der Stille
+_COUNT_MANY = 20       # so viele Schlagzahlen probiert _ramp_beats() hoechstens einzeln
+_COUNT_OFF_BAR = 0.025  # dasselbe, wenn die Rampe nicht auf einer 1 endet
+_JOINT_STEP, _JOINT_REACH = 1.015, 1.35  # Tempo zwischen zwei Rampen: Raster, so weit ueber die Nachbarn hinaus
+_JOINT_KEEP = 0.02     # so viel Kosten je Schlag muss ein anderes Tempo dort sparen
+_JOINT_COARSE, _JOINT_BEST = 4, 4  # erst jedes vierte Rastertempo, dann um die besten vier herum genau
 _LINES_GAIN = 1.05     # so viel mehr muss tempolines.py treffen als ein festes Tempo
 
 
@@ -1500,32 +1517,220 @@ def _reader(path: str, decoded: tuple | None = None) -> tuple:
     return _Reader(v, rate, origin, _AttackMap(band, sr), _kick_envelope(klp, sr)), sr, x
 
 
+def _mark_tempo(rd: _Reader, env, lo: float, hi: float, at: float, current: float) -> float:
+    """Tempo des festen Abschnitts lo..hi neben der Marke at (lo oder hi). current bleibt, wenn
+    es zum Audio passt, auch halb oder doppelt gezaehlt (70 im Editor, 140 gemessen)."""
+    from . import tempolines
+    if hi - lo < _MARK_MIN:
+        return current
+    a, b = (lo, min(hi, lo + _MARK_WINDOW)) if at == lo else (max(lo, hi - _MARK_WINDOW), hi)
+    frm, to = max(0, int(env.x(a))), min(env.n, int(env.x(b)))
+    found = _candidates(rd.v[frm:to], rd.rate) if to - frm > 8 else []
+    line = _fit(rd, found[0]["bpm"], frm, to) if found else None
+    if not line:
+        return current
+    bpm = 60.0 * rd.rate / line[1]
+    k = min((1, 2, 0.5), key=lambda k: abs(bpm / k / current - 1))
+    if abs(bpm / k / current - 1) < 0.04:
+        bpm /= k
+    if abs(bpm / current - 1) < _MARK_KEEP:
+        return current
+    side = 1 if at == lo else -1
+    share = lambda tempo: tempolines._hit_share(
+        env, [at + side * k * 60.0 / tempo for k in range(int((b - a) * tempo / 60.0) + 1)])
+    return round(bpm, 3) if share(bpm) >= share(current) * _MARK_GAIN else current
+
+
+def _ramp_beats(rd: _Reader, t0: float, t1: float, p0: float, p1: float, beat: int, current: int) -> int:
+    """Schlagzahl einer Rampe zwischen zwei festen Marken: die, deren Schlaege die Anschlaege
+    im Mittel am besten treffen. In Frage kommt, was zu einem Tempo zwischen den beiden
+    Nachbarn passt; bevorzugt endet sie auf einer 1 (beat: Schlag im Takt am Anfang). Ueber die Oktave auch mit
+    verdoppeltem langsameren Tempo (70 -> 128 = 140 -> 128); halb nur, wenn sie schon so
+    gezaehlt ist (current, 0 = noch nie gemessen)."""
+    octaves = _octave_periods(p0, p1)
+    smooth = _FIT_SMOOTH if len(octaves) == 1 else _FIT_SMOOTH_OCTAVE
+    best, half = None, False
+    for i, (a, b) in enumerate(octaves[:2]):
+        guess = 2 * (t1 - t0) / (a + b)
+        lo, hi = (t1 - t0) / max(a, b) / 1.05, (t1 - t0) / min(a, b) * 1.05
+        counts = list(range(max(2, min(math.ceil(lo), round(guess))), max(int(hi), round(guess)) + 1))
+        if len(counts) > _COUNT_MANY:       # lange Rampe: nur ganze Takte, die naechsten an der Laenge
+            counts = [n for n in counts if (beat - 1 + n) % 4 == 0]
+            counts = sorted(counts, key=lambda n: abs(n - guess))[:_COUNT_MANY // 2]
+        for n in counts:
+            cost = (_ramp_shapes(rd, t0, t1, a, b, n, None, smooth)[1] / n
+                    + _COUNT_OFF * abs(math.log(n / guess)) + _COUNT_OFF_BAR * bool((beat - 1 + n) % 4))
+            if best is None or cost < best[0]:
+                best, half = (cost, n), i == 1 and current * 2 == n
+    return best[1] if best and not half else max(current, 1)
+
+
+def _ramp_ends(segs: list, i: int, closed) -> tuple:
+    """(Tempo am Anfang, am Ende) der Rampe i. Stoesst sie an eine andere, steht im Nachbarabschnitt
+    nur das Tempo vor dieser: das an der gemeinsamen Marke traegt die hintere als ramp["from"].
+    Dieselbe Regel wie djRampBpms() in dj.js."""
+    def joint(j):
+        return segs[j]["ramp"].get("from") if j in closed and j - 1 in closed else None
+    return joint(i) or segs[i - 1]["bpm"], joint(i + 1) or segs[i + 1]["bpm"]
+
+
+def _joint_tempos(rd: _Reader, segs: list, chain: list, free: set, fresh: set) -> dict:
+    """{Rampe: Tempo an ihrem Anfang} fuer Rampen, die direkt aneinanderstossen (chain, aufsteigend).
+    Ein festes Stueck zum Messen gibt es dort nicht. Gesucht wird das Tempo, mit dem die glatten Kurven
+    beider Rampen die Anschlaege am besten treffen (Viterbi ueber die Kette). Je Rampe zwischen zwei
+    solchen Marken zaehlt jedes Tempo am Anfang mit jedem am Ende: deshalb erst grob, dann um die
+    besten herum genau. free: Marken, die gemessen werden, die uebrigen behalten ihr Tempo.
+    fresh: Rampen, deren Schlagzahl offen ist."""
+    closed = set(chain)
+    first, last = segs[chain[0] - 1]["bpm"], segs[chain[-1] + 1]["bpm"]
+    now = {i: segs[i]["ramp"].get("from") or segs[i]["bpm"] for i in chain[1:]}
+    lo, hi = min(first, last) / _JOINT_REACH, max(first, last) * _JOINT_REACH
+    grid = [lo * _JOINT_STEP ** k for k in range(int(math.log(hi / lo) / math.log(_JOINT_STEP)) + 1)]
+
+    @functools.cache
+    def cost(i: int, bpm0: float, bpm1: float) -> float:
+        t0, t1, ramp = segs[i]["t"], segs[i + 1]["t"], segs[i]["ramp"]
+        fixed = {a[0]: a[1] for a in ramp["anchors"] if len(a) > 2 and a[2]}
+        p0, p1 = 60.0 / bpm0, 60.0 / bpm1
+        smooth = _FIT_SMOOTH_OCTAVE if len(_octave_periods(p0, p1)) > 1 else _FIT_SMOOTH
+        best = math.inf
+        for a, b in _octave_periods(p0, p1)[:2] if i in fresh and not fixed else []:
+            guess = 2 * (t1 - t0) / (a + b)
+            for n in {max(2, math.floor(guess)), max(2, math.ceil(guess))}:
+                best = min(best, _ramp_core(rd, t0, t1, a, b, n, None, None, smooth)[1] / n
+                           + _COUNT_OFF * abs(math.log(n / guess)))
+        if best == math.inf:
+            n = ramp["beats"]
+            a, b = ramp_periods(t0, t1, n, p0, p1)
+            best = (_ramp_core(rd, t0, t1, a, b, n, fixed, None, smooth)[1] / n
+                    + _COUNT_OFF * abs(math.log(n * (a + b) / 2 / (t1 - t0))))
+        return best
+
+    def step(i: int, bpm0: float, bpm1: float) -> float:
+        nxt = i + 1
+        return cost(i, bpm0, bpm1) + (_JOINT_KEEP if nxt in closed and bpm1 != now[nxt] else 0.0)
+
+    def solve(picked: dict) -> dict:
+        """{Marke: {Tempo: Kosten der besten Kette, die dort dieses Tempo hat}}"""
+        tempos = [[first]] + [[now[i]] + [grid[k] for k in sorted(picked[i])] for i in chain[1:]] + [[last]]
+        ahead, back = [{first: 0.0}], [{last: 0.0}]
+        for i, ends in zip(chain, tempos[1:]):
+            ahead.append({b: min(c + step(i, a, b) for a, c in ahead[-1].items()) for b in ends})
+        for i, starts in zip(chain[::-1], tempos[-2::-1]):
+            back.append({a: min(c + step(i, a, b) for b, c in back[-1].items()) for a in starts})
+        return {i: {bpm: c + back[-1 - j][bpm] for bpm, c in ahead[j].items()} for j, i in enumerate(chain[1:], 1)}
+
+    width = _JOINT_COARSE
+    picked = {i: set(range(0, len(grid), width)) if i in free else set() for i in chain[1:]}
+    found = solve(picked)
+    while width > 1:
+        width = max(1, width // 2)
+        for i in free:
+            best = sorted(picked[i], key=lambda k: found[i][grid[k]])[:_JOINT_BEST]
+            picked[i] = {k + d for k in best for d in (-width, 0, width) if 0 <= k + d < len(grid)}
+        found = solve(picked)
+    return {i: round(min(found[i], key=found[i].get), 3) for i in chain[1:]}
+
+
+def fit_ramps(path: str, segs: list, only: int | None = None, measure: bool = True,
+              fresh: bool = False, decoded: tuple | None = None) -> dict:
+    """Rampen des DJ-Editors zwischen ihren festen Marken messen ("Rampen analysieren").
+    segs: Abschnitte wie in dj_track ({t, bpm, n, ramp: {beats, anchors}}), only: nur diese
+    Rampe. measure: erst das Tempo der Abschnitte daneben pruefen (_mark_tempo()) und die
+    Schlagzahl suchen (_ramp_beats()), sonst nur die Schlaege anlegen. Eigene Anker bleiben
+    fest, die Schlagzahl dann auch. fresh: Schlagzahl in segs ist nur geschaetzt ("Rampe Ende").
+    Stossen zwei Rampen aneinander, wird das Tempo an der gemeinsamen Marke geschaetzt
+    (_joint_tempos()). Aendert sich ein Tempo, wird auch eine nicht verlangte Nachbarrampe neu
+    eingepasst, mit ihrer Schlagzahl.
+    {"tempos": [{i, t, bpm}] nur geaenderte, "ramps": [{i, count, beats, supports}],
+    "joints": [{i, bpm}] Tempi am Anfang der Rampe i (ramp["from"]), geaendert oder dort noch
+    nicht festgehalten}"""
+    from . import tempolines
+    rd = _reader(path, decoded)[0]
+    env = tempolines._Env(rd)
+    segs = [{**s, "ramp": dict(s["ramp"])} if s.get("ramp") else dict(s) for s in segs]
+    closed = [i for i in range(1, len(segs) - 1) if (segs[i].get("ramp") or {}).get("beats", 0) >= 1]
+    todo = [i for i in closed if only is None or i == only]
+    count = lambda i: segs[i]["ramp"]["beats"] if i in closed else \
+        round((segs[i + 1]["t"] - segs[i]["t"]) * segs[i]["bpm"] / 60.0)
+    before = [count(i) for i in range(len(segs) - 1)]
+    tempos: dict = {}
+    joints: list = []
+    refit = set()
+    if measure:
+        for i in sorted({j for i in todo for j in (i - 1, i + 1)} - set(closed)):
+            seg = segs[i]
+            t, end = seg["t"], segs[i + 1]["t"] if i + 1 < len(segs) else env.end
+            bpm = _mark_tempo(rd, env, t, end, t if i - 1 in closed else end, seg["bpm"])
+            if bpm == seg["bpm"]:
+                continue
+            if i + 1 < len(segs):
+                # Beide Marken sind fest: das Tempo geht dazwischen auf. Vor der ersten Rampe
+                # richtet sich der Grid-Anfang danach.
+                n = max(1, round((end - t) * bpm / 60.0))
+                if i == 0:
+                    t = end - n * 60.0 / bpm
+                    t = round(t if t >= 0 else t + 60.0 / bpm, 4)
+                elif abs(n * 60.0 / (end - t) / bpm - 1) < 0.005:
+                    bpm = round(n * 60.0 / (end - t), 3)
+            seg["t"], seg["bpm"] = t, bpm
+            tempos[i] = {"i": i, "t": t, "bpm": bpm}
+            refit |= {i - 1, i + 1} & set(closed) - set(todo)      # ihr Randtempo ist jetzt ein anderes
+        for start in (i for i in closed if i - 1 not in closed and i + 1 in closed):
+            chain = list(range(start, next(j for j in range(start, len(segs)) if j not in closed)))
+            free = {j for i in todo for j in (i, i + 1)} & set(chain[1:])
+            if not free and not {start - 1, chain[-1] + 1} & set(tempos):
+                continue
+            found = _joint_tempos(rd, segs, chain, free, set(todo)) if free else {}
+            for i in chain[1:]:
+                ramp = segs[i]["ramp"]
+                old = ramp.get("from") or segs[i]["bpm"]
+                bpm = found[i] if i in free else old
+                if abs(bpm - old) >= 0.001:
+                    refit |= {i - 1, i} - set(todo)
+                # Ohne ramp["from"] gilt im Editor das Tempo davor, und das setzt djRampFit() neu:
+                # weicht es ab, muss auch ein unveraendertes Tempo mit.
+                if any(abs(bpm - b) >= 0.001 for b in ([ramp["from"]] if ramp.get("from") else
+                                                       [segs[j]["bpm"] for j in (start - 1, i - 1, i)])):
+                    joints.append({"i": i, "bpm": bpm})
+                ramp["from"] = bpm
+    # Vor der ersten Rampe gilt die Zaehlung an ihrer Marke, der Grid-Anfang richtet sich danach.
+    if 0 in tempos:
+        segs[0]["n"] = (segs[1]["n"] - 1 - count(0)) % 4 + 1
+    ramps, moved = [], False
+    for i, seg in enumerate(segs[:-1]):
+        t0, t1 = seg["t"], segs[i + 1]["t"]
+        beats = count(i)
+        if i in todo or i in refit:
+            bpm0, bpm1 = _ramp_ends(segs, i, closed)
+            fixed = {a[0]: a[1] for a in seg["ramp"]["anchors"] if len(a) > 2 and a[2]}
+            if measure and not fixed and i in todo:
+                beats = _ramp_beats(rd, t0, t1, 60.0 / bpm0, 60.0 / bpm1, seg["n"], 0 if fresh else beats)
+            fitted = _fit_ramp(rd, t0, t1, bpm0, bpm1, beats, fixed)
+            ramps.append({"i": i, "count": beats, "beats": [list(b) for b in fitted],
+                          "supports": [list(b) for b in ramp_supports(t0, t1, bpm0, bpm1, beats, fitted, fixed)]})
+        # Ab der ersten geaenderten Schlagzahl laeuft die Taktzaehlung durch (djRampFit() in dj.js).
+        moved = moved or (i > 0 and beats != before[i])
+        if moved:
+            segs[i + 1]["n"] = (seg["n"] - 1 + beats) % 4 + 1
+    return {"tempos": list(tempos.values()), "ramps": ramps, "joints": joints}
+
+
 def fit_ramp(path: str, t0: float, t1: float, bpm0: float, bpm1: float, beats: int,
              decoded: tuple | None = None, fixed=None) -> list:
     """Schlaege 1..beats-1 einer Rampe an die Anschlaege legen: [(k, Sekunde, Staerke)],
     Staerke 0 = kein Anschlag gefunden (Schlag bleibt auf der Vorgabe) bzw. fester Anker.
     fixed = {k: Sekunde}: eigene Anker des Nutzers, bleiben unveraendert stehen.
     decoded: Ergebnis von _decode() zum Wiederverwenden."""
+    return _fit_ramp(_reader(path, decoded)[0], t0, t1, bpm0, bpm1, beats, fixed)
+
+
+def _fit_ramp(rd: _Reader, t0: float, t1: float, bpm0: float, bpm1: float, beats: int, fixed=None) -> list:
     if beats < 2 or t1 <= t0:
         return []
-    rd = _reader(path, decoded)[0]
     p0, p1 = 60.0 / bpm0, 60.0 / bpm1
     smooth = _FIT_SMOOTH_OCTAVE if len(_octave_periods(p0, p1)) > 1 else _FIT_SMOOTH
     return _ramp_shapes(rd, t0, t1, *ramp_periods(t0, t1, beats, p0, p1), beats, fixed, smooth)[0]
-
-
-def ramp_count(path: str, t0: float, t1: float, bpm0: float, bpm1: float, beats: int, double: int,
-               decoded: tuple | None = None) -> int:
-    """Schlagzahl einer Rampe ueber die Oktave: beats (Tempi wie gezaehlt, 70 -> 128) oder
-    double (das langsamere verdoppelt, 140 -> 128), je nachdem, was die Anschlaege im
-    Mittel je Schlag besser trifft."""
-    octaves = _octave_periods(60.0 / bpm0, 60.0 / bpm1)
-    if len(octaves) < 2 or min(beats, double) < 2 or t1 <= t0:
-        return beats
-    rd = _reader(path, decoded)[0]
-    plain, twice = (_ramp_shapes(rd, t0, t1, *p, n, None, _FIT_SMOOTH_OCTAVE)[1] / n
-                    for p, n in zip(octaves, (beats, double)))
-    return double if twice < plain else beats
 
 
 def _ramp_shapes(rd: _Reader, t0: float, t1: float, p0: float, p1: float, beats: int, fixed=None,

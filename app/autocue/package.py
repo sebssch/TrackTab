@@ -16,9 +16,9 @@ import json
 import os
 import zipfile
 
-from app.autocue import _CHAIN_MODEL_FILES, MANIFEST, _MODEL_FILES
+from app.autocue import _BASE_MODEL_FILES, _CHAIN_MODEL_FILES, MANIFEST, _MODEL_FILES, base_roles
 
-ALLOWED = set(_MODEL_FILES) | set(_CHAIN_MODEL_FILES) | {MANIFEST}
+ALLOWED = set(_MODEL_FILES) | set(_BASE_MODEL_FILES) | set(_CHAIN_MODEL_FILES) | {MANIFEST}
 _MAX_FILE = 64 * 1024 * 1024
 _MAX_TOTAL = 160 * 1024 * 1024
 
@@ -74,6 +74,9 @@ def check(data: bytes) -> tuple[dict[str, bytes], dict]:
         raise PackageError("Beschreibung des Modells ist beschädigt.") from None
     if not isinstance(manifest, dict) or not isinstance(meta, dict):
         raise PackageError("Beschreibung des Modells ist beschädigt.")
+    missing = [f"{r}.npz" for r in base_roles(meta) if f"{r}.npz" not in files]
+    if missing:
+        raise PackageError(f"Im Modell fehlt: {', '.join(missing)}")
     if not str(manifest.get("trained_at") or ""):
         raise PackageError("manifest.json nennt keinen Trainingszeitpunkt.")
     bar, chain = meta.get("bar") or {}, meta.get("chain") or {}

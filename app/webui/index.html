@@ -194,7 +194,7 @@
         <!-- Offener Such-Badge: Beschriftung, Eingabefeld und × bilden zusammen
              den Badge, solange #searchBox.pending gesetzt ist (syncSearchPendingUi());
              sonst display:contents, das Feld verhaelt sich wie ohne Huelle. -->
-        <span id="searchPend" class="searchpend"><span class="pendlabel" hidden></span><input type="search" id="q" data-i18n-placeholder="filter.search_placeholder" placeholder="Suche in Artist, Titel, Dateiname, Pfad … (z. B. /Künstler SGT — siehe Suchhilfe)"><span class="pendrm" aria-hidden="true">×</span></span>
+        <span id="searchPend" class="searchpend"><span class="pendlabel" hidden></span><input type="search" id="q" autocomplete="off" spellcheck="false" data-i18n-placeholder="filter.search_placeholder" placeholder="Suche in Artist, Titel, Dateiname, Pfad … (z. B. /Künstler SGT — siehe Suchhilfe)"><span class="pendrm" aria-hidden="true">×</span></span>
         <!-- Badges hinter dem Feld, solange ein Badge an seinem Platz bearbeitet wird
              (SEARCH_EDIT_AT, renderSearchChips()); sonst leer. -->
         <div id="searchChipsAfter" class="chipsrow searchchips"></div>
@@ -537,6 +537,31 @@
       <button class="act" id="failListLogs" data-i18n="faillist.open_log">Fehlerprotokoll öffnen</button>
       <button class="act" id="failListCopy" data-i18n="faillist.copy">Kopieren</button>
       <button class="act primary" id="failListClose" data-i18n="action.close">Schließen</button>
+    </div>
+  </div>
+</div>
+
+<div id="djHistoryOverlay" class="overlay">
+  <div class="confirmbox djhistbox">
+    <h3 data-i18n="dj.history">Historie</h3>
+    <p class="djhist-track" id="djHistoryTrack"></p>
+    <div class="djhist-state" id="djHistoryState"></div>
+    <div class="djhist-items" id="djHistoryItems"></div>
+    <p class="confirmnote" id="djHistoryNote"></p>
+    <div class="confirmbtns">
+      <button class="act" id="djHistoryLogs" data-i18n="dj.history_logs">Protokoll-Ordner öffnen</button>
+      <button class="act" id="djHistoryCopy" data-i18n="faillist.copy">Kopieren</button>
+      <button class="act primary" id="djHistoryClose" data-i18n="action.close">Schließen</button>
+    </div>
+  </div>
+</div>
+
+<div id="djKeysOverlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="djKeysTitle">
+  <div class="confirmbox djkeysbox">
+    <h3 id="djKeysTitle" data-i18n="dj.shortcuts">Tastenkürzel</h3>
+    <div class="djkeys" id="djKeysBody"></div>
+    <div class="confirmbtns">
+      <button class="act primary" id="djKeysClose" data-i18n="action.close">Schließen</button>
     </div>
   </div>
 </div>

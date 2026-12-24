@@ -706,12 +706,10 @@ GROUPS = [
                      "Von Hand bearbeitete Phrasen gelten immer: Die Cues rasten auf ihren "
                      "Grenzen ein."},
             {"key": "autocue_conf_drop2", "type": "select", "width": "half", "requires": "autocue",
-             "label": "Sicherheit Drop 2", "options": _CONF_LEVELS, "break": True,
+             "label": "Sicherheit letzter Drop", "options": _CONF_LEVELS, "break": True,
              "help": "Lieber keine Cue als eine falsche. Sicher setzt eine Stelle nur, wenn Auto Cue "
                      "sich sehr sicher ist, riskant setzt öfter, auch auf Verdacht. Normal ist "
                      "an den Modellen abgestimmt."},
-            {"key": "autocue_conf_setup", "type": "select", "width": "half", "requires": "autocue",
-             "label": "Sicherheit Build vor Drop 2", "options": _CONF_LEVELS},
             {"key": "autocue_conf_drop1", "type": "select", "width": "half", "requires": "autocue",
              "label": "Sicherheit Drop 1", "options": _CONF_LEVELS},
             {"key": "autocue_conf_break1", "type": "select", "width": "half", "requires": "autocue",
@@ -724,7 +722,7 @@ GROUPS = [
              "label": "Sicherheit Outro", "options": _CONF_LEVELS},
             {"key": "autocue_conf_default", "type": "select", "width": "half", "requires": "autocue",
              "label": "Sicherheit Übrige Cues", "options": _CONF_LEVELS,
-             "help": "Gilt für automatisch verteilte Memory Cues. Eine Regel mit festem Abstand (z. B. „32 Schläge vor Drop 2“) richtet sich nach der Stufe ihrer Stelle."},
+             "help": "Gilt für automatisch verteilte Memory Cues. Eine Regel mit festem Abstand (z. B. „32 Schläge vor dem letzten Drop“) richtet sich nach der Stufe ihrer Stelle."},
         ],
     },
     {

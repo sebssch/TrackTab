@@ -14,7 +14,8 @@ Die Kette in acht Schritten, jeder baut nur auf dem vorigen auf:
     3  features   Merkmale je Takt
     4  evidence   Hinweise aus Phrasen und Tempowechseln
     5  structure  Aufbau des ganzen Tracks
-    6  anchors    Anker (Drop 2 und relativ dazu Drop 1, Break 1/2, Outro),
+    6  anchors    Anker (Drop 2 und relativ dazu Drop 1, Break 1/2, Outro; ein ohne
+                  Drop 2 trainiertes "freies" Modell sucht jede Stelle fuer sich),
                   gelernte Modelle (learned.py, ohne LightGBM: trees.py)
     7  validate   jeden Hot-Cue-Anker unabhaengig pruefen
     8  placement  Cues nach der Slot-Belegung (slots.py) platzieren
@@ -39,10 +40,13 @@ from app import config as cfgmod
 # parallele Laeufe aus mehreren Server-Threads wuerden nur Speicher kosten.
 _LOCK = threading.Lock()
 
-# Pflicht: Grundmodelle. Die Kette ist optional -- ein Training ohne Memory Cues
+# Beschreibung des Modells, dazu die Grundmodelle, die das Training angelegt hat: Drop 2
+# und Break 1, nur Drop 2, oder je Rolle eines (freies Training ohne Drop 2). Welche es
+# sein muessen, steht in features.json ("roles", base_roles()). Die Kette ist optional -- ein Training ohne Memory Cues
 # (oder ohne Beispiele fuer eine Rolle) laesst ihr Modell weg, Auto Cue sucht die
 # Stelle dann ueber die Strukturanalyse (anchors.py) bzw. die Outro-Regel.
-_MODEL_FILES = ("features.json", "calibration.json", "drop2.npz", "break1.npz")
+_MODEL_FILES = ("features.json", "calibration.json")
+_BASE_MODEL_FILES = ("drop2.npz", "break1.npz", "drop1.npz", "break2.npz", "outro_start.npz")
 _CHAIN_MODEL_FILES = ("chain_drop1.npz", "chain_break1.npz", "chain_break2.npz", "chain_outro.npz")
 
 
@@ -55,8 +59,26 @@ def trained_dir() -> str:
     return str(cfgmod.base_dir() / "models" / "autocue")
 
 
+def base_roles(meta) -> tuple[str, ...]:
+    """Rollen, deren Grundmodell zum Modell gehoert, aus dem Inhalt von features.json.
+    Aeltere Modelle hatten immer beide (own_roles nannte dort nur die selbst gelernten)."""
+    bar = meta.get("bar") if isinstance(meta, dict) else None
+    roles = bar.get("roles") if isinstance(bar, dict) else None
+    known = [r for r in roles if f"{r}.npz" in _BASE_MODEL_FILES] if isinstance(roles, list) else []
+    return tuple(known) or ("drop2", "break1")
+
+
 def complete(folder: str | None) -> bool:
-    return bool(folder) and all(os.path.exists(os.path.join(folder, f)) for f in _MODEL_FILES)
+    if not folder or not all(os.path.exists(os.path.join(folder, f)) for f in _MODEL_FILES):
+        return False
+    if all(os.path.exists(os.path.join(folder, f)) for f in ("drop2.npz", "break1.npz")):
+        return True
+    try:
+        with open(os.path.join(folder, "features.json")) as fh:
+            roles = base_roles(json.load(fh))
+    except (OSError, ValueError):
+        return False
+    return all(os.path.exists(os.path.join(folder, f"{r}.npz")) for r in roles)
 
 
 def manifest(folder: str) -> dict:
@@ -173,7 +195,7 @@ def _snap_decoded(dec, boundaries: dict):
 def snap_anchors(anchors, boundaries: dict, lattice) -> None:
     """Erkannte (nicht gerechnete) Anker auf die naechste bearbeitete Phrasengrenze."""
     for name, a in list(anchors.anchors.items()):
-        if a.derived or name not in SNAP_ROLES:
+        if name not in SNAP_ROLES:
             continue
         hit = _nearest(boundaries, a.bar)
         if hit is None:
@@ -237,18 +259,21 @@ def analyse(path: str, beats: list, phrases: list, duration: float, cfg: dict,
         learned_dec = learned.predict_anchors(features, evidence, lattice, music_end=end_bar)
         boundaries = phrase_boundaries(phrases, lattice) if phrases_edited else []
         if boundaries:
-            # Vor extract_anchors(), damit Gerechnetes (Build 8 Takte vor Drop 2 ...)
+            # Vor extract_anchors(), damit alles relativ zu Drop 2 (Aufbau, Outro ...)
             # vom eingerasteten Anker ausgeht.
             learned_dec = {k: _snap_decoded(d, boundaries) for k, d in learned_dec.items()}
-        anchors = extract_anchors(structure, features, lattice, learned=learned_dec, music_end=end_bar)
+        anchors = extract_anchors(structure, features, lattice, learned=learned_dec, music_end=end_bar,
+                                  free=learned.is_free())
         if boundaries:
             snap_anchors(anchors, boundaries, lattice)
         validate_anchors(anchors, features, lattice)
+        hints = phrases if use_phrases else None
         placement = build_cues(anchors, features, lattice,
                                max_memory_cues=MAX_MEMORY,
                                min_confidence=min_confidence(cfg),
                                slots=SlotPlan(cfg.get("autocue_slots") or slot_defaults()),
-                               music_end=end_bar, duration=float(duration or 0))
+                               music_end=end_bar, duration=float(duration or 0),
+                               phrase_bars=phrase_boundaries(hints, lattice).get("grid", ()))
 
     cues = [_tracktab_cue(c) for c in placement.cues]
     anchor_list = [{"role": a.name, "time": round(float(a.time_sec), 3), "bar": int(a.bar),

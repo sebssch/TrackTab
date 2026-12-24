@@ -46,6 +46,39 @@ def iter_files(cfg: dict, roots: list[str] | None = None):
                 yield full, st.st_size, st.st_mtime
 
 
+def expand_picked(exts: list[str], excluded: list[str], picked: list[str],
+                  limit: int) -> tuple[list[str], list[str], bool]:
+    """Auswahl aus dem Oeffnen-Dialog (Dateien und Ordner gemischt) in
+    einzelne Audiodateien aufloesen: Ordner samt Unterordnern nach derselben
+    Regel wie der Scan (iter_files()), je Ordner nach Pfad sortiert, jede
+    Datei einmal.
+
+    Liefert (dateien, uebersprungen, zu_viele). 'uebersprungen' sind nur
+    einzeln gewaehlte Dateien mit fremder Endung -- dass in einem Ordner auch
+    Cover und Textdateien liegen, ist keine Meldung wert. Bei mehr als
+    'limit' Dateien bricht die Suche ab (zu_viele = True), damit ein
+    versehentlich gewaehltes Laufwerk nicht komplett durchlaufen wird."""
+    cfg = {"extensions": exts, "exclude_dirs": excluded, "library_paths": []}
+    files: dict[str, None] = {}
+    skipped: list[str] = []
+    for path in picked:
+        if not os.path.isdir(path):
+            if Path(path).suffix.lower() in exts:
+                files[path] = None
+            else:
+                skipped.append(path)
+            if len(files) > limit:
+                return [], skipped, True
+            continue
+        found: list[str] = []
+        for full, _size, _mtime in iter_files(cfg, [path]):
+            found.append(full)
+            if len(files) + len(found) > limit:
+                return [], skipped, True
+        files.update(dict.fromkeys(sorted(found)))
+    return list(files), skipped, False
+
+
 def is_library_file(cfg: dict, path: str) -> bool:
     """Dieselbe Regel wie iter_files() fuer EINEN Pfad (Datei-Beobachter,
     app/newfiles.py): passende Endung, kein '._'-Begleiter, unterhalb eines

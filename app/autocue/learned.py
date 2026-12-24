@@ -45,6 +45,11 @@ log = logging.getLogger("autocue.learned")
 FEATURE_VERSION = 1
 ROLES = ("drop2", "break1")
 HOT_KIND_FOR_ROLE = {"drop2": 3, "break1": 1}
+# Rollen eines freien Modells (Training ohne Drop 2, labels.is_free()) in der
+# Reihenfolge, in der sie im Track liegen: je Rolle ein Modell ueber den ganzen
+# Track, keine Kette. decode_free() waehlt die Takte gemeinsam.
+FREE_ROLES = ("break1", "drop1", "break2", "outro_start")
+BASE_ROLES = ("drop2",) + FREE_ROLES
 
 # Gesetzt von autocue.analyse() (autocue.model_dir() bzw. der Ordner einer Bewertung).
 MODEL_DIR = ""
@@ -220,6 +225,10 @@ class LearnedModels:
     def available(self, role: str) -> bool:
         return role in self.boosters
 
+    @property
+    def free(self) -> bool:
+        return bool(self.meta.get("free"))
+
 
 _MODELS: LearnedModels | None = None
 _MODELS_KEY = None
@@ -238,7 +247,7 @@ def model_paths(model_dir: str = "") -> dict[str, str]:
     return {
         "features": os.path.join(model_dir, "features.json"),
         "calibration": os.path.join(model_dir, "calibration.json"),
-        **{role: os.path.join(model_dir, f"{role}.npz") for role in ROLES},
+        **{role: os.path.join(model_dir, f"{role}.npz") for role in BASE_ROLES},
     }
 
 
@@ -256,6 +265,12 @@ def load_models(model_dir: str = "", force: bool = False) -> LearnedModels | Non
     return _MODELS
 
 
+def is_free() -> bool:
+    """Ist das geladene Modell ein freies (ohne Drop 2 trainiert)?"""
+    models = load_models()
+    return models is not None and models.free
+
+
 def _build_models(model_dir: str) -> LearnedModels | None:
     paths = model_paths(model_dir)
     try:
@@ -268,7 +283,8 @@ def _build_models(model_dir: str) -> LearnedModels | None:
             log.warning("Anker-Modell passt nicht zur Merkmalsversion (%s != %s) -- wird ignoriert",
                         bar.get("feature_version"), FEATURE_VERSION)
             return None
-        boosters = {role: trees.load(paths[role]) for role in ROLES if os.path.exists(paths[role])}
+        roles = FREE_ROLES if bar.get("free") else ROLES
+        boosters = {role: trees.load(paths[role]) for role in roles if os.path.exists(paths[role])}
         if not boosters:
             return None
         models = LearnedModels(boosters=boosters, calibrators=_calibrators(model_dir, "bar"),
@@ -373,6 +389,63 @@ def decode(curves: dict[str, np.ndarray], n_bars: int,
             allowed[max(0, out["drop2"].bar - min_a_to_c_bars + 1):] = False
         finish("break1", _top_and_margin(curves["break1"], allowed))
 
+    return out
+
+
+def _calibrate(cal, p: float) -> float:
+    if cal is None:
+        return float(p)
+    try:
+        return float(np.clip(cal.predict([p])[0], 0.0, 1.0))
+    except Exception:
+        return float(p)
+
+
+def decode_free(curves: dict[str, np.ndarray], n_bars: int, calibrators: dict | None = None,
+                music_end: int | None = None) -> dict[str, Decoded]:
+    """
+    Freies Modell: die Takte aller Rollen gemeinsam waehlen.
+
+    Es gibt keinen Bezug (Drop 2), also zaehlt nur die Reihenfolge: Break 1 vor Drop 1
+    vor Break 2 vor dem Outro. Gesucht ist die Folge mit dem groessten Produkt der
+    Wahrscheinlichkeiten. Eine Rolle unter MIN_PROB faellt danach heraus. music_end:
+    das Outro braucht davor OUTRO_MIN_BARS.
+    """
+    calibrators = calibrators or {}
+    roles = [r for r in FREE_ROLES if r in curves and len(curves[r]) == n_bars]
+    if not roles or n_bars < len(roles):
+        return {}
+    best, back = None, []
+    for role in roles:
+        score = np.log(np.clip(curves[role], 1e-6, 1.0))
+        if role == "outro_start" and music_end is not None and music_end > 0:
+            score = np.where(np.arange(n_bars) + OUTRO_MIN_BARS <= music_end, score, -np.inf)
+        if best is None:
+            back.append(None)
+        else:
+            # Bester Vorgaenger strikt davor: laufendes Maximum, um einen Takt verschoben.
+            run = np.maximum.accumulate(best)
+            arg = np.maximum.accumulate(np.where(best == run, np.arange(n_bars), 0))
+            back.append(np.concatenate([[0], arg[:-1]]))
+            score = score + np.concatenate([[-np.inf], run[:-1]])
+        best = score
+    if not np.isfinite(best.max()):
+        # Nur das Outro-Fenster kann leer sein (sehr kurzer Track): ohne Outro noch einmal.
+        rest = {r: c for r, c in curves.items() if r != "outro_start"}
+        return decode_free(rest, n_bars, calibrators) if "outro_start" in roles else {}
+    bars = [int(np.argmax(best))]
+    for prev in reversed(back[1:]):
+        bars.append(int(prev[bars[-1]]))
+    out: dict[str, Decoded] = {}
+    for role, bar in zip(roles, reversed(bars)):
+        curve = np.asarray(curves[role], dtype=np.float64)
+        p = float(curve[bar])
+        if p < MIN_PROB:
+            continue
+        rival = curve.copy()
+        rival[max(0, bar - 1):bar + 2] = 0.0
+        out[role] = Decoded(role=role, bar=bar, prob=p, margin=p - float(rival.max()),
+                            confidence=_calibrate(calibrators.get(role), p))
     return out
 
 
@@ -653,6 +726,47 @@ def outro_by_rule(rms, n_bars: int, drop2_bar: int, confidence: float,
                    confidence=float(confidence))
 
 
+# Weitere Drops nach Drop 2: der Pegel faellt nach dem Drop-2-Chorus deutlich ab und
+# kommt voll zurueck (354 von 4105 Tracks mit Hand-Cues). Nur fuers Outro, das nie
+# davor liegen soll (outro_after()) -- kein Anker, kein eigener Cue.
+_LATER_QUIET, _LATER_LOUD = 0.5, 0.8    # Pegel relativ zu den ersten 8 Takten von Drop 2
+_LATER_GAP_BARS = 2
+
+
+def later_drops(rms, n_bars: int, drop2_bar: int, music_end: int | None = None) -> list[int]:
+    """Takte, an denen die Musik nach Drop 2 und einer Pause (mindestens _LATER_GAP_BARS
+    leise) fuer mindestens eine Phrase wieder voll einsetzt."""
+    if rms is None:
+        return []
+    end = min(n_bars, music_end) if music_end is not None and music_end > 0 else n_bars
+    level = level_after(rms, drop2_bar, width=1)
+    out: list[int] = []
+    quiet = 0
+    for bar in range(drop2_bar + BARS_PER_PHRASE, end - BARS_PER_PHRASE + 1):
+        if level[bar] < _LATER_QUIET:
+            quiet += 1
+            continue
+        if (quiet >= _LATER_GAP_BARS and level[bar] >= 0.9 * _LATER_LOUD
+                and float(level[bar:bar + BARS_PER_PHRASE].mean()) >= _LATER_LOUD):
+            out.append(bar)
+        quiet = 0
+    return out
+
+
+def outro_after(rms, n_bars: int, drop2_bar: int, last_drop: int, music_end: int | None = None) -> int | None:
+    """Outro hinter einem weiteren Drop: der letzte laute Punkt im 8-Takt-Raster ab diesem
+    Drop, nach dem noch eine ganze Phrase Musik kommt, sonst einer mit OUTRO_MIN_BARS.
+    None = dafuer ist kein Platz."""
+    end = min(n_bars, music_end) if music_end is not None and music_end > 0 else n_bars
+    level = level_after(rms, drop2_bar)
+    for rest in (BARS_PER_PHRASE, OUTRO_MIN_BARS):
+        fits = [b for b in range(last_drop + BARS_PER_PHRASE, end - rest + 1, BARS_PER_PHRASE)
+                if level[b] >= OUTRO_MIN_LEVEL]
+        if fits:
+            return fits[-1]
+    return None
+
+
 def outro_rule_params(chain: ChainModels | None = None) -> tuple[tuple, int]:
     """(Outro-Kandidaten nach Drop 2, Abstand der Regel) -- aus dem Training, sonst
     die Vorgabe. Eine Stelle fuer Kette und Rueckfall (anchors.extract_anchors())."""
@@ -737,6 +851,8 @@ def predict_anchors(features: BarFeatures, evidence, lattice: Lattice,
         return {}
     X, names = design_matrix_for(features, evidence, lattice)
     curves = predict_curves_from_matrix(X, names, models)
+    if models.free:
+        return decode_free(curves, n, models.calibrators, music_end)
     dec = decode(curves, n, models.calibrators,
                  int(models.meta.get("min_a_to_c_bars", MIN_A_TO_C_BARS)))
     if "drop2" in dec:

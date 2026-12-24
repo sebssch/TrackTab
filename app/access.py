@@ -44,6 +44,7 @@ OPEN_ROUTES = frozenset({
 _KEY_TTL_S = 60
 _ASK_TTL_S = 90
 _DENIED_PAUSE_S = 30
+_GRANT_HOLD_S = 30                    # so lange verdraengt keine neue Anfrage eine erteilte Freigabe
 _COOKIE_MAX_AGE = 400 * 86400         # mehr laesst Chrome nicht zu
 
 
@@ -209,12 +210,15 @@ def _ask(number: str, lang: str) -> bool:
 
 
 def request(lang: str) -> dict | None:
-    """Neue Anfrage: {"id", "number"}. None, solange eine andere offen ist oder
-    kurz nach einer Ablehnung (sonst liesse sich der Bildschirm zudecken)."""
+    """Neue Anfrage: {"id", "number"}. None, solange eine andere offen oder erteilt, aber
+    noch nicht abgeholt ist (der erlaubte Browser bekaeme sonst "abgelehnt"), und kurz
+    nach einer Ablehnung (sonst liesse sich der Bildschirm zudecken)."""
     global _request
     with _LOCK:
         now = time.time()
-        if now < _pause_until or (_request and _request["state"] == "waiting"):
+        if now < _pause_until or (_request and (
+                _request["state"] == "waiting"
+                or _request["state"] == "granted" and now - _request["ts"] < _GRANT_HOLD_S)):
             return None
         req = {"id": secrets.token_urlsafe(16), "number": f"{secrets.randbelow(9000) + 1000}",
                "state": "waiting", "ts": now}

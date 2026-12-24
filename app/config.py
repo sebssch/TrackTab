@@ -637,7 +637,6 @@ def defaults() -> dict:
         "autocue_conf_break1": "normal",
         "autocue_conf_drop1": "normal",
         "autocue_conf_break2": "normal",
-        "autocue_conf_setup": "normal",
         "autocue_conf_drop2": "normal",
         "autocue_conf_outro_start": "normal",
         "autocue_slots": _autocue_slot_defaults(),
@@ -842,12 +841,14 @@ def _migrate_autocue_conf(cfg: dict) -> None:
     """Auto-Cue-Konfidenz war frueher eine Zahl je Rolle, jetzt eine Stufe. Gespeicherte
     Zahlen werden zur naechsten Stufe (die kalibrierten Vorgaben = "normal");
     "Memory Cues hoechstens" gibt es nicht mehr (fest 10)."""
-    from .autocue.slots import CONFIDENCE_KEYS, confidence_level
+    from .autocue.slots import CONFIDENCE_KEYS, confidence_level, upgrade
     for k in CONFIDENCE_KEYS:
         key = f"autocue_conf_{k}"
         if key in cfg:
             cfg[key] = confidence_level(k, cfg[key])
     cfg.pop("autocue_max_memory", None)
+    cfg.pop("autocue_conf_setup", None)         # die Stelle "Build vor Drop 2" gibt es nicht mehr
+    cfg["autocue_slots"] = upgrade(cfg.get("autocue_slots"))
 
 
 def reload() -> dict:

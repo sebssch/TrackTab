@@ -140,6 +140,18 @@ class Stored(unittest.TestCase):
             self.assertIsNone(gridstore.follow_phrases(edited, self.BEFORE, self.AFTER))
         self.assertIsNone(gridstore.follow_phrases(copy, self.BEFORE, self.BEFORE))
 
+    def test_measured_is_not_edited(self):
+        beats = [[i * 500, i % 4 + 1] for i in range(400)]
+        stored = {"beats": beats, "phrases": self.BEFORE}
+        measured = {"grid": {"segments": None, "beats": beats}, "phrases": self.BEFORE}
+        self.assertFalse(gridstore.grid_hand_edited(measured, stored))
+        self.assertFalse(gridstore.phrases_hand_edited(measured, stored, False))
+        self.assertFalse(gridstore.grid_hand_edited({"grid": None, "phrases": None}, stored))
+        # Eigene Abschnitte, andere Schlaege oder nichts zum Vergleichen: von Hand.
+        for grid, row in ((measured["grid"], None), ({"segments": None, "beats": beats[1:]}, stored),
+                          ({"segments": [{"t": 0, "bpm": 120, "n": 1}], "beats": beats}, stored)):
+            self.assertTrue(gridstore.grid_hand_edited({"grid": grid, "phrases": None}, row))
+
     def test_server_follows_a_new_reading(self):
         conn = db.connect(config.load())
         self.addCleanup(conn.close)

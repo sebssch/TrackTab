@@ -26,7 +26,7 @@ from app.autocue.types import BARS_PER_PHRASE, BarFeatures, CuePoint, Lattice
 
 # Anker, die es an jedem Track gibt (die erste 1 im Beatgrid). Bleibt nur das uebrig,
 # hat Auto Cue nichts erkannt.
-INTRO_ANCHORS = ("intro_1", "first_beat")
+INTRO_ANCHORS = ("intro_1",)
 
 # "Unsicher" = gesetzt, waere aber schon eine Konfidenz-Stufe strenger ("sicher",
 # slots.confidence_threshold()) weggefallen.
@@ -102,8 +102,8 @@ def _apply_loops(cues, lattice: Lattice, loops: dict, limit_sec: float,
 
 
 def _track_end(lattice: Lattice, music_end: int | None) -> tuple[int, bool]:
-    """(Ende fuer die Zonen, ob es das erkannte Musikende ist). Ohne erkanntes
-    Musikende bleibt am Trackende eine Phrase Abstand (Regel 7.4)."""
+    """(Musikende, ob es erkannt ist), sonst das Ende des Grids. Automatische Memory Cues
+    halten dazu eine Phrase Abstand (_auto_zone())."""
     if music_end is not None and 0 < music_end < lattice.n_bars:
         return int(music_end), True
     return lattice.n_bars, False
@@ -113,7 +113,7 @@ def build_cues(anchors: AnchorSet, features: BarFeatures, lattice: Lattice,
                max_memory_cues: int = 10,
                min_confidence: float | dict[str, float] = 0.4,
                slots: SlotPlan | None = None, music_end: int | None = None,
-               duration: float = 0.0) -> PlacementResult:
+               duration: float = 0.0, phrase_bars=()) -> PlacementResult:
     """
     Die fertige Cue-Liste erzeugen.
 
@@ -122,6 +122,7 @@ def build_cues(anchors: AnchorSet, features: BarFeatures, lattice: Lattice,
         music_end: Takt, ab dem nur noch der Ausklang laeuft (tail.music_end());
             ab dort entsteht kein Cue, auch kein Hot Cue, und kein Loop laeuft hinein.
         duration: Tracklaenge in Sekunden, Grenze fuer Loops (0 = letzter Schlag des Grids).
+        phrase_bars: Takte, an denen eine Phrase beginnt (bevorzugt fuer Auto-Slots).
     """
     if slots is None:
         slots = SlotPlan(None)
@@ -216,7 +217,8 @@ def build_cues(anchors: AnchorSet, features: BarFeatures, lattice: Lattice,
     # --- Auto-Slots: freie Memory-Plaetze auf die Zonen zwischen den Ankern ---
     if auto_rules and AUTO_ENABLED:
         auto_cues = _place_auto_cues(auto_rules, anchors, lattice, placed_memory,
-                                     max_memory_cues, threshold_for, result, music_end)
+                                     max_memory_cues, threshold_for, result, music_end,
+                                     change_curve(features), phrase_bars)
         for bar, slot_id, label in auto_cues:
             cues.append(CuePoint(
                 time_sec=lattice.time_of_bar(bar), kind=0, name=label,
@@ -274,9 +276,11 @@ def _only_intro(cues, slots: SlotPlan) -> bool:
 # nichts: die Zone laeuft ueber ihn hinweg, statt wegzufallen (sonst blieb der ganze
 # Teil vor Break 2 leer, sobald Break 1 und Drop 1 unsicher waren, und alle Plaetze
 # landeten am Trackende). In jeder Zone werden ab dem Zonenstart die Beats gezaehlt
-# und ein 32er-Raster gelegt; die freien Memory-Plaetze werden nach Gewicht auf die
-# Zonen verteilt, und wo sie nicht fuer jeden Rasterpunkt reichen, weitet sich das
-# Raster auf 64 bzw. 128 Beats.
+# und ein 32er-Raster gelegt. Reichen die freien Memory-Plaetze nicht fuer jeden
+# Rasterpunkt, gewinnen die Punkte, an denen sich die Musik aendert (Nutzervorgabe:
+# nicht stumpf in der Mitte teilen): Bass, Drums oder Melodie setzen ein oder aus,
+# eine Phrase beginnt. Dazu zaehlen das Gewicht der Zone und der Abstand zu den Cues,
+# die schon stehen -- ohne Wechsel bleibt es also bei gleichmaessigen Abstaenden.
 #
 # Kalibriert am Gold-Set (tools/eval/memory_auto.py --analyse, 150 Tracks):
 # Hand-Cues liegen zu 94-100 % im 32er-Raster vorwaerts ab dem Zonenstart. Der
@@ -286,7 +290,7 @@ def _only_intro(cues, slots: SlotPlan) -> bool:
 AUTO_ENABLED = True     # nur fuer Vergleichslaeufe (tools/eval/memory_auto.py)
 
 # Anker, die Zonen begrenzen, in Track-Reihenfolge -> Gewicht des Abschnitts, der dort
-# beginnt. Reicht eine Zone ueber mehrere Abschnitte, zaehlt die Summe.
+# beginnt. Reicht eine Zone ueber mehrere Abschnitte, zaehlt der erste.
 AUTO_ZONE_WEIGHTS = {
     "intro_1": 0.75, "break1": 0.62, "drop1": 0.56,
     "break2": 0.39, "drop2": 0.56, "outro_start": 0.27,
@@ -296,7 +300,38 @@ AUTO_ZONE_WEIGHTS = {
 # "nach Intro" einen Track, an dem nichts erkannt ist.
 AUTO_OPEN_END = ("drop2", "outro_start")
 
-AUTO_STEPS_BARS = (BARS_PER_PHRASE, 2 * BARS_PER_PHRASE, 4 * BARS_PER_PHRASE)  # 32/64/128 Beats
+# Punktwert eines Rasterpunkts = Zonengewicht / (1 + AUTO_ZONE_FILL * schon gesetzte in
+# der Zone, damit keine Zone alle Plaetze nimmt) + AUTO_CHANGE * Wechsel (0..1) + AUTO_PHRASE am Phrasenanfang + AUTO_GAP je
+# 32 Beats Abstand zum naechsten Cue oder Anker (hoechstens AUTO_GAP_MAX). Gemessen an
+# 1.434 Tracks mit mehr Rasterpunkten als Plaetzen und der eigenen Slot-Belegung, siehe
+# technical_functions.de.md.
+AUTO_CHANGE = 0.5
+AUTO_PHRASE = 0.2
+AUTO_GAP = 0.2
+AUTO_GAP_MAX = 3
+AUTO_ZONE_FILL = 1.0
+
+# Woran ein Wechsel gemessen wird, und ueber wie viele Takte davor und danach.
+CHANGE_COLUMNS = ("sub_rms", "bass_rms", "mid_rms", "high_rms", "percussive_rms")
+CHANGE_BARS = 4
+
+
+def change_curve(features: BarFeatures | None) -> np.ndarray | None:
+    """Je Takt 0..1, wie stark sich die Musik dort aendert: Mittel der CHANGE_BARS Takte
+    davor gegen danach, ueber alle Frequenzbereiche. 1 = so stark wie die groessten
+    Wechsel des Tracks (95. Perzentil). Nur gelesen, kein Merkmal fuer die Modelle."""
+    columns = [c for c in CHANGE_COLUMNS if features is not None and features.has(c)]
+    if not columns:
+        return None
+    x = np.stack([features[c] for c in columns], axis=1)
+    n = len(x)
+    total = np.vstack([np.zeros(x.shape[1]), np.cumsum(x, axis=0)])
+    out = np.zeros(n)
+    for b in range(1, n):
+        lo, hi = max(0, b - CHANGE_BARS), min(n, b + CHANGE_BARS)
+        out[b] = np.abs((total[hi] - total[b]) / (hi - b) - (total[b] - total[lo]) / (b - lo)).mean()
+    top = float(np.percentile(out, 95))
+    return np.clip(out / top, 0.0, 1.0) if top > 1e-9 else np.zeros(n)
 
 
 def _auto_borders(anchors: AnchorSet, limit: float) -> dict[str, int]:
@@ -304,16 +339,14 @@ def _auto_borders(anchors: AnchorSet, limit: float) -> dict[str, int]:
     out = {}
     for name in AUTO_ZONE_WEIGHTS:
         a = anchors.get(name)
-        if a is None and name == "intro_1":
-            a = anchors.get("first_beat")
         if a is not None and a.confidence >= limit:
             out[name] = int(a.bar)
     return out
 
 
 def _auto_zone(anchor: str, direction: str, borders: dict[str, int], lattice: Lattice,
-               music_end: int | None) -> tuple[str, int, int, float] | None:
-    """Zone eines Auto-Slots mit sicherem Anker: (Startanker, Start, Ende, Gewicht)."""
+               music_end: int | None) -> tuple[str, int, int] | None:
+    """Zone eines Auto-Slots mit sicherem Anker: (Startanker, Start, Ende)."""
     order = list(AUTO_ZONE_WEIGHTS)
     bar = borders[anchor]
     if direction == "before":
@@ -329,76 +362,38 @@ def _auto_zone(anchor: str, direction: str, borders: dict[str, int], lattice: La
         if stop is None:
             if anchor not in AUTO_OPEN_END:
                 return None
-            end, known = _track_end(lattice, music_end)
-            # Am Trackende braucht es keinen Punkt mehr: bis zum Musikende, sonst nach dem
-            # Outro eine Phrase Abstand.
-            stop = end if known or anchor != "outro_start" else max(start + 1, end - BARS_PER_PHRASE)
-            if stop <= start:
+            end = _track_end(lattice, music_end)[0]
+            if end <= start:
                 return None
+            # Die letzten 32 Schlaege bleiben frei (Nutzervorgabe): fuer die Verteilung endet
+            # der Track dort. Vor dem Ausklang bricht die Musik ab, das saehe sonst wie der
+            # staerkste Wechsel aus. Ist der Rest kuerzer, bleibt die Zone leer.
+            stop = max(start + 1, end - BARS_PER_PHRASE)
 
-    first = order.index(anchor)
-    last = next((i for i in range(first + 1, len(order)) if borders.get(order[i], -1) >= stop), len(order))
-    return anchor, start, stop, sum(AUTO_ZONE_WEIGHTS[n] for n in order[first:last])
-
-
-def _auto_points(start: int, stop: int, k: int, occupied: set[int]) -> tuple[list[int], int]:
-    """
-    Rasterpunkte einer Zone fuer k Plaetze: das feinste Raster (32, 64, 128 Beats
-    ab dem Zonenstart), das mit k Plaetzen auskommt. Der Zonenstart selbst und
-    schon belegte Takte zaehlen nicht. Reichen die Plaetze nicht fuer alle 32er-Punkte,
-    kommt so die Mitte dran statt der erste (Nutzervorgabe, in jeder Zone gleich, auch
-    im Outro): 128 Beats mit zwei Plaetzen ergeben einen Punkt bei 64.
-    """
-    if k <= 0:
-        return [], AUTO_STEPS_BARS[0]
-    for step in AUTO_STEPS_BARS:
-        pts = [b for b in range(start + step, stop, step) if b not in occupied]
-        if len(pts) <= k:
-            return pts, step
-    # Selbst das 128er-Raster hat zu viele Punkte: gleichmaessig ausduennen.
-    idx = sorted({int((i + 0.5) * len(pts) / k) for i in range(k)})
-    return [pts[i] for i in idx], step
-
-
-def _allocate_auto(demand: dict[int, int], budget: int,
-                   weights: dict[int, float]) -> dict[int, int]:
-    """
-    Plaetze nach Gewicht verteilen (Hoechstzahlverfahren): der naechste Platz
-    geht an die Zone mit dem hoechsten Gewicht / (bisherige Plaetze + 1), solange
-    sie noch Rasterpunkte frei hat. Bei Gleichstand gewinnt die fruehere Zone.
-    """
-    alloc = {z: 0 for z in demand}
-    order = list(demand)
-    for _ in range(max(0, budget)):
-        open_zones = [z for z in order if alloc[z] < demand[z]]
-        if not open_zones:
-            break
-        best = max(open_zones, key=lambda z: (weights.get(z, 0.0) / (alloc[z] + 1), -order.index(z)))
-        alloc[best] += 1
-    return alloc
+    return anchor, start, stop
 
 
 def _place_auto_cues(auto_rules, anchors: AnchorSet, lattice: Lattice,
                      placed_memory, max_memory_cues: int, threshold_for,
-                     result: PlacementResult, music_end: int | None = None) -> list[tuple[int, str, str]]:
+                     result: PlacementResult, music_end: int | None = None,
+                     change: np.ndarray | None = None, phrase_bars=()) -> list[tuple[int, str, str]]:
     """Auto-Slots aufloesen. Gibt (Takt, Slot-ID, Beschriftung) je Punkt zurueck."""
     limit = threshold_for("default")        # Einstellung "Uebrige Cues"
     borders = _auto_borders(anchors, limit)
 
     # Zonenstart -> Zone und erster Slot, der sie anfordert (liefert Beschriftung und
     # Farbe). Zeigen zwei Slots auf dieselbe Zone, zaehlt sie nur einmal.
-    bounds: dict[int, tuple[str, int, int, float]] = {}
+    bounds: dict[int, tuple[str, int, int]] = {}
     zone_slot: dict[int, tuple[str, str]] = {}
     for slot_id, rule in auto_rules:
         label, ref = rule["label"], rule["anchor"]
-        name = "intro_1" if ref == "first_beat" else ref
         anchor = anchors.get(ref)
-        if name in AUTO_ZONE_WEIGHTS and name not in borders and anchor is not None:
+        if ref in AUTO_ZONE_WEIGHTS and ref not in borders and anchor is not None:
             # Wo der eigene Anker liegt, ist offen -- dann auch, was "davor" und "danach" ist.
             result.note("weak", 0, label, ref, limit=round(limit, 3),
                         confidence=round(float(anchor.confidence), 3))
             continue
-        zone = _auto_zone(name, rule["direction"], borders, lattice, music_end) if name in borders else None
+        zone = _auto_zone(ref, rule["direction"], borders, lattice, music_end) if ref in borders else None
         if zone is None:
             result.note("zone", 0, label, ref)
             continue
@@ -416,31 +411,34 @@ def _place_auto_cues(auto_rules, anchors: AnchorSet, lattice: Lattice,
             result.note("budget", 0, zone_slot[z][1], bounds[z][0])
         return []
 
-    weights = {z: bounds[z][3] for z in zones}
-    demand = {z: len(_auto_points(bounds[z][1], bounds[z][2], 10 ** 6, occupied)[0])
-              for z in zones}
-    # Weitet eine Zone ihr Raster, braucht sie weniger Plaetze, als ihr zustehen --
-    # der Rest geht zurueck in den Pool. Immer nur eine Zone auf einmal (die mit dem
-    # kleinsten Gewicht): was sie abgibt, fuellt vielleicht eine andere ganz. Wiederholen,
-    # bis die Verteilung steht.
-    for _ in range(len(zones) * 4):
-        alloc = _allocate_auto(demand, budget, weights)
-        plans = {z: _auto_points(bounds[z][1], bounds[z][2], alloc[z], occupied) for z in zones}
-        shrunk = {z: len(plans[z][0]) for z in zones if len(plans[z][0]) < alloc[z]}
-        if not shrunk:
-            break
-        z = min(shrunk, key=lambda z: (weights[z], -z))
-        demand[z] = shrunk[z]
+    # Freie Rasterpunkte: Takt -> Zone. Der Zonenstart selbst zaehlt nicht.
+    free = {b: z for z in zones for b in range(z + BARS_PER_PHRASE, bounds[z][2], BARS_PER_PHRASE)
+            if b not in occupied}
+    wanted = set(free.values())
+    phrase_bars = set(phrase_bars)
+    base = {b: (AUTO_CHANGE * float(change[b]) if change is not None and b < len(change) else 0.0)
+            + (AUTO_PHRASE if b in phrase_bars else 0.0) for b in free}
+    # Auch das Ende einer offenen Zone zaehlt als Nachbar: geteilt wird der Platz bis dorthin.
+    near = occupied | set(borders.values()) | {bounds[z][2] for z in zones}
+    count = dict.fromkeys(zones, 0)
+    chosen: list[int] = []
 
-    out: list[tuple[int, str, str]] = []
+    def value(b: int) -> float:
+        gap = min(abs(b - n) for n in near) // BARS_PER_PHRASE
+        weight = AUTO_ZONE_WEIGHTS[bounds[free[b]][0]] / (1 + AUTO_ZONE_FILL * count[free[b]])
+        return weight + base[b] + AUTO_GAP * min(gap, AUTO_GAP_MAX)
+
+    while len(chosen) < budget and len(chosen) < len(free):
+        b = max((b for b in free if b not in chosen), key=lambda b: (round(value(b), 9), -b))
+        chosen.append(b)
+        near.add(b)
+        count[free[b]] += 1
+
     for z in zones:
-        pts, _step = plans[z]
-        slot_id, label = zone_slot[z]
         # Eine Zone ohne freien Rasterpunkt ist kein Hinweis wert: dort gibt es nichts zu setzen.
-        if not pts and demand[z]:
-            result.note("budget", 0, label, bounds[z][0])
-        out.extend((b, slot_id, label) for b in pts)
-    return out
+        if z in wanted and not count[z]:
+            result.note("budget", 0, zone_slot[z][1], bounds[z][0])
+    return [(b, *zone_slot[free[b]]) for b in sorted(chosen)]
 
 
 def _finalise(cues, max_memory_cues: int, result: PlacementResult):

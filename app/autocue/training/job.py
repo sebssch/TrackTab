@@ -74,7 +74,8 @@ class TrainJob:
         from app.autocue.training import labels as labels_mod
         from app.autocue.training.run import TrainError, collect
         plan = labels_mod.learn_plan(cfg.get("autocue_slots"))
-        learn = {"hot": labels_mod.letters(plan["hot"]), "memory": plan["memory"]}
+        learn = {"hot": labels_mod.letters(plan["hot"]), "memory": plan["memory"], "lost": plan["lost"],
+                 "free": bool(plan["hot"]) and labels_mod.is_free(plan["hot"])}
         if plan["error"]:
             return {"ok": False, "error": plan["error"], "learn": learn, "blocked": True}
         if params.get("training_paths") is None or params.get("check_paths") is None:
@@ -90,10 +91,14 @@ class TrainJob:
             return {"ok": False, "error": str(exc), "learn": learn}
         warnings = [ln.strip() for ln in lines if "Achtung" in ln]
         n_mem = labels_mod.count_with_memory(train_items)
+        for role, slot in plan["hot"].items():
+            n = labels_mod.count_role(train_items, slot)
+            if n < 10:
+                warnings.append(f"Hot Cue {'ABCDEFGH'[slot - 1]} hat nur in {n} Trainingstracks einen Hand-Cue – "
+                                "diese Stelle wird deshalb nicht gelernt, Auto Cue schätzt sie dann.")
         if plan["memory"] and n_mem < 10:
-            warnings.append(f"Nur {n_mem} Trainingstracks haben Memory Cues – Drop 1, Break 2 und Outro "
-                            "aus Memory Cues werden deshalb nicht gelernt, Auto Cue findet sie dann "
-                            "über die Strukturanalyse.")
+            warnings.append(f"Nur {n_mem} Trainingstracks haben Memory Cues – die Stellen aus Memory Cues "
+                            "werden deshalb nicht gelernt, Auto Cue schätzt sie dann.")
         return {"ok": True, "train": len(train_items), "check": len(gold_items), "memory_tracks": n_mem,
                 "training_name": train_name, "check_name": check_name, "learn": learn,
                 "warnings": warnings}

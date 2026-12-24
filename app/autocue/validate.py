@@ -191,56 +191,6 @@ def validate_drop2(anchors: AnchorSet, features: BarFeatures) -> Verdict | None:
     return Verdict("drop2", _decide(checks), checks, reasons)
 
 
-def validate_setup(anchors: AnchorSet, features: BarFeatures,
-                   lattice: Lattice) -> Verdict | None:
-    """
-    Der Aufbau zum letzten Drop. Zwei Fragen:
-
-      1. Liegt der Punkt wirklich genau eine Phrase vor dem Drop und auf einem Takt?
-      2. Ist dort ueberhaupt ein Aufbau messbar?
-
-    Die zweite ist die wichtige. Herrscht 32 Beats vor dem Drop bereits volle
-    Energie, dann ist das kein Aufbau, sondern schon der vorige Drop -- und die
-    Lesart war falsch.
-    """
-    anchor = anchors.get("setup")
-    drop = anchors.get("drop2")
-    if anchor is None or drop is None:
-        return None
-
-    checks: dict[str, bool] = {}
-    reasons: list[str] = []
-
-    distance = drop.bar - anchor.bar
-    checks["eine Phrase vor dem Drop"] = distance == BARS_PER_PHRASE
-    if not checks["eine Phrase vor dem Drop"]:
-        reasons.append(f"liegt {distance * 4} Beats vor dem Drop statt 32")
-
-    energy = _col(features, "rms")
-    low = _col(features, "low_rms")
-    centroid = _col(features, "centroid")
-
-    in_setup = _mean(energy, anchor.bar, BARS_PER_PHRASE)
-    in_drop = _mean(energy, drop.bar, BARS_PER_PHRASE)
-    # Ein Aufbau ist leiser als der Drop danach. Ist er das nicht, stimmt etwas nicht.
-    checks["leiser als der Drop"] = in_setup < in_drop - 0.03
-    if not checks["leiser als der Drop"]:
-        reasons.append(
-            f"dort herrscht bereits volle Energie ({in_setup:.2f} gegen {in_drop:.2f} im Drop) "
-            f"-- das ist kein Aufbau"
-        )
-
-    # Ein Aufbau zeigt sich als steigender Klangschwerpunkt ODER zurueckgenommenem Bass.
-    rise = _mean(centroid, anchor.bar + BARS_PER_PHRASE // 2, BARS_PER_PHRASE // 2) \
-        - _mean(centroid, anchor.bar, BARS_PER_PHRASE // 2)
-    bass_pulled = _mean(low, anchor.bar, BARS_PER_PHRASE) < _mean(low, drop.bar, BARS_PER_PHRASE) - 0.05
-    checks["Aufbau messbar"] = rise > 0.02 or bass_pulled
-    if not checks["Aufbau messbar"]:
-        reasons.append("weder steigender Klangschwerpunkt noch zurueckgenommener Bass")
-
-    return Verdict("setup", _decide(checks), checks, reasons)
-
-
 def validate_break1(anchors: AnchorSet, features: BarFeatures,
                     lattice: Lattice) -> Verdict | None:
     """
@@ -332,7 +282,6 @@ def validate_anchors(anchors: AnchorSet, features: BarFeatures, lattice: Lattice
 
     for verdict in (
         validate_drop2(anchors, features),
-        validate_setup(anchors, features, lattice),
         validate_break1(anchors, features, lattice),
     ):
         if verdict is None:

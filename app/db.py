@@ -1977,6 +1977,29 @@ def save_dj_track(conn: sqlite3.Connection, path: str, fields: dict, base: dict 
     conn.commit()
 
 
+def dj_state_times(conn: sqlite3.Connection, path: str) -> dict:
+    """Zeitpunkte zum heutigen Stand eines Tracks fuer den Verlauf der DJ-Ansicht:
+    eigene Analyse, letzte Speicherung in dj_track, festgehaltener Rekordbox-Stand und
+    Vocals. Gibt auch fuer alles Auskunft, was vor dem Verlauf (dj.log) entstanden ist."""
+    out: dict = {}
+    r = conn.execute("SELECT ts, bpm, uncertain, grid_origin, phrases_origin FROM phrases WHERE path = ?",
+                     (path,)).fetchone()
+    if r is not None:
+        out["analysis"] = {"ts": r["ts"], "bpm": r["bpm"], "uncertain": bool(r["uncertain"]),
+                           "grid": r["grid_origin"], "phrases": r["phrases_origin"]}
+    r = conn.execute("SELECT ts, grid IS NOT NULL AS grid, phrases IS NOT NULL AS phrases, cues IS NOT NULL AS cues"
+                     " FROM dj_track WHERE path = ?", (path,)).fetchone()
+    if r is not None:
+        out["edited"] = {"ts": r["ts"], "fields": [f for f in DJ_TRACK_FIELDS if r[f]]}
+    r = conn.execute("SELECT ts FROM rb_snapshot WHERE path = ?", (path,)).fetchone()
+    if r is not None:
+        out["rekordbox"] = {"ts": r["ts"]}
+    r = conn.execute("SELECT MAX(ts) AS ts FROM vocals WHERE path = ? AND origin = 'tracktab'", (path,)).fetchone()
+    if r["ts"]:
+        out["vocals"] = {"ts": r["ts"]}
+    return out
+
+
 def dj_locks(conn: sqlite3.Connection, path: str) -> dict:
     r = conn.execute("SELECT grid_lock, phrases_lock FROM dj_track WHERE path = ?", (path,)).fetchone()
     return {"grid": bool(r and r["grid_lock"]), "phrases": bool(r and r["phrases_lock"])}

@@ -52,8 +52,8 @@ def file_key(path: str) -> str:
 # ----------------------------------------------------------------------------
 
 def candidates(conn, label_slots: dict | None = None, memory_ok: bool = False) -> list[dict]:
-    """Tracks mit den Hand-Cues fuer Drop 2 und Break 1 (Vorgabe Hot C und Hot A,
-    labels.clean_label_slots()), noch ohne Versatz-Korrektur."""
+    """Tracks mit den Hand-Cues, die die Belegung verlangt (labels.required_slots(),
+    Vorgabe Hot C und Hot A), noch ohne Versatz-Korrektur."""
     from app import db as db_mod
     from app.autocue.training.labels import has_anchor_cues
     out = []
