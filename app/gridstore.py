@@ -128,6 +128,52 @@ def snap_phrases(phrases: list, beats: list, bars_only: bool) -> list:
     return phrases_from_first_beat(out, beats)
 
 
+# Rampen ab so vielen Schlaegen beginnen und enden mit einer Phrase; bis zu so vielen sind
+# sie eine einzige. Eine gemessene Grenze hoechstens so weit daneben rueckt auf den Rand.
+# Alle drei an den von Hand fertig bearbeiteten Rampen-Tracks abgelesen (2026-12-24).
+_RAMP_EDGE_BEATS = 16
+_RAMP_ONE_PHRASE_BEATS = 64
+_RAMP_PULL_BEATS = 8
+
+
+def phrases_at_ramps(phrases: list, beats: list, segments: list) -> list:
+    """Gemessene Phrasen an den Rampen eines Grids ausrichten: Anfang und Ende einer Rampe
+    sind Phrasengrenzen, dazwischen liegt (ausser in sehr langen) keine weitere. Das Modell
+    kennt nur ein festes Raster und setzt sie dort oft einen Takt daneben."""
+    out = [dict(p) for p in phrases]
+    times = [b[0] / 1000 for b in beats]
+    if not out or not times:
+        return out
+
+    def beat_of(sec: float) -> int:
+        i = bisect.bisect_left(times, sec)
+        return i - 1 if i == len(times) or (i and sec - times[i - 1] <= times[i] - sec) else i
+
+    segs = sorted(segments, key=lambda s: s["t"])
+    for ramp, after in zip(segs[1:], segs[2:]):
+        n = (ramp.get("ramp") or {}).get("beats") or 0
+        a, b = (round(times[beat_of(s["t"])], 4) for s in (ramp, after))
+        if n < _RAMP_EDGE_BEATS or a <= out[0]["start"] + 0.05 or b >= out[-1]["end"] - 0.05:
+            continue
+        for edge in (a, b):
+            at = beat_of(edge)
+            near = [k for k in range(1, len(out)) if abs(beat_of(out[k]["start"]) - at) <= _RAMP_PULL_BEATS
+                    and out[k - 1]["start"] < edge - 0.05 and out[k]["end"] > edge + 0.05]
+            if near:
+                k = min(near, key=lambda k: abs(out[k]["start"] - edge))
+                out[k - 1]["end"] = out[k]["start"] = edge
+                continue
+            k = next(k for k in range(len(out) - 1, -1, -1) if out[k]["start"] <= edge + 0.05)
+            if edge - out[k]["start"] > 0.05:
+                out.insert(k + 1, {**out[k], "start": edge})
+                out[k]["end"] = edge
+        inside = [k for k, p in enumerate(out) if p["start"] >= a - 0.05 and p["end"] <= b + 0.05]
+        if n <= _RAMP_ONE_PHRASE_BEATS and len(inside) > 1:
+            longest = max((out[k] for k in inside), key=lambda p: p["end"] - p["start"])
+            out[inside[0]:inside[-1] + 1] = [{**longest, "start": out[inside[0]]["start"], "end": out[inside[-1]]["end"]}]
+    return out
+
+
 # Ein auf ms gerundeter Schlag darf bis zu einer halben ms vor dem Beginn seines Abschnitts
 # liegen (Abschnitte stehen auf 0,1 ms genau), er gehoert trotzdem schon dazu.
 _SEGMENT_EDGE_S = 0.0015

@@ -12,18 +12,21 @@ from tests import BASE
 SR = 22050
 
 
-def _track(name: str, times: list, seconds: float, quiet: tuple = (0, 0)) -> str:
-    """Kick auf jedem Schlag, leiser Offbeat dazwischen; in quiet nur jeder achte Schlag."""
+def _track(name: str, times: list, seconds: float, quiet: tuple = (0, 0), offbeat: int = 0) -> str:
+    """Kick auf jedem Schlag, leiser Offbeat dazwischen; in quiet nur jeder achte Schlag.
+    Die ersten offbeat Schlaege haben keinen Kick, nur einen Akkord dazwischen."""
     rng = np.random.default_rng(1)
     t = np.arange(int(0.12 * SR)) / SR
     kick = np.sin(2 * np.pi * 55 * t) * np.exp(-t * 30) + 0.5 * rng.standard_normal(len(t)) * np.exp(-t * 400)
     hat = 0.15 * rng.standard_normal(len(t)) * np.exp(-t * 200)
+    chord = 0.5 * np.sin(2 * np.pi * 600 * t) * np.exp(-t * 30) + 0.4 * rng.standard_normal(len(t)) * np.exp(-t * 400)
     x = 0.0005 * rng.standard_normal(int(seconds * SR) + SR)
     for k, (a, b) in enumerate(zip(times, times[1:] + [2 * times[-1] - times[-2]])):
         still = quiet[0] <= a < quiet[1]
         if still and k % 8:
             continue
-        for at, sound in ((a, kick * (0.3 if still else 1.0)), ((a + b) / 2, hat * (not still))):
+        sounds = ((a, kick * (0.3 if still else 1.0)), ((a + b) / 2, hat * (not still)))
+        for at, sound in sounds if k >= offbeat else (((a + b) / 2, chord),):
             i = int(round(at * SR))
             x[i:i + len(sound)] += sound
     out = BASE / name
@@ -70,6 +73,15 @@ class TempoLines(unittest.TestCase):
         found = beatgrid.analyse(_track("Stiller Break.wav", times, times[-1] + 0.5, quiet))
         self.assertGrid(times, found)
         self.assertEqual([round(b[2]) for b in found["beats"][::64]][-1], 126)
+
+    def test_kicks_after_an_offbeat_intro_set_the_grid(self):
+        """Intro nur mit Akkorden zwischen den Schlaegen, die Kicks setzen erst mit der Rampe ein
+        ("Love On The Brain" 126 -> 80): das Grid richtet sich nach den Kicks."""
+        times = _grid((32, 126), (48, 126, 100), (96, 100))
+        for name in ("Intro ohne Kick.wav", "Intro ohne Kick 126-100bpm.wav"):
+            path = _track(name, times, times[-1] + 0.5, offbeat=32)
+            with self.subTest(name):
+                self.assertGrid(times, beatgrid.analyse(path))
 
     def test_steady_track_stays_steady(self):
         times = _grid((300, 125))

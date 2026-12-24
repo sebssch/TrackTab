@@ -736,6 +736,7 @@ function djDetailHTML(r) {
       </div>
       <div class="dj-banner" hidden></div>
       <div class="dj-banner dj-acbanner" hidden></div>
+      <div class="dj-banner dj-phrbanner" hidden></div>
       <div class="dj-pads"></div>
       <div class="dj-toolbar">
         <span class="dj-modes">
@@ -971,8 +972,10 @@ function djClose(ed) {
 
   djReleaseJump(ed);
   djRestoreRowCells(ed);
-  djSave(ed, true);
+  const saved = djSave(ed, true);
   clearTimeout(ed.saveTimer);
+  // Steht die Messung der Phrasen noch aus, laeuft sie ohne den Editor zu Ende.
+  if (ed.phraseTimer) { clearTimeout(ed.phraseTimer); saved.then(ok => { if (ok) djPhrasesMeasure(ed); }); }
   ed.audio.close();
   // Player-Balken an die Stelle des Editors setzen, angehalten.
   if (handBack && queueAudio.paused) { queueSeek(handBackAt); scheduleWavePaint(); }
@@ -1249,16 +1252,14 @@ function djAdopt(ed, data) {
     djHint(t("autocue.stale"));
     autocueDiscard(ed.path);
   }
-  ed.src = {grid: data.grid.source, phrases: data.phrases.source, cues: data.cues.source};
-  ed.edited = {grid: data.grid.edited, phrases: data.phrases.edited, cues: data.cues.edited};
-  ed.origin = {grid: data.grid.origin, phrases: data.phrases.origin, cues: data.cues.origin};
-  ed.uncertain = !!data.phrases.uncertain;
+  ed.src = {grid: data.grid.source, cues: data.cues.source};
+  ed.edited = {grid: data.grid.edited, cues: data.cues.edited};
+  ed.origin = {grid: data.grid.origin, cues: data.cues.origin};
   ed.rb = data.rekordbox || null;
   ed.palettes = data.palettes || ed.palettes;
   ed.locks = {grid: !!(data.locks && data.locks.grid), phrases: !!(data.locks && data.locks.phrases)};
   ed.segs = djSegsFromServer(data.grid);
-  ed.phrases = (data.phrases.items || []).map(p => ({start: p.start, end: p.end, kind: p.kind, num: p.num || 0}));
-  djRenumberPhrases(ed);
+  djTakePhrases(ed, data);
   ed.cues = (data.cues.items || []).map(djCueFromServer);
   ed.undo = []; ed.redo = [];
   ed.selCue = null; ed.selPhrase = -1;
@@ -1266,6 +1267,9 @@ function djAdopt(ed, data) {
   ed.loaded = true;
   ed.gridRef = null;
   djRebuildBeats(ed);
+  Object.assign(ed, djTempoNow(ed));
+  clearTimeout(ed.phraseTimer);        // was jetzt gilt, kommt vom Server
+  ed.phraseTimer = 0; ed.phraseRun = null; ed.phraseHome = null; ed.phraseStale = null; ed.phraseRelock = null;
   djStoreTempo(ed);
   djRenderAll(ed);
   requestWavePaint();
@@ -1326,6 +1330,7 @@ function djPayload(ed, fields) {
       };
     } else if (f === "phrases") {
       body.phrases = ed.phrases;
+      if (!ed.locks.phrases) body.phrases_carried = true;      // nur mitgewandert: nicht sperren
     } else {
       const plain = c => ({kind: c.kind, slot: c.slot, name: c.name, position_s: c.position_s,
                            loop_s: c.loop_s, color: c.color, ...(c.active ? {active: true} : {})});
@@ -1488,18 +1493,20 @@ function djCollapseRamps(segs, beats) {
   return out;
 }
 
-// Phrasen haengen am Beatgrid: aendert es sich, wandern ihre Grenzen mit. Gerechnet in
-// Schlaegen ab dem Beginn des Abschnitts, das bleibt beim Verschieben und Dehnen gleich.
+// Phrasen haengen am Beatgrid: aendert es sich, wandern ihre Grenzen mit. Beim Verschieben
+// und bei kleinen Korrekturen am Tempo gerechnet in Schlaegen ab dem Beginn des Abschnitts.
 // Liegt eine Grenze auf einem Schlag, rastet sie dort ein. Das Trackende bleibt fest.
+// Bei Rampen, neuen oder entfernten Abschnitten und groesseren Tempowechseln stimmt die
+// Schlagzahl nicht mehr, wohl aber die Stelle im Audio: dann bleibt jede Grenze an ihrer
+// Zeit und rastet neu ein (djPhrasesStay()).
 function djCarryPhrases(ed) {
   const from = ed.gridRef, to = ed.segs;
   ed.gridRef = to.map(s => ({t: s.t, bpm: s.bpm, ramp: s.ramp ? JSON.stringify(s.ramp) : ""}));
   if (!from || !ed.phrases.length) return;
-  // Abschnitt dazu oder weg: nichts mitzurechnen, einrasten reicht (djSnapPhrases()).
-  if (from.length !== to.length) { ed.phrasesCarried = true; return; }
-  if (from.every((s, i) => s.t === to[i].t && s.bpm === to[i].bpm && s.ramp === ed.gridRef[i].ramp)) return;
-  // In einer Rampe sind die Schlaege nicht gleich weit, mitrechnen geht nicht, einrasten schon.
-  if (from.some(s => s.ramp) || to.some(s => s.ramp)) { ed.phrasesCarried = true; return; }
+  if (from.length === to.length
+    && from.every((s, i) => s.t === to[i].t && s.bpm === to[i].bpm && s.ramp === ed.gridRef[i].ramp)) return;
+  if (from.length !== to.length || from.some(s => s.ramp) || to.some(s => s.ramp)
+    || from.some((s, i) => Math.abs(to[i].bpm / s.bpm - 1) > djCarryTempo())) { djPhrasesStay(ed); return; }
   const move = sec => {
     if (sec >= ed.dur - 0.01) return sec;
     let i = 0;
@@ -1514,6 +1521,26 @@ function djCarryPhrases(ed) {
   }
   ed.phrasesCarried = true;
 }
+// Bis zu diesem Unterschied gilt ein neues Tempo als Korrektur desselben Tempos.
+function djCarryTempo() { return 0.03; }
+
+// Phrasengrenzen an ihrer Zeit lassen. Gerechnet wird immer vom Stand vor der ersten
+// Aenderung (ed.phraseHome): eine Rampe entsteht in mehreren Schritten (Start, Ende,
+// Messung, Schlagzahl), und jedes Einrasten auf das Ergebnis des vorigen schoebe die
+// Grenzen weiter weg. Hat inzwischen etwas anderes die Phrasen geaendert, gilt dieser Stand.
+// bar: lag auf einem Taktanfang und rastet wieder auf einem ein (djSnapPhrases()).
+function djPhrasesStay(ed) {
+  if (!ed.phraseHome || ed.phraseHome.now !== djPhraseKey(ed.phrases)) {
+    const onBar = sec => {
+      const b = djNearestBeat(ed, sec);
+      return b >= 0 && ed.bn[b] === 1 && Math.abs(ed.bt[b] - sec) < 0.02;
+    };
+    ed.phraseHome = {items: ed.phrases.map(p => ({...p, bar: [onBar(p.start), onBar(p.end)]}))};
+  }
+  ed.phrases = ed.phraseHome.items.map(p => ({...p}));
+  ed.phrasesCarried = true;
+}
+function djPhraseKey(phrases) { return JSON.stringify(phrases.map(p => [p.start, p.end, p.kind])); }
 
 // Knapp vor dem Ton liegt der erste Schlag noch am Anfang, sonst fehlte er im Grid und
 // ein Cue liesse sich nur auf den zweiten setzen. Gleiche Grenze wie
@@ -1524,18 +1551,24 @@ function djGridStartTolerance() { return 0.08; }
 // ersten Schlag beginnt keine Phrase (wie in Rekordbox, davor liegt meist Stille), nach
 // dem letzten bleibt die Grenze, wo sie ist (Trackende). So kurz geratene Phrasen fallen
 // weg, der Nachbar schliesst an.
-function djSnapPhrases(ed, beats) {
+function djSnapPhrases(ed, beats, nums = []) {
   const n = beats.length;
   if (!n) return;
-  const nearest = sec => {
-    if (sec < beats[0]) return beats[0];
-    if (sec > beats[n - 1]) return sec;
-    let lo = 0, hi = n - 1;
-    while (lo < hi) { const m = (lo + hi) >> 1; if (beats[m] < sec) lo = m + 1; else hi = m; }
-    return lo && sec - beats[lo - 1] <= beats[lo] - sec ? beats[lo - 1] : beats[lo];
+  const bars = beats.filter((_, i) => nums[i] === 1);
+  const nearest = (list, sec) => {
+    let lo = 0, hi = list.length - 1;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (list[m] < sec) lo = m + 1; else hi = m; }
+    return lo && sec - list[lo - 1] <= list[lo] - sec ? list[lo - 1] : list[lo];
   };
-  for (const p of ed.phrases) { p.start = nearest(p.start); p.end = nearest(p.end); }
-  ed.phrases = ed.phrases.filter(p => p.end - p.start >= 0.05);
+  const snap = (sec, bar) => {
+    if (sec > beats[n - 1]) return sec;
+    const beat = nearest(beats, sec);
+    return bar && bars.length && beat !== beats[0] ? nearest(bars, sec) : beat;
+  };
+  const stay = ed.phrases.some(p => p.bar);
+  ed.phrases = ed.phrases.map(({bar = [], ...p}) => ({...p, start: snap(p.start, bar[0]), end: snap(p.end, bar[1])}))
+    .filter(p => p.end - p.start >= 0.05);
+  if (stay) ed.phraseHome.now = djPhraseKey(ed.phrases);
   if (ed.selPhrase >= ed.phrases.length) ed.selPhrase = -1;
 }
 
@@ -2025,7 +2058,7 @@ function djRebuildBeats(ed) {
       times.push(Math.max(0, sec)); nums.push(num); bars.push(bar); rampK.push(-1);
     }
   });
-  if (ed.phrasesCarried) djSnapPhrases(ed, times);
+  if (ed.phrasesCarried) djSnapPhrases(ed, times, nums);
   // Tempowechsel in Reihenfolge, fuer den Titel. Kleine Schwankungen fallen heraus, ebenso
   // Abschnitte unter einem Takt: das ist ein nachjustiertes Raster, kein Tempo. Eine Rampe
   // ist der Weg zwischen zwei Tempi, kein eigenes.
@@ -2116,7 +2149,7 @@ function djRenumberBack(ed, i) {
 
 function djState(ed) {
   return {segs: JSON.stringify(ed.segs),
-          phrases: JSON.stringify(ed.phrases), cues: JSON.stringify(ed.cues)};
+          phrases: JSON.stringify(ed.phrases), cues: JSON.stringify(ed.cues), phraseLock: !!ed.locks.phrases};
 }
 function djPush(ed) {
   if (ed.preview) return;
@@ -2136,9 +2169,12 @@ function djTouched(ed, ...fields) {
     ed.gridRev = (ed.gridRev || 0) + 1;
     djDropAutoCue(ed);
   }
+  // Nur mit dem Grid gewandert (oder per Rueckgaengig zurueck): keine Bearbeitung der
+  // Phrasen, also auch keine Sperre. Sonst liesse die naechste Analyse sie aus.
+  let moved = !!ed.restoring;
   if (ed.phrasesCarried) {
     ed.phrasesCarried = false;
-    if (!fields.includes("phrases")) fields.push("phrases");
+    if (!fields.includes("phrases")) { fields.push("phrases"); moved = true; }
   }
   if (fields.includes("phrases")) djRenumberPhrases(ed);
   for (const f of fields) {
@@ -2146,11 +2182,166 @@ function djTouched(ed, ...fields) {
     if (ed.rb && !ed.rb.pending.includes(f)) ed.rb.pending.push(f);
   }
   // Der Server sperrt beim Speichern genauso, siehe db.save_dj_track().
-  for (const f of ["grid", "phrases"]) if (fields.includes(f)) ed.locks[f] = true;
+  for (const f of ["grid", "phrases"]) if (fields.includes(f) && !(moved && f === "phrases")) ed.locks[f] = true;
+  if (fields.includes("phrases") && !moved) ed.phraseStale = null;      // wird jetzt von Hand gerichtet
   djQueueSave(ed);
+  if (fields.includes("grid")) djPhrasesFollow(ed);
   djRenderAll(ed);
   requestWavePaint();
 }
+// ── Phrasen nach einem Tempowechsel neu messen ──────────
+// Phrasen eines Grids mit einem Tempo passen nach einer Rampe nicht mehr: ab dem Wechsel
+// liegen ihre Takte anders. Mitrechnen rettet das nicht (an fertig bearbeiteten Tracks
+// geprueft), eine Messung auf dem neuen Grid schon. Sie laeuft von selbst, sobald das Grid
+// kurz ruhig ist, und nur fuer ungesperrte Phrasen: von Hand bearbeitete ersetzt sie nie.
+
+// Kennung der Tempowechsel eines Grids, "" bei durchgehend einem Tempo. Anker fehlen
+// absichtlich: sie ruecken einzelne Schlaege, nicht die Takte.
+function djTempoSig(ed) {
+  const varies = ed.segs.some((s, i) => djIsRamp(ed, i) || (i > 0 && Math.abs(s.bpm - ed.segs[i - 1].bpm) >= djSameTempo()));
+  return varies ? JSON.stringify(ed.segs.map((s, i) => [s.t, s.bpm, s.n, djIsRamp(ed, i) ? s.ramp.beats : 0])) : "";
+}
+// Stand des Tempos, an dem djTempoMoved() eine Aenderung misst.
+function djTempoNow(ed) { return {tempoSig: djTempoSig(ed), tempoBpm: ed.segs.length ? ed.segs[0].bpm : 0}; }
+// Passen Phrasen aus dem Stand `was` nicht mehr? Bei durchgehend einem Tempo erst, wenn es keine
+// Korrektur mehr ist (djCarryTempo()). Halb oder doppelt gezaehlt bleibt jede Grenze richtig.
+function djTempoMoved(ed, was) {
+  const now = djTempoNow(ed);
+  if (now.tempoSig !== was.tempoSig) return true;
+  if (now.tempoSig || !(was.tempoBpm > 0) || !(now.tempoBpm > 0)) return false;
+  const ratio = now.tempoBpm / was.tempoBpm;
+  return [0.5, 1, 2].every(x => Math.abs(ratio / x - 1) > djCarryTempo());
+}
+function djPhrasesFollow(ed) {
+  const was = {tempoSig: ed.tempoSig, tempoBpm: ed.tempoBpm}, changed = djTempoMoved(ed, was);
+  Object.assign(ed, djTempoNow(ed));
+  // Rueckgaengig bringt die Phrasen mit, die zu diesem Grid gehoeren.
+  if (ed.restoring) {
+    clearTimeout(ed.phraseTimer); ed.phraseTimer = 0; ed.phraseRun = null;
+    if (ed.phraseStale && !djTempoMoved(ed, ed.phraseStale)) ed.phraseStale = null;
+    return;
+  }
+  if (!changed || !apiMode || !PHRASES_AVAILABLE || !ed.phrases.length) return;
+  // Gesperrt: nicht von selbst ersetzen, aber anbieten (djRenderPhraseBanner()).
+  if (ed.locks.phrases) { djPhrasesStale(ed, was); return; }
+  ed.phraseRun = {};
+  djPhrasesQueue(ed);
+}
+// was: Tempo-Stand, zu dem die Phrasen noch passten. "So lassen" gilt, bis der Track neu geoeffnet wird.
+function djPhrasesStale(ed, was) {
+  if (!ed.phraseKeep && !ed.phraseStale) ed.phraseStale = was;
+}
+function djRenderPhraseBanner(ed) {
+  const el = ed.root.querySelector(".dj-phrbanner");
+  el.hidden = !ed.phraseStale || !!ed.preview;
+  if (el.hidden) return;
+  el.innerHTML = `<span>${esc(t("dj.phrases_follow_locked"))}</span>
+    <button class="dj-btn wide" data-dj="phraseredo" title="${esc(t("dj.phrases_redo_title"))}">${ICONS.analysePhrases}<span>${esc(t("dj.phrases_redo"))}</span></button>
+    <button class="dj-btn wide" data-dj="phrasekeep" title="${esc(t("dj.phrases_keep_title"))}">${ICONS.check}<span>${esc(t("dj.phrases_keep"))}</span></button>`;
+}
+function djPhrasesKeep(ed) {
+  ed.phraseKeep = true; ed.phraseStale = null;
+  djRenderPhraseBanner(ed);
+}
+// Gesperrte Phrasen auf Klick neu messen: freigeben, dann derselbe Weg wie von selbst. Danach
+// bleiben sie frei, weitere Schritte an der Rampe messen also mit. Rueckgaengig bringt die alten
+// samt Sperre zurueck (djRestore()), ohne Ergebnis gilt die Sperre wieder (djPhrasesGiveUp()).
+async function djPhrasesRedo(ed) {
+  if (!ed.phraseStale || ed.phraseBusy || ed.phraseRelock || ed.preview) return;
+  const stale = ed.phraseStale;
+  ed.phraseStale = null;                 // Banner gleich weg, ein zweiter Klick liefe doppelt
+  djRenderPhraseBanner(ed);
+  if (ed.locks.phrases) {
+    const before = djState(ed);
+    await djSetAnalysisLock(ed, "phrases", false);
+    if (ed.closed) return;
+    if (ed.locks.phrases) { ed.phraseStale = stale; djRenderPhraseBanner(ed); return; }     // Fehler ist gemeldet
+    ed.undo.push(before); ed.redo = [];
+    ed.phraseRelock = before;
+  }
+  ed.phraseRun = {};
+  djHint(t("dj.phrases_redo_running"));
+  djRenderAll(ed);
+  await djPhrasesMeasure(ed);
+}
+async function djPhrasesGiveUp(ed) {
+  const before = ed.phraseRelock;
+  if (!before) return;
+  ed.phraseRelock = null;
+  if (ed.undo.at(-1) === before) ed.undo.pop();
+  if (!ed.locks.phrases) await djSetAnalysisLock(ed, "phrases", true);
+}
+function djPhrasesQueue(ed) {
+  clearTimeout(ed.phraseTimer);
+  ed.phraseTimer = setTimeout(() => djPhrasesMeasure(ed), 1500);
+}
+async function djPhrasesMeasure(ed) {
+  ed.phraseTimer = 0;
+  if (ed.locks.phrases) return;
+  if (!ed.closed && (ed.rampFitBusy || ed.phraseBusy || ed.preview)) { djPhrasesQueue(ed); return; }
+  const rev = ed.gridRev, run = ed.phraseRun;
+  // Waehrend der Messung am Grid oder an den Phrasen gearbeitet: das Ergebnis gilt nicht.
+  const stale = () => ed.gridRev !== rev || ed.locks.phrases;
+  ed.phraseBusy = true;
+  try {
+    if (!await djSave(ed)) { await djPhrasesGiveUp(ed); return; }
+    const res = await fetch("/api/phrases", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({path: ed.path, what: "phrases", apply: true})});
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || String(res.status));
+    if (data.status !== "done") {
+      if (ed.phraseRelock && !ed.closed) djHint(t("dj.phrases_redo_none"));
+      await djPhrasesGiveUp(ed);
+      return;
+    }
+    let fresh = null;
+    if (!stale() && !ed.closed) {
+      const got = await fetch("/api/dj-track?path=" + encodeURIComponent(ed.path));
+      if (!got.ok) throw new Error(String(got.status));
+      fresh = await got.json();
+    }
+    if (stale()) {
+      // Der Server hat die Messung schon gespeichert: den Stand des Editors wieder darueber.
+      ed.dirty.add("phrases");
+      if (ed.locks.phrases) ed.phraseRelock = null;      // von Hand bearbeitet oder zurueckgenommen
+      if (ed.closed) djSave(ed); else djQueueSave(ed);
+      if (ed.phraseRun && !ed.closed && !ed.locks.phrases) djPhrasesQueue(ed);
+      return;
+    }
+    if (!fresh || ed.closed) return;
+    if (ed.preview) { if (ed.phraseRun === run) djPhrasesQueue(ed); return; }
+    ed.phraseRelock = null;
+    djAdoptPhrases(ed, fresh);
+    djHint(t("dj.phrases_followed"));
+  } catch (err) {
+    await djPhrasesGiveUp(ed);
+    if (!ed.closed) djHint(t("dj.phrases_follow_failed", {error: err.message}));
+  } finally {
+    ed.phraseBusy = false;
+  }
+}
+// Nur die Phrasen vom Server uebernehmen. Anders als djAdopt() bleibt der Rest des Editors
+// samt Rueckgaengig stehen: Cmd+Z nach der Rampe bringt auch die Phrasen davor zurueck.
+function djAdoptPhrases(ed, data) {
+  const at = ed.phrases[ed.selPhrase];
+  djTakePhrases(ed, data);
+  if (data.rekordbox) {
+    const pending = new Set([...(data.rekordbox.pending || []), ...((ed.rb && ed.rb.pending) || [])]);
+    ed.rb = {...data.rekordbox, pending: [...pending]};
+  }
+  ed.selPhrase = at ? djPhraseAt(ed, at.start + 0.01) : -1;
+  djRenderAll(ed);
+  requestWavePaint();
+}
+function djTakePhrases(ed, data) {
+  ed.src.phrases = data.phrases.source;
+  ed.edited.phrases = data.phrases.edited;
+  ed.origin.phrases = data.phrases.origin;
+  ed.uncertain = !!data.phrases.uncertain;
+  ed.phrases = (data.phrases.items || []).map(p => ({start: p.start, end: p.end, kind: p.kind, num: p.num || 0}));
+  djRenumberPhrases(ed);
+}
+
 // Ein Vorschlag von Auto Cue gilt nur zu seinem Beatgrid (der Server prueft das beim
 // Laden genauso, "stale"): nach einer Grid-Aenderung laege er neben den Schlaegen.
 function djDropAutoCue(ed) {
@@ -2166,10 +2357,18 @@ function djRestore(ed, snap) {
   if (snap.segs !== now.segs) {
     ed.segs = JSON.parse(snap.segs); fields.push("grid");
   }
-  if (snap.phrases !== now.phrases) { ed.phrases = JSON.parse(snap.phrases); fields.push("phrases"); }
+  // Waren sie gesperrt und wurden auf Klick neu gemessen (djPhrasesRedo()): die Sperre kommt mit,
+  // auch solange die Messung noch laeuft. Deren Ergebnis verfaellt dadurch.
+  const relock = snap.phraseLock && !ed.locks.phrases;
+  if (snap.phrases !== now.phrases || (relock && ed.phraseRelock)) {
+    ed.phrases = JSON.parse(snap.phrases); fields.push("phrases");
+    if (relock) ed.locks.phrases = true;
+    ed.phraseRelock = null;
+  }
   if (snap.cues !== now.cues) { ed.cues = JSON.parse(snap.cues); fields.push("cues"); }
   if (ed.selPhrase >= ed.phrases.length) ed.selPhrase = -1;
-  djTouched(ed, ...fields);
+  ed.restoring = true;
+  try { djTouched(ed, ...fields); } finally { ed.restoring = false; }
 }
 function djUndo(ed) {
   if (!ed.undo.length) return;
@@ -2825,6 +3024,7 @@ function djLockIcon(on) { return djIcon(on ? "lock" : "lock-open"); }
 function djRenderChrome(ed) {
   const prefs = djPrefs();
   djSyncCueBar(ed);
+  djRenderPhraseBanner(ed);
   ed.root.querySelectorAll(".dj-mode, .dj-modetab").forEach(b => b.classList.toggle("on", b.dataset.mode === ed.mode));
   ed.root.querySelectorAll(".dj-sidetab").forEach(b => b.classList.toggle("on", b.dataset.side === ed.side));
   ed.root.querySelector(".dj-q").classList.toggle("on", prefs.q);
@@ -3936,6 +4136,8 @@ function djOnClick(ed, ev) {
     case "shift": djShiftGrid(ed, Number(d.ms) / 1000); break;
     case "interval": djStretchIntervals(ed, Number(d.d)); break;
     case "gridhere": djGridToPlayhead(ed); break;
+    case "phraseredo": djPhrasesRedo(ed); break;
+    case "phrasekeep": djPhrasesKeep(ed); break;
     case "analysislock": djSetAnalysisLock(ed, d.field, !ed.locks[d.field]); break;
     case "downbeat": djSetDownbeat(ed); break;
     case "addseg": djAddSegment(ed); break;
@@ -4009,7 +4211,13 @@ function djSelectPhrase(ed, i, jump) {
 async function djMeasure(ed, what) {
   const off = what === "both" ? ed.locks.grid && ed.locks.phrases : ed.locks[what];
   if (off) { djHint(t("dj.analysis_locked")); return; }
+  const was = {tempoSig: ed.tempoSig, tempoBpm: ed.tempoBpm};
   await analysePhrases([ed.r], false, what);
+  // Neues Grid, aber gesperrte Phrasen: auch dann anbieten. Der Editor hat neu geladen (djAdopt()).
+  if (what !== "phrases" && !ed.closed && ed.locks.phrases && ed.phrases.length && djTempoMoved(ed, was)) {
+    djPhrasesStale(ed, was);
+    djRenderPhraseBanner(ed);
+  }
 }
 
 // "Analysieren": Beatgrid, Phrasen, Vocals, Auto Cue nacheinander, jeder Schritt mit eigener

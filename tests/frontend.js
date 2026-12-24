@@ -41,6 +41,10 @@ function load(fakes, run) {
 }
 const same = (a, b, msg) => assert.deepStrictEqual(JSON.parse(JSON.stringify(a)), b, msg);
 
+const PHRASE_CARRY_NAMES = `djTouched, djRebuildBeats, djCarryPhrases, djCarryTempo, djPhrasesStay, djPhraseKey, djSnapPhrases, djPhrasesFollow, djPhrasesStale, djTempoNow, djTempoMoved, djTempoSig, djSameTempo,
+      djNearestBeat, djLowerBeat, djIsRamp, djRampTimes, djRampBpms, djRampAnchors, djRampPeriods, djRampOctaves, djRampFrom, djGridStartTolerance, djMainBpm,
+      djRenumberPhrases, djPhraseIsHigh, djPhraseCategory, djRenumberFrom, djSegBeats`;
+
 const tests = {
   async "Dateien oeffnen: Zeilen erscheinen waehrend des Laufs, Abbrechen beendet ihn"() {
     // Jede Messung dauert eine Sekunde; `at(n)` laeuft, waehrend Datei n gemessen wird.
@@ -280,6 +284,167 @@ const tests = {
     assert.equal(drag([..."ABCBD"], 3, 0, next), "BBCD", "mehrfach eingereiht: der gezogene Eintrag");
     assert.equal(drag([..."ABCDE"], 1, 3, () => {}, ["application/x-tracktab-tracks"]), "ABCDE", "fremder Zug");
   },
+  "Phrasen: bei einer Rampe bleiben sie an ihrer Zeit, auch ueber viele Schritte"() {
+    const bar = 4 * 60 / 100;
+    // load() fuehrt den Code nach jedem fehlenden Namen erneut aus: alle vorher nennen.
+    const need = PHRASE_CARRY_NAMES;
+    const editor = () => ({segs: [{t: 0, bpm: 100, n: 1}], dur: 120, bt: [], bn: [], selPhrase: -1, undo: [], redo: [], dirty: new Set(),
+      edited: {}, origin: {}, locks: {grid: false, phrases: false},
+      phrases: [[0, 8], [8, 16], [16, 32], [32, 50]].map(([a, b], i) => ({start: a * bar, end: b === 50 ? 120 : b * bar, kind: i ? "up" : "intro", num: 1}))});
+    const none = () => {};
+    const run = (ed, code, more = {}) => load({ed, bar, apiMode: true, PHRASES_AVAILABLE: false, requestWavePaint: none, djRenderAll: none, djQueueSave: none,
+      djDropAutoCue: none, djHint: none, t: k => k, ...more}, `() => { [${need}]; djRebuildBeats(ed); ed.tempoSig = djTempoSig(ed); ${code} }`);
+    const starts = ed => ed.phrases.map(p => p.start);
+    const near = (got, want, tol) => got.length === want.length && got.every((x, i) => Math.abs(x - want[i]) <= tol);
+    const want = [0, 8, 16, 32].map(b => b * bar);
+
+    // Rampe von Takt 16 bis 45 s auf 128, danach das Tempo daneben und die Schlagzahl mehrmals geaendert.
+    const ed = editor();
+    run(ed, `
+      ed.segs = [ed.segs[0], {t: 16 * bar, bpm: 100, n: 1, ramp: {beats: 12, anchors: [], octave: true}}, {t: 45, bpm: 128, n: 1}];
+      djTouched(ed, "grid");
+      for (let k = 0; k < 12; k++) {
+        ed.segs[2] = {...ed.segs[2], bpm: 127 + k % 3, t: 45 + (k % 2) * 0.2};
+        ed.segs[1] = {...ed.segs[1], ramp: {...ed.segs[1].ramp, beats: 11 + k % 3}};
+        djRenumberFrom(ed, 0);
+        djTouched(ed, "grid");
+      }`);
+    assert.ok(near(starts(ed), want, 4 * 60 / 127 / 2 + 0.01), "hoechstens ein halber Takt daneben: " + starts(ed));
+    ed.phrases.slice(1).forEach(p => {
+      const i = ed.bt.findIndex(x => Math.abs(x - p.start) < 1e-6);
+      assert.equal(ed.bn[i], 1, "wieder auf einem Taktanfang");
+    });
+    same([ed.locks, ed.phrases.at(-1).end, "bar" in ed.phrases[1]], [{grid: true, phrases: false}, 120, false]);
+
+    // Anderes Tempo ist keine Dehnung: 100 -> 200 halbierte frueher alle Zeiten. Kleine Korrektur wandert mit.
+    const twice = editor();
+    run(twice, `ed.segs[0].bpm = 200; djTouched(ed, "grid");`);
+    assert.ok(near(starts(twice), want, 0.01), String(starts(twice)));
+    const slight = editor();
+    run(slight, `ed.segs[0].bpm = 101; djTouched(ed, "grid");`);
+    assert.ok(near(starts(slight), want.map(x => x * 100 / 101), 0.01), String(starts(slight)));
+
+    // Von Hand bearbeitet sperrt weiterhin, Mitwandern hebt die Sperre nicht auf.
+    const hand = editor();
+    run(hand, `djTouched(ed, "phrases"); ed.segs[0].bpm = 101; djTouched(ed, "grid");`);
+    same(hand.locks, {grid: true, phrases: true});
+  },
+  async "Phrasen: nach einer Rampe neu gemessen, aber nie ueber eine Bearbeitung"() {
+    const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(setImmediate); };
+    const editor = (opts = {}) => {
+      const none = () => {}, log = [], hints = [], timers = new Map();
+      let id = 0;
+      const ed = {path: "/a", segs: [{t: 0, bpm: 100, n: 1}], dur: 120, bt: [], bn: [], cues: [], selPhrase: -1, undo: [], redo: [],
+        dirty: new Set(), edited: {}, origin: {}, src: {}, locks: {grid: false, phrases: !!opts.locked}, rb: null, r: {},
+        phrases: [{start: 0, end: 19.2, kind: "intro", num: 1}, {start: 19.2, end: 120, kind: "up", num: 1}]};
+      const measured = [{start: 0, end: 38.4, kind: "intro", num: 1}, {start: 38.4, end: 120, kind: "chorus", num: 1}];
+      const fakes = {ed, opts, DJ: ed, apiMode: true, PHRASES_AVAILABLE: true, requestWavePaint: none, djRenderAll: none, djDropAutoCue: none,
+        djRenderPhraseBanner: none, djRenderChrome: none, djRenderSide: none, djStoreTempo: none, note: none, t: k => k, djHint: k => { hints.push(k); },
+        setTimeout: f => { timers.set(++id, f); return id; }, clearTimeout: k => { timers.delete(k); },
+        fetch: async (url, req) => {
+          if (url === "/api/dj-track") { const b = JSON.parse(req.body); log.push(["save", Object.keys(b).filter(k => k !== "path").join()]); return {ok: true, json: async () => ({ok: true})}; }
+          if (url === "/api/phrases") { log.push(["measure", JSON.parse(req.body).what]); if (opts.during) { const f = opts.during; opts.during = null; f(); }
+            return {ok: true, json: async () => ({ok: true, status: opts.status || "done"})}; }
+          return {ok: true, json: async () => ({phrases: {items: measured, edited: true, origin: "tracktab", source: "tracktab"}})};
+        }};
+      const need = `[${PHRASE_CARRY_NAMES}, djSave, djPayload, djUndo, djRestore, djState, djPush, djPhrasesMeasure, djPhrasesQueue, djAdoptPhrases, djTakePhrases,
+        djPhraseAt, djRampTempos, djMovePath, djQueueSave, djPhrasesRedo, djPhrasesKeep, djPhrasesGiveUp, djSetAnalysisLock];`;
+      const exec = code => load(fakes, `() => { ${need} ${code} }`);
+      exec("djRebuildBeats(ed); Object.assign(ed, djTempoNow(ed));");
+      const fire = async () => { const list = [...timers.values()]; timers.clear(); list.forEach(f => f()); await settle(); };
+      const ramp = () => exec(`djPush(ed); ed.segs = [ed.segs[0], {t: 38.4, bpm: 100, n: 1, ramp: {beats: 16, anchors: [], octave: true}}, {t: 46.8, bpm: 128, n: 1}]; djTouched(ed, "grid");`);
+      return {ed, log, hints, timers, exec, fire, ramp, starts: () => JSON.parse(JSON.stringify(ed.phrases.map(p => p.start)))};
+    };
+
+    let e = editor();
+    e.ramp();
+    await e.fire();
+    same(e.log, [["save", "grid,phrases,phrases_carried"], ["measure", "phrases"]]);
+    same([e.starts(), e.hints, e.ed.locks.phrases], [[0, 38.4], ["dj.phrases_followed"], false]);
+    // Rueckgaengig bringt Grid UND alte Phrasen zurueck und misst nicht noch einmal.
+    e.exec("djUndo(ed);");
+    await e.fire();
+    same([e.ed.segs.length, e.starts(), e.log.filter(x => x[0] === "measure").length, e.ed.locks.phrases], [1, [0, 19.2], 1, false]);
+
+    // Nur ein Tempo: keine Messung.
+    e = editor();
+    e.exec(`ed.segs[0].bpm = 100.5; djTouched(ed, "grid");`);
+    await e.fire();
+    same(e.log.map(x => x[0]), ["save"]);
+
+    // Ein ganz anderes durchgehendes Tempo schon, halb oder doppelt gezaehlt nicht.
+    for (const [bpm, runs] of [[107, 1], [200, 0], [50, 0]]) {
+      e = editor();
+      e.exec(`ed.segs[0].bpm = ${bpm}; djTouched(ed, "grid");`);
+      await e.fire();
+      assert.equal(e.log.filter(x => x[0] === "measure").length, runs, "Tempo " + bpm);
+    }
+
+    // Gesperrt: nie von selbst, nur anbieten. Zurueck zum alten Tempo nimmt das Angebot weg.
+    e = editor({locked: true});
+    e.ramp();
+    e.exec(`djPush(ed); ed.segs[2].bpm = 129; djTouched(ed, "grid");`);
+    await e.fire();
+    same([e.log, e.hints, !!e.ed.phraseStale], [[["save", "grid,phrases"]], [], true]);
+    e.exec("djUndo(ed);");
+    assert.ok(e.ed.phraseStale, "die Rampe steht noch");
+    e.exec("djUndo(ed);");
+    same([e.ed.phraseStale, e.ed.locks.phrases], [null, true]);
+    // "So lassen" gilt auch fuer die naechsten Schritte, eine Bearbeitung von Hand nimmt das Angebot weg.
+    e.ramp();
+    e.exec(`djPhrasesKeep(ed); ed.segs[2].bpm = 127; djTouched(ed, "grid");`);
+    assert.equal(e.ed.phraseStale, null);
+    e = editor({locked: true});
+    e.ramp();
+    e.exec(`djTouched(ed, "phrases");`);
+    assert.equal(e.ed.phraseStale, null);
+
+    // Auf Klick neu gemessen: ersetzt, danach frei. Rueckgaengig holt sie samt Sperre zurueck.
+    e = editor({locked: true});
+    e.ramp();
+    await e.fire();
+    const kept = e.starts();
+    e.exec("djPhrasesRedo(ed); djPhrasesRedo(ed);");
+    await settle();
+    same([e.log.slice(1), e.starts(), e.ed.locks.phrases, e.ed.phraseStale],
+      [[["save", "locks"], ["measure", "phrases"]], [0, 38.4], false, null]);
+    e.exec("djUndo(ed);");
+    await e.fire();
+    same([e.starts(), e.ed.locks.phrases, e.ed.segs.length, e.log.at(-1)], [kept, true, 3, ["save", "phrases"]]);
+
+    // Rueckgaengig, solange die Messung laeuft: ihr Ergebnis verfaellt.
+    const during = {locked: true, during: () => e.exec("djUndo(ed);")};
+    e = editor(during);
+    e.ramp();
+    await e.fire();
+    e.exec("djPhrasesRedo(ed);");
+    await settle();
+    await e.fire();
+    same([e.starts(), e.ed.locks.phrases, e.log.at(-1)], [kept, true, ["save", "phrases"]]);
+
+    // Nichts zu messen: alles bleibt, die Sperre gilt wieder, kein leerer Rueckgaengig-Schritt.
+    e = editor({locked: true, status: "none"});
+    e.ramp();
+    await e.fire();
+    e.exec("djPhrasesRedo(ed);");
+    await settle();
+    same([e.starts(), e.ed.locks.phrases, e.ed.undo.length, e.hints.at(-1)], [kept, true, 1, "dj.phrases_redo_none"]);
+
+    // Waehrend der Messung von Hand bearbeitet: die Bearbeitung bleibt und wird gespeichert.
+    e = editor({during: () => e.exec(`ed.phrases[1].kind = "down"; djTouched(ed, "phrases");`)});
+    e.ramp();
+    await e.fire();
+    await e.fire();
+    same([e.ed.phrases[1].kind, e.ed.locks.phrases, e.log.at(-1)], ["down", true, ["save", "phrases"]]);
+
+    // Waehrend der Messung weiter am Grid gearbeitet: noch einmal messen.
+    e = editor({during: () => e.exec(`ed.segs[2].bpm = 126; djTouched(ed, "grid");`)});
+    e.ramp();
+    await e.fire();
+    await e.fire();
+    await e.fire();
+    same([e.log.filter(x => x[0] === "measure").length, e.starts()], [2, [0, 38.4]]);
+  },
   "Beatgrid: gemessene Rampe endet, wo das neue Tempo beginnt"() {
     const beats = [];
     let t = 200;
@@ -503,7 +668,7 @@ const tests = {
       const ed = {path: "/a", segs: [], phrases: [], cues: [cue(1)], undo: [], redo: [], dirty: new Set(),
         edited: {}, origin: {}, locks: {}, preview: null, autocue: {cues: [cue(9)]}, audio: {close: none}, r: {}};
       const fakes = {ed, opts, sent, DJ_NEXT_ID: 0, setTimeout: () => 0, clearTimeout: none, clearInterval: none,
-        AUTOCUE_PROPOSALS: new Map([["/a", {path: "/a", hot: 1, memory: 0}]]), DJ: ed, state: {layout: "dj"},
+        AUTOCUE_PROPOSALS: new Map([["/a", {path: "/a", hot: 1, memory: 0}]]), DJ: ed, state: {layout: "dj"}, apiMode: true, PHRASES_AVAILABLE: false,
         players: new Map(), queueAudio: {}, t: k => k, note: none, render: none, requestWavePaint: none,
         djRenderAll: none, djRenderTools: none, djRenderSide: none, djRebuildBeats: none, djReleaseJump: none,
         djRestoreRowCells: none, djPreviewNoteClear: none, autocueSourceText: () => "", autocueStatusText: () => "",
@@ -520,7 +685,7 @@ const tests = {
       const need = `[djPreview, djPreviewApply, djApplyAutoCue, djPreviewStand, djPreviewShow, djPreviewSet, djPreviewEnd,
         djPreviewLeave, djState, djSave, djPayload, djQueueSave, djClose, djAutoCue, autocueClearProposal, djCueFromServer,
         djTouched, djPush, djRenumberPhrases, djPhraseIsHigh, djPhraseCategory, djNewId, autocueNoteLines,
-        djDropAutoCue, autocueDiscard, DJ_RESULT_MS, djHint, DJ_HINT_MS]`;
+        djDropAutoCue, autocueDiscard, DJ_RESULT_MS, djHint, DJ_HINT_MS, djPhrasesFollow, djPhrasesStale, djTempoNow, djTempoMoved, djCarryTempo, djTempoSig]`;
       return {ed, sent, toasts, fakes, run: code => load(fakes, `() => { ${need}; return (async () => { ${code} })(); }`)};
     };
     const shown = ed => JSON.parse(JSON.stringify(ed.cues)).map(c => c.position_s);

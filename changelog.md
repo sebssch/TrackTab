@@ -5,7 +5,7 @@
 All notable changes to TrackTab are recorded here.
 Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) (Added/Changed/Fixed).
 
-## [2.5.0] - 2026-12-20
+## [2.5.0] - 2026-12-24
 
 ### Added
 - Splash screen: opening the app shows the animated TrackTab logo. The animation always plays through once; if loading takes longer, the tabs take turns and the waveform pulses until the library is ready. It doesn't appear when the page is reloaded, and with “Reduce motion” (macOS) the logo stays still.
@@ -56,7 +56,9 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Two user accounts on one Mac: if TrackTab was already running in one account, starting it in the other opened that account’s library instead of its own. Now every account gets its own TrackTab.
 - The app now states the macOS version it really needs. So far it always said “macOS 13 or newer”, even if included libraries required a newer system.
 - Rekordbox: phrases were in the wrong place if the beat grid had been changed there after the phrase analysis (for example on “100 → 128 BPM” tracks): they ended too early or ran past the end of the track. TrackTab usually detects this and converts them; phrases moved by hand stay as they are. **After updating, run “Sync with Rekordbox” once.**
+- DJ view: after setting a ramp or changing the tempo, phrases were shifted or cut short. TrackTab now measures them again on the new beat grid by itself. Phrases edited by hand or locked stay in place and only snap to the new grid; a notice below the waveform offers “Measure phrases again” (Cmd+Z undoes it). Changing the beat grid also no longer locks the phrases as a side effect. **For tracks whose ramp you have already set, open the padlock in the “Phrases” tab and start the phrase analysis.**
 - Rekordbox: if only the beat grid was written to Rekordbox, the phrases already there pointed to the wrong spots afterwards. They are now carried along.
+- Beat grid: if a track with a tempo change starts without kicks and only has sounds between the beats there, the beat grid was half a beat off and the ramp after it didn’t work out. TrackTab now follows the kicks that come in at the transition.
 - Beat grid: a single damaged section in the file prevented tempo detection for the whole track.
 - Search: in Safari, the browser’s contacts button covered the text in the search field while typing and deleting.
 - Scan: a brief connection drop made a running scan appear finished.

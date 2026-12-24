@@ -1958,20 +1958,21 @@ def get_dj_base(conn: sqlite3.Connection, path: str) -> dict:
 
 
 def save_dj_track(conn: sqlite3.Connection, path: str, fields: dict, base: dict | None = None,
-                  auto_lock: bool = True) -> None:
+                  auto_lock: bool = True, keep_lock: tuple = ()) -> None:
     """Schreibt nur die uebergebenen Felder, None setzt eines zurueck. Sind danach
     alle leer und ist nichts gesperrt, verschwindet die Zeile samt Abgleich-Stand.
     base = neuer Abgleich-Stand, None laesst ihn stehen.
 
     Analyse-Sperre je Beatgrid und Phrasen: eine Bearbeitung sperrt das jeweilige
     Feld, zuruecksetzen gibt es wieder frei. Cues beruehrt keine Analyse. auto_lock=False
-    laesst die Sperren stehen: das Ergebnis einer Analyse ist keine Bearbeitung."""
+    laesst die Sperren stehen: das Ergebnis einer Analyse ist keine Bearbeitung.
+    keep_lock: dasselbe fuer einzelne Felder (Phrasen, die nur mit dem Grid wandern)."""
     merged = get_dj_track(conn, path)
     merged.update({k: v for k, v in fields.items() if k in DJ_TRACK_FIELDS})
     keep_base = base if base is not None else get_dj_base(conn, path)
     locks = dj_locks(conn, path)
     for key in _DJ_LOCK_FIELDS if auto_lock else ():
-        if key in fields:
+        if key in fields and key not in keep_lock:
             locks[key] = fields[key] is not None
     _write_dj_track(conn, path, merged, keep_base, locks)
     conn.commit()

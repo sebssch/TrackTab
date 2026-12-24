@@ -305,6 +305,12 @@ def _runs(env: _Env, base: float, hint: tuple | None) -> list:
 
     while drop_short() or merge_same():
         pass
+    for run in runs[:-1]:
+        # Kicks setzen erst zum Uebergang ein und liegen dazwischen: das Intro lief auf den Off-Beats.
+        moved = bg._kicks_begin_between(env.rd, run[0], env.x(run[1]), env.x(run[2]))
+        if moved:
+            run[0], run[2] = moved[0], env.origin + moved[1] / env.rate
+            run[1] -= run[0][1] / env.rate / 2
     return runs
 
 

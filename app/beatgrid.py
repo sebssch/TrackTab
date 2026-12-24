@@ -62,6 +62,7 @@ _RAMP_FADE, _RAMP_MEMORY = 0.25, 4
 _RAMP_RATIO, _RAMP_WINDOW = (0.8, 1.3), (0.75, 1.25)
 _RAMP_MIN_BEATS, _RAMP_DEPARTURE, _RAMP_WOBBLE = 8, 0.05, 0.01
 _KICK_MARGIN, _MIN_STRETCH, _SAME_HIT = 1.5, 64, 0.5
+_LEAD_BEATS, _LEAD_KICKS = 8, 4    # eigene Ergaenzung, siehe _kicks_begin_between()
 
 
 def _rnd(x: float) -> float:
@@ -946,6 +947,32 @@ def _on_the_kicks(rd: _Reader, f: tuple, frm: float, to: float):
     if here > there * _KICK_MARGIN:
         return f
     return None
+
+
+def _kicks_begin_between(rd: _Reader, f: tuple, frm: float, to: float) -> tuple | None:
+    """Eigene Ergaenzung (Transition-Tracks, tempolines.py): Traegt ein Abschnitt ohne Kicks nur
+    Anschlaege auf den Zaehlzeiten dazwischen (Akkorde im Intro), liegt seine Gerade einen halben
+    Schlag daneben. Das zeigen erst die Kicks, die an seinem Ende einsetzen: gezaehlt werden nur
+    echte (_CUT_ON_A_KICK), bis _LEAD_BEATS Schlaege hinter `to`. (verschobene Gerade, letzter
+    Kick darauf in Schritten) oder None, wenn die Gerade stimmt oder es zu wenige sind."""
+    if f[1] < 2.0 or len(rd.kv) == 0:
+        return None
+    reach = f[1] * 0.1 / rd.rate * rd.krate
+
+    def kicks(g: tuple) -> list:
+        out = []
+        for k in range(math.ceil((frm - g[0]) / g[1]), math.floor((to - g[0]) / g[1]) + _LEAD_BEATS + 1):
+            x = (rd.origin + (g[0] + k * g[1]) / rd.rate - rd.korigin) * rd.krate
+            lo, hi = max(math.floor(x - reach), 0), min(math.ceil(x + reach), len(rd.kv) - 1)
+            if lo <= hi and rd.kv[lo:hi + 1].max() >= _CUT_ON_A_KICK:
+                out.append(g[0] + k * g[1])
+        return out
+
+    moved = (f[0] + f[1] / 2.0, f[1])
+    here, there = kicks(f), kicks(moved)
+    if len(there) < _LEAD_KICKS or len(here) * _LEAD_KICKS > len(there):
+        return None
+    return moved, there[-1]
 
 
 def _near(g: tuple, x: float) -> float:
@@ -1904,6 +1931,9 @@ def _segment_transition(rd: _Reader, frames, sr: int, a_bpm: float, b_bpm: float
     # Beide Tempi genau ueber ihren eigenen Bereich nachmessen.
     fa = _fit(rd, 60 * rate / fa[1], 0, int((end_a - origin) * rate) + 1) or fa
     fb = _fit(rd, 60 * rate / fb[1], int((start_b - origin) * rate), n) or fb
+    moved = _kicks_begin_between(rd, fa, 0.0, (end_a - origin) * rate)
+    if moved:
+        fa, end_a = moved[0], min(origin + moved[1] / rate, start_b)
     pa, pb = fa[1] / rate, fb[1] / rate
     ha, hb = _line_hits(rd, fa), _line_hits(rd, fb)
     at = lambda f, k: origin + (f[0] + k * f[1]) / rate

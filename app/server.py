@@ -9152,6 +9152,8 @@ class _Handler(BaseHTTPRequestHandler):
             auto = [c for c in auto if any(_same_spot(c, k) for k in fields.get("cues") or [])]
             # Nur beim ersten Speichern nach dem Uebernehmen, fuer den Verlauf (djhistory).
             applied = bool(payload.get("autocue_applied")) and bool(auto)
+            # Die Phrasen sind nur mit dem Grid gewandert (dj.js, djTouched()): nicht sperren.
+            keep_lock = ("phrases",) if payload.get("phrases_carried") and fields.get("phrases") else ()
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
@@ -9185,7 +9187,7 @@ class _Handler(BaseHTTPRequestHandler):
             conn = db_mod.connect(cfg)
             try:
                 before, locks_before = db_mod.get_dj_track(conn, path), db_mod.dj_locks(conn, path)
-                db_mod.save_dj_track(conn, path, fields, base)
+                db_mod.save_dj_track(conn, path, fields, base, keep_lock=keep_lock)
                 if auto:
                     db_mod.save_autocue_log(conn, path, logged)
                     db_mod.drop_autocue_proposals(conn, [path])
@@ -9634,8 +9636,16 @@ class _Handler(BaseHTTPRequestHandler):
         fields: dict = {}
         if apply or wanted != {"grid", "phrases"}:
             current = current or self._dj_track_payload(path, cfg)
+            # Neues Grid mit Tempowechseln: bisherige Phrasen passen nicht mehr dazu, mitnehmen
+            # verschoebe sie nur. Dann gelten die aus demselben Messgang, ausser sie sind gesperrt.
+            if apply and wanted == {"grid"} and not locks["phrases"] and result["changes"] \
+                    and result["phrases"] and current["phrases"]["items"]:
+                wanted = {"grid", "phrases"}
             if "grid" not in wanted and current["grid"]["beats"]:
-                result = {**result, "phrases": _snap_phrases(result["phrases"], current["grid"]["beats"], True)}
+                beats, segments = current["grid"]["beats"], current["grid"].get("segments") or []
+                # Erst einrasten, dann an die Rampen: deren Rand muss nicht auf Takt 1 liegen.
+                snapped = _snap_phrases(result["phrases"], beats, True)
+                result = {**result, "phrases": gridstore.phrases_at_ramps(snapped, beats, segments)}
             if apply:
                 if "grid" in wanted:
                     fields["grid"] = {"segments": None, "locked": False, "beats": result["beats"]}
@@ -9647,6 +9657,10 @@ class _Handler(BaseHTTPRequestHandler):
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
+                # Waehrend der Messung von Hand bearbeitet oder gesperrt: das geht vor.
+                locks = db_mod.dj_locks(conn, path)
+                if any(locks[f] for f in wanted):
+                    return {"ok": True, "status": "locked", "path": path}
                 db_mod.save_phrases(conn, path, _merge_phrase_result(db_mod.get_phrases(conn, path), result, wanted))
                 if fields:
                     base = db_mod.get_dj_base(conn, path)

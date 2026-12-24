@@ -3,7 +3,7 @@
 Alle nennenswerten Änderungen an TrackTab werden hier festgehalten.
 Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) (Added/Changed/Fixed).
 
-## [2.5.0] - 2026-12-20
+## [2.5.0] - 2026-12-24
 
 ### Added
 - Startbildschirm: Beim Öffnen der App erscheint das animierte TrackTab-Logo. Die Animation läuft immer einmal ganz durch; dauert das Laden länger, wechseln die Reiter und die Wellenform pegelt, bis die Bibliothek bereit ist. Beim Neuladen der Seite erscheint er nicht, mit „Bewegung reduzieren“ (macOS) steht das Logo still.
@@ -54,7 +54,9 @@ Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/
 - Zwei Benutzerkonten auf einem Mac: Lief TrackTab schon in einem Konto, öffnete ein Start im anderen dessen Bibliothek statt der eigenen. Jetzt bekommt jedes Konto sein eigenes TrackTab.
 - Die App nennt jetzt die macOS-Version, die sie wirklich braucht. Bisher stand dort immer „ab macOS 13“, auch wenn enthaltene Bibliotheken ein neueres System verlangten.
 - Rekordbox: Phrasen lagen falsch, wenn das Beatgrid dort nach der Phrasenanalyse geändert wurde (etwa bei „100 → 128 BPM“): Sie endeten zu früh oder liefen über das Trackende hinaus. TrackTab erkennt das meist und rechnet sie um, von Hand verschobene bleiben. **Nach dem Update einmal „Mit Rekordbox abgleichen“ starten.**
+- DJ-Ansicht: Nach dem Setzen einer Rampe oder einem Tempowechsel lagen die Phrasen verschoben oder waren zu kurz. TrackTab misst sie jetzt auf dem neuen Beatgrid von selbst neu. Von Hand bearbeitete oder gesperrte bleiben an ihrer Stelle und rasten nur neu ein, ein Hinweis unter der Wellenform bietet „Phrasen neu messen“ an (mit Cmd+Z rückgängig). Außerdem sperrt eine Änderung am Beatgrid nicht mehr nebenbei die Phrasen. **Bei Tracks, deren Rampe du schon gesetzt hast, das Schloss im Reiter „Phrasen“ öffnen und die Phrasen-Analyse starten.**
 - Rekordbox: Wurde nur das Beatgrid nach Rekordbox geschrieben, zeigten die dort vorhandenen Phrasen danach auf falsche Stellen. Sie werden jetzt mitgeführt.
+- Beatgrid: Beginnt ein Track mit Tempowechsel ohne Kicks und klingen dort nur Töne zwischen den Schlägen, lag das Beatgrid einen halben Schlag daneben, und die Rampe danach ging nicht auf. TrackTab richtet sich jetzt nach den Kicks, die zum Übergang einsetzen.
 - Beatgrid: Ein einzelner defekter Abschnitt in der Datei verhinderte die Tempoerkennung des ganzen Tracks.
 - Suche: In Safari schob sich beim Tippen und Löschen der Kontakte-Knopf des Browsers über den Text im Suchfeld.
 - Scan: Ein kurzer Verbindungsaussetzer ließ einen laufenden Scan als fertig erscheinen.
