@@ -24,6 +24,7 @@ import yaml
 from . import ableton as ableton_mod
 from . import commentfield as commentfield_mod
 from . import config as cfgmod
+from . import fullbackup
 from . import rename as rename_mod
 
 _CLASS_KEYS_MP3 = {"class_320_khz": 320, "class_256_khz": 256,
@@ -1226,15 +1227,25 @@ def validate_backup_plan(item: dict) -> dict:
     if not name or len(name) > 60:
         raise ValueError("Der Plan braucht einen Namen mit höchstens 60 Zeichen.")
     interval = str(item.get("interval") or "")
-    if interval not in ("off", "daily", "weekly", "monthly"):
+    if interval not in ("off", *fullbackup.INTERVALS):
         raise ValueError("Unbekannter Rhythmus.")
+    # Nur, was zum Rhythmus passt: ein Wochentag aus einer frueheren Wahl wirkt sonst still weiter.
+    try:
+        weekday = int(item.get("weekday", -1)) if interval in ("weekly", "biweekly") else -1
+    except (TypeError, ValueError):
+        weekday = -2
+    if not -1 <= weekday <= 6:
+        raise ValueError("Unbekannter Wochentag.")
+    at = str(item.get("time") or "") if interval != "off" else ""
+    if at and not fullbackup._TIME.fullmatch(at):
+        raise ValueError("Die Uhrzeit braucht die Form 20:00.")
     try:
         keep = int(item.get("keep"))
     except (TypeError, ValueError):
         keep = 0
     if not 1 <= keep <= 50:
         raise ValueError("Aufbewahren: 1 bis 50 Stände.")
-    return {"name": name, "interval": interval, "keep": keep,
+    return {"name": name, "interval": interval, "weekday": weekday, "time": at, "keep": keep,
             **{k: bool(item.get(k)) for k in ("rekordbox", "music", "training")}}
 
 
@@ -1269,6 +1280,52 @@ def delete_backup_plan(plan_id: str) -> None:
 # Gehoeren zu diesem Mac und wandern beim Einlesen eines Backups nicht mit.
 MACHINE_KEYS = ("db_path", "report_path", "csv_path", "m3u_path", "stats_path", "logs_path",
                 "backup_path", "fullbackup_plans", "fullbackup_folder")
+
+
+# Hier liegen installierte Programme, /System/Applications gehoert macOS.
+_APP_ROOTS = ("/Applications", "/System/Applications", "~/Applications")
+
+
+def _is_installed(app: str) -> bool:
+    path = os.path.normpath(app)
+    return any(path.startswith(os.path.expanduser(root) + os.sep) for root in _APP_ROOTS)
+
+
+def clean_imported(values: dict) -> tuple[dict, list[str]]:
+    """Einstellungen aus einem Backup, bevor sie gelten: dieselben Pruefungen wie im Dialog
+    fuer alles, was ausgefuehrt oder verlinkt wird oder bestimmt, welche Dateien TrackTab
+    ausliefert. Ein Backup kann von einer fremden Platte kommen. Liefert (Werte, [entfallene
+    Angaben]); was durchfaellt, steht danach auf der Vorgabe."""
+    clean, dropped = dict(values), []
+    for key, raw in values.items():
+        field = _FIELDS.get(key) or {}
+        if key == "extensions":
+            wanted = raw if isinstance(raw, list) else [raw]
+            dropped += [str(e) for e in wanted if not cfgmod.allowed_extensions({key: [e]})]
+            clean[key] = cfgmod.allowed_extensions({key: wanted})
+            if not clean[key]:
+                del clean[key]
+        elif key == "shops":
+            kept: list[dict] = []
+            for shop in raw if isinstance(raw, list) else []:
+                try:
+                    kept = validate_shops([*kept, shop])
+                except (ValueError, AttributeError):
+                    dropped.append(str(shop.get("name") or shop.get("url")) if isinstance(shop, dict)
+                                   else str(shop))
+            clean[key] = kept
+            if not kept and raw != []:      # leere Liste = alle Shops bewusst geloescht
+                del clean[key]
+        elif field.get("type") == "app" or key in ("external_daw_template", "rename_pattern", "comment_pattern"):
+            try:
+                clean[key] = validate({key: raw})[key]
+                # Ein Programm auf der Backup-Platte selbst ist nie gemeint.
+                if field.get("type") == "app" and clean[key] and not _is_installed(clean[key]):
+                    raise ValueError(key)
+            except (ValueError, KeyError):
+                dropped.append(str(raw))
+                del clean[key]
+    return clean, dropped
 
 
 @_locked
@@ -1424,7 +1481,7 @@ MAX_REPLACE_RULES = 250
 # haelt eine Liste davon ('fields'); alte Regeln mit einem einzelnen 'field'
 # ("all" = alle) werden beim Pruefen umgewandelt.
 REPLACE_TEXT_FIELDS = ("title", "artist", "album", "album_artist",
-                       "composer", "genre", "comment")
+                       "composer", "remixer", "label", "genre", "comment")
 # "user_tags" = eigene Tags (nur Datenbank, nie in der Datei).
 REPLACE_RULE_FIELDS = REPLACE_TEXT_FIELDS + ("user_tags",)
 
@@ -1647,8 +1704,8 @@ def validate_column_views(items: list) -> list[dict]:
 # 'hidden' = alle minus sichtbare gebildet werden kann. Fehlt hier ein Key,
 # haengt ihn normalizeColumnStore() im Client sichtbar hinten an.
 _ALL_COLUMNS = ["v", "po", "co", "kb", "fm", "sr", "mk", "cf", "st", "lu", "tp", "du", "sz", "rb", "im",
-                "da", "mt", "cv", "al", "tn", "aa", "cp", "ge", "yr", "bp", "ky", "eg", "mm",
-                "cm", "ta", "a", "t", "n", "ti"]
+                "da", "mt", "cv", "al", "tn", "aa", "cp", "rx", "lb", "ge", "yr", "bp", "ky", "eg", "mm",
+                "cm", "rt", "pr", "pt", "lh", "ta", "a", "t", "n", "ti"]
 
 # Feste Spaltenansichten: bearbeitbar, nie loeschbar. Bearbeiten/Player gelten
 # fuer jede Liste ohne (geerbte) Zuordnung im jeweiligen Layout, Pruefliste
@@ -1669,6 +1726,7 @@ _FIXED_VIEW_NAMES = {STD_EDIT_VIEW: "Bearbeiten",
                      STD_CHECK_VIEW: "Prüfliste",
                      STD_DROP_VIEW: "Einzelprüfung",
                      STD_ISSUES_VIEW: "Auffälligkeiten"}
+_PLAY_COLUMNS = ["pr", "pt", "lh"]
 _CHECK_COLUMNS = ["v", "cv", "a", "t", "co", "kb", "mk", "cf", "st", "du", "n"]
 _ISSUES_COLUMNS = ["ti", "cv", "ta"]
 
@@ -1689,11 +1747,11 @@ def _default_fixed_view(ident: str) -> dict:
     if ident == STD_ISSUES_VIEW:
         return _view_from_visible(ident, _ISSUES_COLUMNS)
     if ident == STD_DROP_VIEW:
-        # Wie frueher state.dropColumns in app.js: alles sichtbar ("#" blendet
-        # dropVisibleCols() ohnehin aus, Einzelpruefungen sind keine Playlist).
+        # Wie state.dropColumns in app.js: alles sichtbar ausser Bewertung und Plays, die es
+        # nur in der Bibliothek gibt ("#" blendet dropVisibleCols() ohnehin aus).
         return {"id": ident, "name": _FIXED_VIEW_NAMES[ident],
-                "order": list(_ALL_COLUMNS), "hidden": [], "widths": {}}
-    hidden = ["ta"] if ident == STD_EDIT_VIEW else ["t", "a", "n"]
+                "order": list(_ALL_COLUMNS), "hidden": ["rt", *_PLAY_COLUMNS], "widths": {}}
+    hidden = [*(["ta"] if ident == STD_EDIT_VIEW else ["t", "a", "n"]), *_PLAY_COLUMNS]
     return {"id": ident, "name": _FIXED_VIEW_NAMES[ident],
             "order": list(_ALL_COLUMNS), "hidden": hidden, "widths": {}}
 

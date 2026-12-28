@@ -3,7 +3,7 @@ Vorgemerkte Aenderungen am Playlisten-Baum von Rekordbox.
 
 Solange Rekordbox laeuft, darf niemand sonst in seine master.db schreiben. Was der
 Nutzer in dieser Zeit am Baum aendert (Tracks hinzufuegen, Playlisten anlegen,
-umbenennen, duplizieren, verschieben), steht in 'rekordbox_jobs' und wird NUR auf
+umbenennen, duplizieren, verschieben, Regeln smarter Listen aendern), steht in 'rekordbox_jobs' und wird NUR auf
 Knopfdruck uebertragen (Nutzervorgabe: nie von selbst nach dem Schliessen, Rekordbox
 koennte gerade wieder gestartet werden). Loeschen, Entfernen und Umsortieren werden
 nicht vorgemerkt: sie beziehen sich auf einen Stand, der sich dort gerade aendern kann.
@@ -17,9 +17,9 @@ import json
 import os
 import time
 
-from . import db as db_mod, errlog, rekordbox
+from . import db as db_mod, errlog, rbsmart, rekordbox
 
-OPS = ("add", "create", "rename", "duplicate", "move")
+OPS = ("add", "create", "rename", "duplicate", "move", "rules")
 TMP = "tmp-"
 # Ein Schritt uebertraegt hoechstens so viele Tracks (davon neue: Beatgrid und Cover
 # vorbereiten kostet Sekunden je Track). Danach steht der Stand fest, und vor dem
@@ -43,11 +43,16 @@ def clean(payload: dict, jobs: list[dict]) -> dict:
         raise ValueError("Diese Änderung lässt sich nicht vormerken.")
     job = {"op": op, "node_id": text("id"), "parent_id": text("parent_id"), "before_id": text("before_id"),
            "name": text("name"), "node_name": text("node_name"), "folder": bool(payload.get("folder")),
-           "tmp_id": text("tmp_id"), "paths": []}
+           "tmp_id": text("tmp_id"), "paths": [], "rules": None, "base": None}
     if op != "create" and not job["node_id"]:
         raise ValueError("Keine Playlist angegeben.")
     if op in ("create", "rename", "duplicate") and not job["name"]:
         raise ValueError("Kein Name angegeben.")
+    if op == "rules":
+        job["base"] = rbsmart.shape(payload.get("base"))
+        job["rules"] = rbsmart.clean(payload.get("rules"), job["base"])
+    elif op == "create" and payload.get("rules") is not None and not job["folder"]:
+        job["rules"] = rbsmart.clean(payload["rules"])
     tmps = {j["tmp_id"] for j in jobs if j["tmp_id"]}
     if op in ("create", "duplicate"):
         if not is_tmp(job["tmp_id"]) or job["tmp_id"] in tmps:
@@ -60,6 +65,23 @@ def clean(payload: dict, jobs: list[dict]) -> dict:
     if is_tmp(job["before_id"]) and job["before_id"] not in tmps:
         job["before_id"] = None
     return job
+
+
+def smart_rules(node_id: str, jobs: list[dict]) -> dict:
+    """Regelwerk einer Smart Playlist samt dem, was dafuer vorgemerkt ist: davon geht die
+    naechste Aenderung aus."""
+    later = [j for j in jobs if j["op"] == "rules" and j["node_id"] == node_id]
+    if later:
+        return later[-1]["rules"]
+    if not is_tmp(node_id):
+        return rekordbox.smart_rules(node_id)
+    at, job = next(((i, j) for i, j in enumerate(jobs) if j["tmp_id"] == node_id), (0, None))
+    if job and job["op"] == "duplicate":
+        # Die Kopie bekommt, was das Original an dieser Stelle der Reihenfolge hat.
+        return smart_rules(job["node_id"], jobs[:at])
+    if not job or not job["rules"]:
+        raise rekordbox.PlaylistNotFound("Die Playlist wartet nicht mehr. Playlisten neu laden und erneut versuchen.")
+    return job["rules"]
 
 
 def _norm(path: str) -> str:
@@ -100,15 +122,16 @@ def copy_waits(node_id: str, jobs: list[dict]) -> bool:
 
 
 def namesakes(job: dict) -> list[str]:
-    """IDs der Playlisten, die heissen und liegen wie die, die dieser Auftrag anlegt."""
+    """IDs der Playlisten, die heissen und liegen wie die, die dieser Auftrag anlegt, und von
+    derselben Art sind: eine gewoehnliche Playlist ist nie die vorgemerkte Smart Playlist."""
     nodes = rekordbox.playlists()
     if job["op"] == "duplicate":
         src = next((n for n in nodes if str(n["id"]) == job["node_id"]), None)
-        parent = src["parent"] if src else None
+        parent, kind = (src["parent"], src["kind"]) if src else (None, "folder" if job["folder"] else "playlist")
     else:
-        parent = job["parent_id"]
+        parent, kind = job["parent_id"], "folder" if job["folder"] else "smart" if job["rules"] else "playlist"
     return [str(n["id"]) for n in nodes if n["name"] == job["name"] and (n["parent"] or None) == parent
-            and str(n["id"]) != job["node_id"] and (n["kind"] == "folder") == job["folder"]]
+            and str(n["id"]) != job["node_id"] and n["kind"] == kind]
 
 
 def adopt(job: dict, there: list[str]) -> str | None:
@@ -150,6 +173,10 @@ def next_paths(job: dict) -> list[str]:
 def write_tree(job: dict) -> dict:
     """Schreibt einen Auftrag ausser "add"."""
     op = job["op"]
+    if op == "create" and job["rules"]:
+        return rekordbox.create_smart_playlist(job["name"], job["parent_id"], job["rules"])
+    if op == "rules":
+        return rekordbox.set_smart_rules(job["node_id"], job["rules"], job["base"])
     if op == "create":
         return rekordbox.create_playlist(job["name"], job["parent_id"], job["folder"])
     if op == "rename":

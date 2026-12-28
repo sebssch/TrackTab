@@ -97,6 +97,8 @@ def build_fields(src: str, kind: str, cfg: dict) -> dict:
         "album": ident.get("album", ""),
         "album_artist": extra.get("album_artist", ""),
         "composer": extra.get("composer", ""),
+        "remixer": extra.get("remixer", ""),
+        "label": extra.get("label", ""),
         "genre": cfg.get(_GENRE_KEY[kind]) or _GENRE_DEFAULT[kind],
         "year": extra.get("year", 0),
         "bpm": extra.get("bpm", 0.0),

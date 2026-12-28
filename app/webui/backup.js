@@ -4,8 +4,10 @@
 
 var FB_STATUS = null;            // letzte Antwort von /api/fullbackup/status
 var FB_TIMER = null;
+var FB_QUIET = false;            // Lauf aus einem anderen Fenster: nur die Zeile, Meldung nur bei Fehlschlag
 var FB_SEQ = null;               // zuletzt ausgewerteter Lauf (job.seq)
 var FB_PLAN = null;              // offener Dialog: {id, once, folder (Nummer vom Server), path}
+var FB_ASK = null;               // offene Nachfrage vor einem faelligen Backup: {plan, name, until (Date.now()), timer}
 var FB_UNSEEN = null;            // [Meldung, Fehler, Ort] eines Laufs, der bei geschlossenen Einstellungen endete
 var MOVE = null;                 // letzte Antwort von /api/migrate/status
 var MOVE_ACTIVE = false;
@@ -41,7 +43,27 @@ function fbSize(bytes) {
 function fbDate(ts) {
   return ts ? new Date(ts * 1000).toLocaleString(LANG, {dateStyle: "medium", timeStyle: "short"}) : "–";
 }
-function fbDay(ts) { return new Date(ts * 1000).toLocaleDateString(LANG, {dateStyle: "medium"}); }
+// Naechster Termin: mit Wochentag, die Uhrzeit nur, wenn er nicht einfach um 0 Uhr beginnt.
+function fbNext(ts) {
+  const d = new Date(ts * 1000), clock = d.getHours() || d.getMinutes();
+  return d.toLocaleString(LANG, {weekday: "short", day: "numeric", month: "short", year: "numeric",
+    ...(clock ? {hour: "2-digit", minute: "2-digit"} : {})});
+}
+// Grobe Dauer: unter 10 Minuten genau, darueber auf 5, ab einer Stunde auf 10 Minuten.
+function fbDuration(secs) {
+  let min = Math.max(1, Math.round(secs / 60));
+  if (min >= 10) min = Math.round(min / (min < 58 ? 5 : 10)) * (min < 58 ? 5 : 10);
+  if (min < 60) return min === 1 ? t("fb.dur_minute") : t("fb.dur_minutes", {count: min});
+  const h = Math.floor(min / 60), m = min % 60;
+  return m ? t("fb.dur_hours_minutes", {h: fbNum(h), m}) : t("fb.dur_hours", {h: fbNum(h)});
+}
+function fbWeekday(n) {                            // 0 = Montag; der 1.1.2024 war einer
+  return new Date(2024, 0, 1 + n).toLocaleDateString(LANG, {weekday: "long"});
+}
+function fbRhythm(p) {
+  return [t("fb.rhythm_" + p.interval), p.weekday >= 0 ? t("fb.on_day", {day: fbWeekday(p.weekday)}) : "",
+    p.time ? t("fb.from_time", {time: p.time}) : ""].filter(Boolean).join(" ");
+}
 function fbAge(ts) {
   const days = Math.floor((Date.now() / 1000 - ts) / 86400);
   return days < 1 ? t("fb.age_today") : days === 1 ? t("fb.age_day") : t("fb.age_days", {count: days});
@@ -78,15 +100,51 @@ function fbParts(parts) {
 function fbJobText(job) {
   const name = t("fb.phase_" + (job.phase || "start"));
   if (!job.total) return name;
-  const bytes = job.phase === "music" || job.phase === "music_copy";
+  const bytes = ["music", "tracktab", "rekordbox"].includes(job.phase);
   return t("fb.progress", {phase: name, done: bytes ? fbSize(job.done) : fbNum(job.done),
     total: bytes ? fbSize(job.total) : fbNum(job.total)});
+}
+// Zweite Zeile: Dateien und Restzeit beim Kopieren, sonst die Dauer des letzten Backups.
+function fbJobSub(job) {
+  const out = [];
+  if (job.files) out.push(t("fb.files", {done: fbNum(job.files[0]), total: fbNum(job.files[1])}));
+  if (job.rest != null) out.push(t("fb.rest", {time: fbDuration(job.rest)}));
+  else if (job.kind === "backup" && !job.files) {
+    const p = FB_STATUS && FB_STATUS.plans.find(x => x.id === job.plan);
+    if (p && p.last_secs) out.push(t("fb.last_took", {time: fbDuration(p.last_secs)}));
+  }
+  return out.join(" · ");
 }
 function fbJobHtml(job, attr = 'data-fb="cancel"') {
   const pct = job.total ? Math.min(100, 100 * job.done / job.total) : 0;
   return `<div class="fbrow fbjob">${fbTile("refresh-cw", "info spin")}<div class="fbtext"><b>${esc(fbJobText(job))}</b>
+    <div>${esc(fbJobSub(job))}</div>
     <div class="toast-bar${job.total ? "" : " indeterminate"}"><i style="width:${pct}%"></i></div></div>
     <div class="fbacts"><button type="button" class="act" ${attr}><span class="btnicon">${fbIcon("x")}</span> ${esc(t("action.cancel"))}</button></div></div>`;
+}
+
+// Zeile unter dem Titel (#backupLine), solange etwas laeuft: auch bei geschlossenen
+// Einstellungen sichtbar. Eigenes Element neben #scanLine, sonst ueberschriebe ein Scan sie.
+// Nur Inhalte aendern, nie neu aufbauen: sonst verlieren Klick und Fokus jede Sekunde ihr Ziel.
+function fbLine(job) {
+  const el = document.getElementById("backupLine");
+  el.hidden = !job.running;
+  if (!job.running) return;
+  const [icon, bar, phase, nums] = el.children, saving = job.kind === "backup" || job.kind === "once";
+  if (!icon.innerHTML) icon.innerHTML = fbIcon("hard-drive-download");
+  bar.className = job.total ? "bar" : "bar indet";
+  bar.firstElementChild.style.width = job.total ? Math.min(100, 100 * job.done / job.total) + "%" : "";
+  phase.textContent = saving ? t("fb.line_saving") : fbJobText(job);
+  nums.textContent = [saving ? fbJobText(job) : "", fbJobSub(job)].filter(Boolean).join(" · ");
+  el.onclick = () => fbShowJob(job.kind === "migrate");
+}
+
+// Dorthin springen, wo der Lauf steht und sich abbrechen laesst.
+async function fbShowJob(restore) {
+  if (restore) { await openMove(); return; }
+  if (document.getElementById("settingsOverlay").style.display !== "flex") await openSettings();
+  else await fbLoad();
+  showSettingsSpot("fullbackup", document.getElementById("fbPlans"));
 }
 
 // ── Einstellungen ───────────────────────────────────────────────────────
@@ -127,10 +185,12 @@ function fbSpot(plan, set) {
 function fbPlanSub(p) {
   const last = p.last_ok ? t("fb.last_ok", {date: fbDate(p.last_ok), age: fbAge(p.last_ok)}) : t("fb.never");
   const away = p.target.state === "missing";
-  const plan = [t("fb.rhythm_" + p.interval) + ", " + t(Number(p.keep) === 1 ? "fb.keep_one" : "fb.keep_n", {count: p.keep})];
-  if (p.interval !== "off" && p.due) plan.push(t(away ? "fb.due_away" : "fb.due"));
+  const plan = [fbRhythm(p) + ", " + t(Number(p.keep) === 1 ? "fb.keep_one" : "fb.keep_n", {count: p.keep})];
+  const job = FB_STATUS.job;
+  if (job.running && job.kind === "backup" && job.plan === p.id) { /* der Lauf steht darunter */ }
+  else if (p.interval !== "off" && p.due) plan.push(t(away ? "fb.due_away" : "fb.due"));
   else {
-    if (p.interval !== "off" && p.next_due) plan.push(t("fb.next", {date: fbDay(p.next_due)}));
+    if (p.interval !== "off" && p.next_due) plan.push(t("fb.next", {date: fbNext(p.next_due)}));
     if (away) plan.push(t("fb.away"));
   }
   return `${esc(last)}<br>${esc(plan.join(" · "))}<br><span class="fbparts">${
@@ -198,8 +258,10 @@ async function fbLoad(message, failed, spot) {
   try {
     FB_STATUS = await fbApi("/api/fullbackup/status");
     MOVE_ACTIVE = !!FB_STATUS.moving;
+    fbLine(FB_STATUS.job);
     fbDraw(message, failed, spot);
     fbWatchJob(FB_STATUS.job);
+    fbAsk(FB_STATUS.ask);
   } catch (err) {
     const box = document.getElementById("fbPlans");
     if (box) box.textContent = fbErrorText(err);
@@ -215,19 +277,22 @@ function fbWatchJob(job) {
 }
 
 // Ein Zeitgeber fuer beide Ansichten: fragt, solange ein Lauf laeuft, und meldet
-// das Ergebnis genau einmal (job.seq).
-function fbWatch() {
+// das Ergebnis genau einmal (job.seq). quiet = der Lauf kam nicht aus diesem Fenster.
+function fbWatch(quiet = false) {
+  FB_QUIET = quiet && (!FB_TIMER || FB_QUIET);
   if (FB_TIMER) return;
   FB_TIMER = setInterval(async () => {
     let status;
     try { status = await fbApi("/api/fullbackup/status"); } catch (err) { return; }
     FB_STATUS = status;
     const job = status.job;
+    fbLine(job);
     if (job.running) { fbDraw(); moveDrawJob(job); return; }
     clearInterval(FB_TIMER);
     FB_TIMER = null;
     if (job.seq === FB_SEQ) return;
     FB_SEQ = job.seq;
+    if (FB_QUIET && !fbMustTell(job)) { fbDraw(); return; }
     if (job.kind === "migrate") { moveJobDone(job); return; }
     const [text, failed] = fbResultHtml(job);
     const spot = fbSpot(job.plan, job.set);
@@ -348,7 +413,7 @@ async function fbAction(act, plan, name) {
 // ohne Name, Rhythmus und Anzahl, Umfang wie beim letzten Mal.
 function openBackupPlan(plan, once = false) {
   const s = FB_STATUS, ov = document.getElementById("planOverlay"), body = document.getElementById("planBody");
-  const v = plan || {name: "", interval: "weekly", keep: 3, ...s.once};
+  const v = plan || {name: "", interval: "weekly", weekday: -1, time: "", keep: 3, ...s.once};
   FB_PLAN = {id: plan ? plan.id : "", once, folder: "", path: plan ? plan.folder : ""};
   document.getElementById("planTitle").textContent =
     once ? t("fb.once_title") : plan ? t("fb.plan_edit", {name: plan.name}) : t("fb.plan_new");
@@ -356,6 +421,9 @@ function openBackupPlan(plan, once = false) {
     : `<span>${esc(label)}</span>`}<div class="setfield">${input}</div></div>`;
   const check = (key, label, help) => `<label class="plancheck"><input type="checkbox" id="plan_${key}"${v[key] ? " checked" : ""}>
     <span>${esc(label)}<small>${esc(help)}</small></span></label>`;
+  const option = (value, label, chosen) => `<option value="${esc(value)}"${chosen ? " selected" : ""}>${esc(label)}</option>`;
+  const hours = Array.from({length: 23}, (_, n) => String(n + 1).padStart(2, "0") + ":00");
+  if (v.time && !hours.includes(v.time)) hours.push(v.time);      // von Hand eingetragen
   body.innerHTML = (once ? `<p class="confirmnote">${esc(t("fb.once_note"))}</p>` : "") +
     row(t("fb.folder"), `<span id="planPath" class="planpath"></span>
       <button type="button" class="act small" id="planPick"><span class="btnicon">${fbIcon("folder-pen")}</span> <span></span></button>`) +
@@ -364,8 +432,12 @@ function openBackupPlan(plan, once = false) {
       s.has_rekordbox ? check("rekordbox", t("fb.scope_rekordbox"), t("fb.scope_rekordbox_help")) : ""}${
       check("music", t("fb.scope_music"), t(once ? "fb.scope_music_once" : "fb.scope_music_help"))}${
       check("training", t("fb.scope_training"), t("fb.scope_training_help"))}</div>`) +
-    (once ? "" : row(t("fb.rhythm"), `<select id="plan_interval">${["daily", "weekly", "monthly", "off"].map(x =>
-      `<option value="${x}"${x === v.interval ? " selected" : ""}>${esc(t("fb.rhythm_" + x))}</option>`).join("")}</select>
+    (once ? "" : row(t("fb.rhythm"), `<div class="planwhen"><select id="plan_interval">${["daily", "weekly", "biweekly", "monthly", "off"].map(x =>
+      option(x, t("fb.rhythm_" + x), x === v.interval)).join("")}</select>
+      <select id="plan_weekday" aria-label="${esc(t("fb.weekday"))}">${option(-1, t("fb.weekday_any"), v.weekday < 0)}${
+        [0, 1, 2, 3, 4, 5, 6].map(n => option(n, fbWeekday(n), n === v.weekday)).join("")}</select>
+      <select id="plan_time" aria-label="${esc(t("fb.time"))}">${option("", t("fb.time_any"), !v.time)}${
+        hours.sort().map(x => option(x, t("fb.from_time", {time: x}), x === v.time)).join("")}</select></div>
       <small>${esc(t("fb.rhythm_help"))}</small>`, "plan_interval") +
     row(t("fb.keep"), `<input type="number" id="plan_keep" min="1" max="50" step="1" value="${esc(v.keep)}">
       <small>${esc(t("fb.keep_help"))}</small>`, "plan_keep")) + '<div id="planError" aria-live="polite"></div>';
@@ -373,6 +445,11 @@ function openBackupPlan(plan, once = false) {
     ? `<button type="button" class="act danger" id="planDelete">${esc(t("fb.plan_delete"))}</button>` : "";
   document.getElementById("planOk").textContent = t(once ? "fb.start" : "action.save");
   fbPlanPath();
+  if (!once) (document.getElementById("plan_interval").onchange = () => {
+    const every = document.getElementById("plan_interval").value;
+    document.getElementById("plan_weekday").hidden = !["weekly", "biweekly"].includes(every);
+    document.getElementById("plan_time").hidden = every === "off";
+  })();
   const before = document.onkeydown;
   const keys = () => { document.onkeydown = ev => { if (ev.key === "Escape") close(); }; };
   const close = () => { ov.style.display = "none"; FB_PLAN = null; document.onkeydown = before; };
@@ -436,7 +513,7 @@ async function fbSavePlan() {
       await fbLoad();
     } else {
       const res = await fbApi("/api/fullbackup/plan", {...body, name: val("name").value,
-        interval: val("interval").value, keep: val("keep").value});
+        interval: val("interval").value, weekday: val("weekday").value, time: val("time").value, keep: val("keep").value});
       await fbLoad(esc(t("fb.plan_saved")), false, res.id);
     }
     return true;
@@ -450,14 +527,89 @@ async function fbSavePlan() {
 // Abfrage bliebe ein gescheitertes Backup unbemerkt, bis jemand die Einstellungen oeffnet.
 // Bewusst nicht /api/fullbackup/status: das liest die Sicherungsplatte und hielte sie wach.
 var FB_POLL_MS = 60000;
+// Nur was der Zeitplan gestartet hat und was scheiterte: den Rest zeigt das Fenster, aus dem er kam.
+function fbMustTell(job) { return !!job.scheduled && !!(job.error || !(job.result || {}).complete); }
 async function fbPollJob() {
   if (FB_TIMER || MOVE_ACTIVE) return;
-  let job;
-  try { job = (await fbApi("/api/migrate/status")).job; } catch (err) { return; }   // naechster Takt
+  let job, ask;
+  try { ({job, ask} = await fbApi("/api/migrate/status")); } catch (err) { return; }   // naechster Takt
+  fbAsk(ask);
   if (FB_SEQ === null) FB_SEQ = job.running ? job.seq - 1 : job.seq;       // erste Abfrage scheiterte
-  if (FB_TIMER || job.running || job.seq === FB_SEQ) return;
-  // Nur was der Zeitplan gestartet hat und was scheiterte: den Rest zeigt das Fenster, aus dem er kam.
-  if (job.scheduled && (job.error || !(job.result || {}).complete)) fbWatch(); else FB_SEQ = job.seq;
+  if (FB_TIMER) return;
+  if (job.running) { fbLine(job); fbWatch(true); return; }
+  if (job.seq === FB_SEQ) return;
+  if (fbMustTell(job)) fbWatch(); else FB_SEQ = job.seq;
+}
+
+// ── Nachfrage vor einem faelligen Backup ────────────────────────────────
+// Der Server fragt (Scheduler._may_go()) und startet nach Ablauf der Frist selbst. Bewusst
+// ohne Escape und ohne Fokus: wer gerade tippt, soll weder starten noch wegklicken.
+function fbAsk(ask) {
+  const ov = document.getElementById("backupAskOverlay");
+  if (!ask) {
+    if (FB_ASK) { clearInterval(FB_ASK.timer); FB_ASK = null; ov.style.display = "none"; }
+    return;
+  }
+  const until = Date.now() + ask.seconds * 1000;
+  if (FB_ASK && FB_ASK.plan === ask.plan) {
+    if (Math.abs(FB_ASK.until - until) > 2000) FB_ASK.until = until;      // der Mac hat geschlafen
+    return;
+  }
+  if (FB_ASK) clearInterval(FB_ASK.timer);
+  FB_ASK = {plan: ask.plan, name: ask.name, until, ticks: 0, timer: setInterval(fbAskTick, 1000)};
+  document.getElementById("backupAskTitle").textContent = t("fb.ask_title", {name: ask.name});
+  document.getElementById("backupAskNote").textContent = [
+    ask.interrupted ? t("fb.ask_interrupted") : "",
+    ask.last_ok ? t("fb.last_ok", {date: fbDate(ask.last_ok), age: fbAge(ask.last_ok)}) + "." : t("fb.never"),
+    ask.last_secs ? t("fb.last_took", {time: fbDuration(ask.last_secs)}) + "." : "",
+    t("fb.ask_note")].filter(Boolean).join(" ");
+  document.getElementById("backupAskError").innerHTML = "";
+  ov.onclick = ev => {
+    const b = ev.target.closest("[data-ask]");
+    if (b) fbAnswer(b.dataset.ask);
+  };
+  fbAskCount();
+  ov.style.display = "flex";
+}
+
+function fbAskCount() {
+  const left = Math.max(0, Math.round((FB_ASK.until - Date.now()) / 1000));
+  document.getElementById("backupAskCount").textContent =
+    t("fb.ask_count", {time: Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0")});
+}
+
+// Alle 5 Sekunden nachsehen: ein anderes Fenster kann geantwortet haben, oder die Frist ist um.
+async function fbAskTick() {
+  const mine = FB_ASK;
+  fbAskCount();
+  if (++mine.ticks % 5 || mine.busy) return;
+  let res;
+  try { res = await fbApi("/api/migrate/status"); } catch (err) { return; }
+  if (FB_ASK !== mine || mine.busy) return;
+  fbAsk(res.ask);
+  if (!FB_ASK && res.job.running && res.job.plan === mine.plan) {
+    note(t("fb.ask_started", {name: mine.name}));
+    fbWatch();
+  }
+}
+
+async function fbAnswer(action) {
+  const mine = FB_ASK;
+  if (!mine || mine.busy) return;
+  mine.busy = true;
+  try {
+    if (action === "now") await fbSendBrowserState();
+    const res = await fbApi("/api/fullbackup/answer", {plan: mine.plan, action});
+    if (FB_ASK === mine) fbAsk(null);
+    note(action === "now" ? t("fb.ask_started", {name: mine.name})
+      : t(action === "skip" ? "fb.ask_skipped" : "fb.ask_moved", {date: fbNext(res.next)}));
+    await fbLoad();
+  } catch (err) {
+    mine.busy = false;
+    if (FB_ASK !== mine) return;
+    if (err.code === "ask_gone" || err.code === "no_plan") { fbAsk(null); note(fbErrorText(err), "soft"); }
+    else document.getElementById("backupAskError").innerHTML = fbNote("bad", esc(fbErrorText(err)));
+  }
 }
 
 // Nach dem Laden der Seite (initStorage()): offenen Umzug wieder zeigen, faellige
@@ -471,7 +623,8 @@ async function initFullBackup() {
   const waiting = s.plans.filter(p => p.interval !== "off" && p.due && p.target.state !== "ok");
   if (waiting.length) note(t("fb.due_unavailable", {plans: waiting.map(p => t("fb.due_plan", {name: p.name,
     last: p.last_ok ? fbDate(p.last_ok) : t("fb.never_short")})).join(", ")}), "soft");
-  const broken = s.plans.filter(p => p.interval !== "off" && p.last_error && !waiting.includes(p) && !s.job.running);
+  const broken = s.plans.filter(p => p.interval !== "off" && p.last_error && !waiting.includes(p) && !s.job.running &&
+    !(p.due && p.last_error.code === "interrupted"));       // das sagt gleich die Nachfrage
   if (broken.length) note(broken.map(p => t("fb.plan_failed", {name: p.name, date: fbDate(p.last_error.ts),
     error: fbErrorText(p.last_error)})).join(" "), true);
 }
@@ -481,10 +634,7 @@ async function initFullBackup() {
 async function showQuitBlocker({blocked, cancellable}) {
   note(t(`quit.blocked_${blocked}${cancellable ? "" : "_short"}`), "soft");
   if (!cancellable) return;
-  if (blocked === "restore") { await openMove(); return; }
-  if (document.getElementById("settingsOverlay").style.display !== "flex") await openSettings();
-  else await fbLoad();
-  showSettingsSpot("fullbackup", document.getElementById("fbPlans"));
+  await fbShowJob(blocked === "restore");
 }
 
 // ── Backup einlesen / Umzug ─────────────────────────────────────────────
@@ -508,6 +658,7 @@ async function moveLoad(message, failed = true) {
     if (!FB_STATUS) await fbLoad();
     MOVE = await fbApi("/api/migrate/status?show=" + MOVE_SHOW);
     MOVE_ACTIVE = MOVE.move.active;
+    fbLine(MOVE.job);
     moveDraw(message, failed);
     fbWatchJob(MOVE.job);
   } catch (err) { moveDraw(fbErrorText(err)); }

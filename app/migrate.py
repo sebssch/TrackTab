@@ -351,12 +351,14 @@ def copy_music(cfg: dict, index: int, target: str, progress=None, cancelled=None
     root = data["roots"][index]
     source = Path(data["info"]["music"] or "")
     name = root.get("music_dir") or ""
-    if not name or not (source / name).is_dir():        # die Kopie kann seither umgezogen sein
+    if not fb.inner_name(name) or not (source / name).is_dir():     # die Kopie kann seither umgezogen sein
         name = (fb.load_music_index(source.parent).get("roots") or {}).get(root["old"], "")
     if not data["info"]["music"] or not name or not (source / name).is_dir():
         raise MoveError("no_music", "Zu diesem Ordner liegt keine Musik im Backup.")
     if fb._inside(target, str(source.parent.parent)):
         raise MoveError("in_backup", "Bitte einen Ordner außerhalb des Backups wählen.")
+    if not fb.inner_name(os.path.basename(root["old"])):
+        raise MoveError("damaged", f"Ungültiger Pfad im Backup: {root['old']}")
     goal = Path(target) / os.path.basename(root["old"])
     if Path(target).name.casefold() == goal.name.casefold() and not goal.exists():
         goal = Path(target)                             # "Music" gewaehlt, "Music" gemeint
@@ -365,6 +367,12 @@ def copy_music(cfg: dict, index: int, target: str, progress=None, cancelled=None
             if not p.name.endswith(fb._PART_SUFFIX)]
     pairs = [(src, dst, src.stat().st_size) for src, dst in todo if not dst.exists()]
     extra = _extra_files(data, source, unread)
+    # Was aus dem Backup kommt, bestimmt nie allein, wo es landet.
+    refused = [src for src, dst in todo + extra if not _may_write(dst, data["home"][1])]
+    refused += [src for src, _dst in extra if src.suffix.lower() not in cfgmod.AUDIO_EXTENSIONS]
+    blocked = set(refused)
+    todo, extra = ([p for p in part if p[0] not in blocked] for part in (todo, extra))
+    pairs = [p for p in pairs if p[0] not in blocked]
     if unread and not source.is_dir():                  # Sicherungsplatte weg
         raise unread[0]
     pairs += [(src, dst, src.stat().st_size) for src, dst in extra if not dst.exists()]
@@ -374,10 +382,13 @@ def copy_music(cfg: dict, index: int, target: str, progress=None, cancelled=None
         raise MoveError("space", "Auf dem Ziel ist zu wenig Platz für die Musik.",
                         need=need + fb._RESERVE, free=free)
     failed = [{"path": str(exc.filename or source), "error": str(exc)} for exc in unread]
+    failed += [{"path": str(path), "error": "gehört nicht zur Musik, nicht kopiert"}
+               for path in dict.fromkeys(refused)]
     for exc in unread[:200]:
         errlog.log(f"Umzug: {exc.filename} lesen", exc)
     done = copied = 0
-    for src, dst, size in pairs:
+    progress("music", 0, need, (0, len(pairs)))
+    for n, (src, dst, size) in enumerate(pairs, 1):
         if cancelled():
             raise fb.Cancelled
         try:
@@ -393,10 +404,23 @@ def copy_music(cfg: dict, index: int, target: str, progress=None, cancelled=None
                 errlog.log(f"Umzug: {src} kopieren", exc)
             failed.append({"path": str(src), "error": str(exc)})
         done += size
-        progress("music", done, need)
+        progress("music", done, need, (n, len(pairs)))
     set_root(cfg, index, str(goal))
     return {"copied": copied, "kept": len(todo) + len(extra) - len(pairs),
             "failed": failed[:200], "failed_count": len(failed), "target": str(goal)}
+
+
+def _may_write(goal: Path, home: str) -> bool:
+    """Darf copy_music() dorthin schreiben? Im Benutzerordner nicht in versteckte Ordner und
+    nicht nach Library: dort legte ein manipuliertes Backup Dateien ab, die macOS oder das
+    Terminal ausfuehrt (LaunchAgents, .zshenv). Cloud-Ordner liegen auch dort, die duerfen."""
+    full, base = os.path.realpath(goal), os.path.realpath(home)
+    if not fb._inside_fast(full, base):
+        return True
+    inner = [_norm(p) for p in Path(full).parts[len(Path(base).parts):]]
+    if inner[0] == "library":
+        return len(inner) > 2 and inner[1] in ("mobile documents", "cloudstorage")
+    return not inner[0].startswith(".")
 
 
 def _extra_files(data: dict, source: Path, errors: list) -> list[tuple[Path, Path]]:
@@ -817,7 +841,7 @@ def _add_tree(src: Path, dst: Path) -> None:
 
 def new_settings(cfg: dict, text: str, roots: list[dict], home: list[str]) -> tuple[dict, list[str]]:
     """Einstellungen des alten Macs mit den Pfaden des neuen: ({schluessel: wert},
-    [Pfade, die es hier nicht gibt und die deshalb entfallen])."""
+    [Pfade, die es hier nicht gibt, und unzulaessige Werte: beide entfallen])."""
     stored = cfgmod.yaml_load(text) or {}
     if not isinstance(stored, dict):
         return {}, []
@@ -858,7 +882,8 @@ def new_settings(cfg: dict, text: str, roots: list[dict], home: list[str]) -> tu
     # Tracks als "nicht erreichbar" und niemand raeumt sie weg.
     out["library_paths"] = list(dict.fromkeys(_new_root(r) for r in roots)) or \
         list(cfg.get("library_paths") or [])
-    return out, dropped
+    out, refused = settings_mod.clean_imported(out)
+    return out, dropped + refused
 
 
 def _new_root(root: dict) -> str:
@@ -886,7 +911,10 @@ def apply(cfg: dict, progress=None, cancelled=None, confirm_missing: bool = Fals
         ready, moves, rules_open, remeasure = build(cfg, hashes)
         base, work = folder(cfg), folder(cfg) / "daten"
         cfgmod.atomic_write_text(base / "moves.json", json.dumps(moves, ensure_ascii=False))
-        safety = backup_mod.restore_backup(ready, cfg)
+        try:
+            safety = backup_mod.restore_backup(ready, cfg)
+        except db_mod.DatabaseInUse as exc:
+            raise MoveError("db_in_use", str(exc)) from exc
         # Ab hier gilt der neue Stand; was jetzt noch scheitert, kommt in den Bericht.
         data = _save(cfg, phase="applied", safety=str(safety or ""), with_settings=with_settings,
                      remeasure=remeasure)

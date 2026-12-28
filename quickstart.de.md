@@ -35,6 +35,8 @@ Die Analyse-Schwellwerte (Cutoff-/Klassengrenzen, LUFS-Referenzbereich) sind ab 
 
 Sobald die Musikordner eingetragen sind, findet TrackTab die Dateien darin von selbst: Unter dem Titel erscheint „… neue Dateien gefunden“, am Datenbank-Symbol oben rechts ein roter Punkt. **Aufnehmen** (oder ein Klick auf das Datenbank-Symbol) öffnet „Bibliothek scannen“ auf dem Tab **Neue Dateien**, der sie misst und in die Bibliothek aufnimmt. Bei einer großen Bibliothek lohnt es sich, beim ersten Mal nur „Cutoff & Qualität“ zu messen und den Rest später mit dem Tab **Update** nachzuholen — der misst ab dann geänderte Dateien und holt fehlende Messungen nach. Details: [Bibliothek scannen](manual.de.md#bibliothek-scannen).
 
+![Hinweis auf neue Dateien](docs/057-neue-dateien.png)
+
 ![Bibliothek scannen](docs/008-scan-bibliothek.png)
 
 

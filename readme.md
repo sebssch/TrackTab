@@ -198,7 +198,7 @@ Direct re-encoding to the measured bitrate, or manually entering the desired bit
 
 *Important: the result is a review list, not a verdict. A low cutoff can also come from a band-limited master, a vinyl rip or an old recording.*
 
-→ [Details in the manual](manual.md#is-the-bitrate-correct) · [Screenshot: review list](docs/009-pruefliste-tracks.png) · [Screenshot: correct bitrate](docs/018-bitrate-korrigieren.png) · [Screenshot: spectrogram](docs/042-pruefliste-spectrum.png)
+→ [Details in the manual](manual.md#is-the-bitrate-correct) · [Screenshot: review list](docs/002-bearbeiten-view.png) · [Screenshot: correct bitrate](docs/018-bitrate-korrigieren.png) · [Screenshot: spectrogram](docs/042-pruefliste-spectrum.png)
 
 </details>
 
@@ -207,7 +207,7 @@ Direct re-encoding to the measured bitrate, or manually entering the desired bit
 
 Shows per track whether it is already in Music.app or [Rekordbox](https://rekordbox.com/). Syncing runs from the “…” menu of each branch in the sidebar tree: “Sync with Music.app” cleans up entries without a file and duplicate entries, “Sync with Rekordbox” reads the collection, beat grid, phrases and cues (read-only). If Music.app renames a file after a tag change, TrackTab carries the path along in TrackTab and Rekordbox. Writing is collected in “Write to Rekordbox …”: pending changes, differing metadata and moved files.
 
-→ [Syncing Rekordbox](manual.md#syncing-rekordbox) · [Syncing Music.app](manual.md#syncing-musicapp) · [Screenshot](docs/010-rekordbox-scan.png)
+→ [Syncing Rekordbox](manual.md#syncing-rekordbox) · [Syncing Music.app](manual.md#syncing-musicapp) · [Screenshot](docs/034-rekordbox-schreiben.png)
 
 </details>
 

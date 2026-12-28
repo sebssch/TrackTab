@@ -99,6 +99,58 @@ class FullBackup(unittest.TestCase):
         (folder.parent / "Musik" / "library" / "a" / "0.mp3").unlink()
         self.assertEqual([p["part"] for p in fb.verify(folder)["problems"]], ["tracktab", "music"])
 
+    def outsider(self):
+        folder = Path(tempfile.mkdtemp(prefix="fremd-", dir=OUTSIDE))
+        for n in range(3):
+            (folder / f"{n}.txt").write_text("wichtig")
+        return folder
+
+    def test_music_index_never_points_out_of_the_copy(self):
+        folder = self.outsider()
+        machine = Path(self.run_backup()["folder"]).parent
+        for bad in (os.path.relpath(folder, machine / "Musik"), str(folder), "a/../../..", "", None, 7):
+            (machine / fb.MUSIC_INDEX).write_text(json.dumps({"format": 1, "roots": {str(LIBRARY): bad}}))
+            self.assertEqual(fb.load_music_index(machine)["roots"], {})
+            self.assertTrue(self.run_backup()["complete"])
+            self.assertEqual(len(self.copy()), 3)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["0.txt", "1.txt", "2.txt"])
+        self.assertTrue(fb.inner_name("Music/Techno"))
+
+    def test_linked_copy_folder_is_refused(self):
+        folder = self.outsider()
+        machine = Path(self.run_backup()["folder"]).parent
+        for n, link in enumerate((machine / "Musik" / "library", machine / "Musik", machine / "Musik-Archiv")):
+            if link.exists():
+                link.rename(machine / f"beiseite-{n}")
+            link.symlink_to(folder)
+            part = self.run_backup()["parts"]["music"]
+            self.assertEqual((part["ok"], part["code"]), (False, "outside"))
+            link.unlink()
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["0.txt", "1.txt", "2.txt"])
+
+    def test_old_sets_go_only_after_the_new_one_is_on_the_disk(self):
+        machine = Path(self.run_backup(music=False)["folder"]).parent
+        self.cfg["fullbackup_keep"] = 1
+        with mock.patch.object(config, "flush_volume", side_effect=OSError(5, "weg")), self.assertRaises(OSError):
+            self.run_backup(music=False)
+        self.assertEqual(len(fb.list_sets(machine)), 2)
+        calls = []
+        with mock.patch.object(config, "flush_volume", side_effect=lambda p: calls.append("sichern")), \
+                mock.patch.object(config, "fsync_file", side_effect=lambda p: calls.append(Path(p).name)), \
+                mock.patch.object(fb, "_check_zip", side_effect=lambda *a: calls.append("lesen")), \
+                mock.patch.object(fb, "_prune_sets", side_effect=lambda *a: calls.append("loeschen")):
+            self.run_backup(music=False)
+        self.assertEqual(calls, ["TrackTab.zip", "lesen", "sichern", "loeschen"])
+
+    def test_flush_reports_a_lost_disk(self):
+        path = TARGET / "x"
+        path.write_text("x")
+        config.fsync_file(path)
+        config.flush_volume(TARGET)
+        for call in (config.fsync_file, config.flush_volume):
+            with self.assertRaises(OSError):
+                call(TARGET / "gibt es nicht")
+
     def test_cancel_leaves_nothing_behind(self):
         with self.assertRaises(fb.Cancelled):
             fb.run(self.cfg, OPTS, cancelled=lambda: True)
@@ -470,6 +522,26 @@ class FullBackup(unittest.TestCase):
         self.assertEqual(fb.next_due("daily", day("2026-12-31 23:50")), day("2027-01-01 00:00"))
         self.assertEqual(fb.next_due("weekly", day("2026-12-26 09:00")), day("2027-01-02 00:00"))
         self.assertEqual(fb.next_due("monthly", day("2027-01-31 09:00")), day("2027-02-28 00:00"))
+        self.assertEqual(fb.next_due("biweekly", day("2026-12-26 09:00")), day("2027-01-09 00:00"))
+        self.assertEqual(fb.next_due("daily", day("2026-12-28 21:00"), at="20:30"), day("2026-12-29 20:30"))
+        # Spaete Uhrzeit: fertig erst nach Mitternacht zaehlt zum Vorabend, am Morgen danach nicht mehr.
+        for done, at, want in (("2026-12-29 00:20", "23:00", "2026-12-29 23:00"),
+                               ("2026-12-29 02:30", "22:00", "2026-12-29 22:00"),
+                               ("2026-12-29 09:00", "23:00", "2026-12-30 23:00"),
+                               ("2026-12-29 02:30", "02:00", "2026-12-30 02:00"),
+                               ("2026-12-29 00:20", "", "2026-12-30 00:00")):
+            self.assertEqual(fb.next_due("daily", day(done), at=at), day(want), (done, at))
+        self.assertEqual(fb.next_due("weekly", day("2026-12-29 00:20"), at="23:00"), day("2027-01-04 23:00"))
+        self.assertEqual(fb.next_due("monthly", day("2027-01-01 00:20"), at="23:00"), day("2027-01-31 23:00"))
+        self.assertEqual(fb.next_due("weekly", day("2026-12-28 00:20"), 6, "23:00"), day("2027-01-03 23:00"))
+        # Sonntags ab 20 Uhr: puenktlich, am Dienstag nachgeholt, am Samstag von Hand vorgezogen.
+        for done, weekly, biweekly in (("2026-12-27 20:05", "2027-01-03", "2027-01-10"),
+                                       ("2026-12-29 09:00", "2027-01-03", "2027-01-10"),
+                                       ("2027-01-02 09:00", "2027-01-03", "2027-01-10")):
+            self.assertEqual(fb.next_due("weekly", day(done), 6, "20:00"), day(weekly + " 20:00"))
+            self.assertEqual(fb.next_due("biweekly", day(done), 6, "20:00"), day(biweekly + " 20:00"))
+        # Sommerzeit: 20 Uhr bleibt 20 Uhr.
+        self.assertEqual(fb.next_due("daily", day("2027-03-27 20:00"), at="20:00"), day("2027-03-28 20:00"))
 
     def with_plans(self, *plans):
         """cfg mit Plaenen: (id, Ordner, weitere Werte)."""
@@ -489,15 +561,135 @@ class FullBackup(unittest.TestCase):
         def start(cfg, scheduled):
             started.append(cfg["fullbackup_plan"])
             return True
+        plan = fb.Scheduler()
+        plan.ASK_S = 0                                              # hier geht es nicht um die Nachfrage
+
+        def tick(cfg, blocked):
+            return plan.tick(cfg, blocked) or plan.tick(cfg, blocked)
         away, here = ("a", OUTSIDE / "weg", {}), ("b", TARGET, {})
         with mock.patch.object(fb, "start_backup", side_effect=start):
-            self.assertFalse(fb.Scheduler.tick(self.with_plans(away), lambda: False))
+            self.assertFalse(tick(self.with_plans(away), lambda: False))
             cfg = self.with_plans(away, here, ("c", TARGET, {"interval": "off"}))
-            self.assertFalse(fb.Scheduler.tick(cfg, lambda: True))      # Scan laeuft
-            self.assertTrue(fb.Scheduler.tick(cfg, lambda: False))
+            self.assertFalse(tick(cfg, lambda: True))      # Scan laeuft
+            self.assertTrue(tick(cfg, lambda: False))
             fb.update_state(fb.plan_cfg(cfg, "b"), last_ok=time.time())
-            self.assertFalse(fb.Scheduler.tick(cfg, lambda: False))     # "a" fehlt, "c" nur von Hand
+            self.assertFalse(tick(cfg, lambda: False))     # "a" fehlt, "c" nur von Hand
         self.assertEqual(started, ["b"])
+
+    # ── Nachfrage vor dem Start ───────────────────────────────────────────
+    def asking(self, **plan):
+        """(Zeitplan, tick(), Liste der gestarteten Plaene, cfg des Plans)."""
+        cfg = self.with_plans(("a", TARGET, plan))
+        started, plan = [], fb.Scheduler()
+        patch = mock.patch.object(fb, "start_backup", side_effect=lambda c, scheduled: started.append(1) or True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return plan, lambda blocked=False: plan.tick(cfg, lambda: blocked), started, fb.plan_cfg(cfg, "a")
+
+    def test_a_due_backup_asks_first_and_starts_without_an_answer(self):
+        plan, tick, started, _cfg = self.asking()
+        self.assertFalse(tick())
+        ask = plan.ask()
+        self.assertEqual((ask["plan"], ask["name"], ask["last_ok"], ask["interrupted"]), ("a", "A", None, False))
+        self.assertTrue(0 < ask["seconds"] <= plan.ASK_S)
+        self.assertFalse(tick())
+        self.assertEqual(started, [])
+        tick(blocked=True)                                          # Scan kam dazwischen: danach neu fragen
+        self.assertIsNone(plan.ask())
+        tick()
+        plan._ask["until"] = time.monotonic()
+        self.assertTrue(tick())
+        self.assertEqual((started, plan.ask()), ([1], None))
+
+    def test_answers_move_the_date_and_survive_a_restart(self):
+        plan, tick, started, cfg = self.asking(interval="weekly", weekday=6, time="20:00")
+        now = time.time()
+        for action, want in (("60", now + 3600), ("180", now + 3 * 3600),
+                             ("tomorrow", fb.next_due("daily", now, at="20:00")),
+                             ("skip", fb.next_due("weekly", now, 6, "20:00"))):
+            fb.update_state(cfg, retry_at=0)
+            tick()
+            self.assertAlmostEqual(plan.answer(cfg, action), want, delta=5)
+            self.assertAlmostEqual(fb.plan_status(cfg)["next_due"], want, delta=5)
+            self.assertFalse(fb.plan_status(cfg)["due"])
+            self.assertFalse(tick())
+            self.assertFalse(fb.Scheduler().tick(self.with_plans(("a", TARGET, {})), lambda: False))   # Neustart
+            self.assertIsNone(plan.ask())
+        with self.assertRaises(fb.BackupError) as caught:           # zweites Fenster
+            plan.answer(cfg, "60")
+        self.assertEqual(caught.exception.code, "ask_gone")
+        fb.update_state(cfg, retry_at=0)
+        tick()
+        with self.assertRaises(fb.BackupError):
+            plan.answer(cfg, "5")
+        self.assertTrue(plan.ask())                                 # Unsinn beantwortet nichts
+        self.assertIsNone(plan.answer(cfg, "now"))
+        self.assertEqual(started, [])                               # startet der Endpunkt
+
+    # ── Abgerissener Lauf ─────────────────────────────────────────────────
+    def test_a_crash_is_noticed_and_the_music_goes_on_where_it_stopped(self):
+        cfg = self.with_plans(("a", TARGET, {}))
+        plan = fb.plan_cfg(cfg, "a")
+        real, copies = fb._copy, []
+
+        class Crash(BaseException):
+            pass
+
+        def copy(src, dst, make_room=None):
+            if len(copies) == 2:
+                raise Crash
+            copies.append(src)
+            return real(src, dst, make_room)
+        update = fb.update_state
+
+        def dead(cfg, **values):                                    # nach dem Absturz schreibt niemand mehr
+            return {} if values == {"running": None} else update(cfg, **values)
+        with mock.patch.object(fb, "_copy", side_effect=copy), mock.patch.object(fb, "update_state", side_effect=dead), \
+                self.assertRaises(Crash):
+            fb.run(plan, OPTS)
+        self.assertIsNone(fb.load_state(plan).get("last_ok"))
+        with fb._run_lock(plan):                                    # laeuft noch im Terminal: nichts melden
+            fb.note_interrupted(cfg)
+        self.assertIsNone(fb.load_state(plan).get("last_error"))
+        fb.note_interrupted(cfg)
+        self.assertEqual(fb.load_state(plan)["last_error"]["code"], "interrupted")
+        self.assertTrue(fb.plan_status(plan)["due"])
+        manifest = fb.run(plan, OPTS)
+        self.assertEqual((manifest["complete"], manifest["parts"]["music"]["copied"]), (True, 1))
+        state = fb.load_state(plan)
+        self.assertEqual((state["last_error"], state["running"]), (None, None))
+        self.assertGreaterEqual(state["last_secs"], 0)
+
+    # ── Restzeit ──────────────────────────────────────────────────────────
+    def test_time_left_follows_the_recent_speed(self):
+        pace = fb._Pace("music", 0, 0.0)
+        self.assertIsNone(pace.rest(1000, 20.0))                    # noch nichts kopiert
+        pace.add(50, 5.0)
+        self.assertIsNone(pace.rest(1000, 9.0))                     # zu frueh
+        self.assertEqual(pace.rest(1050, 10.0), 200)
+        for n in range(6, 200):                                     # danach zehnmal so schnell
+            pace.add(50 + (n - 5) * 100, float(n))
+        self.assertAlmostEqual(pace.rest(29450, 199.0), 100, delta=2)
+        self.assertGreater(pace.rest(29450, 260.0), 150)            # haengt: Restzeit waechst
+        self.assertEqual(pace.rest(10, 200.0), 0)
+
+    def test_job_reports_files_and_time_left_only_for_music(self):
+        job, seen = fb.Job(), []
+
+        def work(progress, _cancelled):
+            progress("tracktab", 5, 10)
+            seen.append(job.snapshot())
+            progress("music", 0, 100, (0, 4))
+            job._pace.begin -= 20
+            job._pace.marks[0] = (job._pace.marks[0][0] - 20, 0)
+            progress("music", 50, 100, (2, 4))
+            seen.append(job.snapshot())
+            progress("verify", 0, 0)
+            seen.append(job.snapshot())
+        job.start("verify", work, self.cfg)
+        job._thread.join(10)
+        self.assertEqual([(s["files"], s["rest"]) for s in seen], [(None, None), ((2, 4), 20), (None, None)])
+        json.dumps(seen)
 
     # ── Plaene ────────────────────────────────────────────────────────────
     def test_plans_keep_their_own_state(self):
@@ -550,7 +742,7 @@ class FullBackup(unittest.TestCase):
         config._migrate_backup_plan(cfg)
         self.assertEqual(fb.plans(cfg), [{
             "id": "bp_1", "name": "Alt", "folder": "/Volumes/Alt/Backup", "interval": "weekly", "keep": 5,
-            "rekordbox": False, "music": True, "training": False}])
+            "weekday": -1, "time": "", "rekordbox": False, "music": True, "training": False}])
         self.assertEqual(list(cfg), ["fullbackup_plans"])
         fb._state_path(self.cfg).write_text(json.dumps({"machine_id": "m", "last_ok": 5.0, "retry_at": 0}))
         state = fb.load_state(fb.plan_cfg({**self.cfg, **cfg}, "bp_1"))

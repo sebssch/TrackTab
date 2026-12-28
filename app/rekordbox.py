@@ -29,6 +29,7 @@ from . import config as cfgmod
 from . import errlog
 from . import media
 from . import phrasefit
+from . import rbsmart
 from . import tags as tags_mod
 
 _BACKUP_PREFIX = "rekordbox-master-"
@@ -2323,6 +2324,19 @@ def _get_or_create_genre(db, name: str):
     return _live_by_name(db, db.get_genre, name) or db.add_genre(name=name)
 
 
+def _get_or_create_label(db, name: str):
+    return _live_by_name(db, db.get_label, name) or db.add_label(name=name)
+
+
+def _row_text(row, key: str) -> str:
+    """Textspalte einer Zeile. '' auch, wenn die Zeile sie nicht traegt (manche
+    Aufrufer reichen nur einen Teil der Spalten durch)."""
+    try:
+        return (row[key] or "").strip()
+    except (KeyError, IndexError):
+        return ""
+
+
 def _get_or_create_album(db, name: str, artist_id: str | None):
     album = _live_by_name(db, db.get_album, name)
     if album is not None:
@@ -2365,9 +2379,9 @@ def _get_or_create_key(db, name: str):
 # lesen -- server.py uebergibt nur Pfade, die schon eine 'files'-Zeile haben
 # (_known_file()-Pruefung vor dem Aufruf), unsere Tags sind also bereits
 # vorhanden und aktuell.
-# Interpret/Komponist/Album/Genre sind in Rekordbox eigene Tabellen
-# (DjmdArtist/DjmdAlbum/DjmdGenre -- Komponist zeigt wie Interpret auf
-# DjmdArtist), auf die DjmdContent nur per ID verweist -- ein gleichnamiger
+# Interpret/Komponist/Remixer/Album/Genre/Label sind in Rekordbox eigene Tabellen
+# (DjmdArtist/DjmdAlbum/DjmdGenre/DjmdLabel -- Komponist und Remixer zeigen wie
+# Interpret auf DjmdArtist), auf die DjmdContent nur per ID verweist -- ein gleichnamiger
 # Eintrag muss wiederverwendet werden (sonst legt jeder Track mit z.B. dem
 # Interpreten "Foo" einen eigenen Doppelgaenger an und Rekordbox'
 # Interpreten-Browser zerfaellt in lauter Einzeltracks). Der Abgleich ist
@@ -2413,12 +2427,23 @@ def _content_tag_kwargs(db, row, with_key: bool = True) -> dict:
     composer_name = (row["composer"] or "").strip()
     if composer_name:
         kwargs["ComposerID"] = _get_or_create_artist(db, composer_name).ID
+    remixer_name = _row_text(row, "remixer")
+    if remixer_name:
+        kwargs["RemixerID"] = _get_or_create_artist(db, remixer_name).ID
+    label_name = _row_text(row, "label")
+    if label_name:
+        kwargs["LabelID"] = _get_or_create_label(db, label_name).ID
     comment = (row["comment"] or "").strip()
     if comment and not tags_mod.is_junk_comment(comment):
         kwargs["Commnt"] = comment
     year = row["year"]
     if year:
         kwargs["ReleaseYear"] = year
+    # Sterne: nur, wenn der Aufrufer sie mitgibt (server._tag_rows(), ratings.outgoing()).
+    # 0 heisst hier wirklich leeren.
+    rating = row.get("rating") if isinstance(row, dict) else None
+    if rating is not None:
+        kwargs["Rating"] = int(rating)
     # Tonart (KeyID): nur beim ERSTEN Anlegen eines Tracks -- bestehende
     # Rekordbox-Zeilen behalten ihren Wert (with_key=False in
     # update_relocated_tracks()), Rekordbox liest ihn dort bei Bedarf selbst
@@ -2435,7 +2460,7 @@ def _content_tag_kwargs(db, row, with_key: bool = True) -> dict:
 # BPM und Tonart bewusst nicht: das Tempo gehoert zum Beatgrid (kommt aus der Analyse),
 # die Tonart liest Rekordbox selbst. Verglichen wird nur, was TrackTab wirklich hat
 # (leere Felder schreibt _content_tag_kwargs() ebenfalls nie).
-TAG_FIELDS = ("title", "artist", "album", "genre", "composer", "year", "comment", "key", "bpm")
+TAG_FIELDS = ("title", "artist", "album", "genre", "composer", "remixer", "label", "year", "comment", "key", "bpm")
 # BPM-Abweichungen darunter zaehlen nicht (dieselbe Grenze wie die rote BPM in der Liste):
 # Rekordbox' Analyse liefert oft 127,99 statt der 128 aus dem Tag.
 _BPM_TOLERANCE = 0.05
@@ -2455,6 +2480,7 @@ def _tag_norm(value) -> str:
 def _tag_wanted(row) -> dict:
     """Die Werte aus TrackTabs Zeile, die nach Rekordbox gehen wuerden."""
     out = {f: _tag_norm(row[f]) for f in ("title", "artist", "album", "genre", "composer")}
+    out.update({f: _tag_norm(_row_text(row, f)) for f in ("remixer", "label")})
     comment = _tag_norm(row["comment"])
     out["comment"] = "" if tags_mod.is_junk_comment(comment) else comment
     out["year"] = str(row["year"]) if row["year"] else ""
@@ -2478,6 +2504,7 @@ def _rb_tag_values() -> dict:
         artists = {a.ID: a.Name for a in db.get_artist() if _live(a)}
         albums = {a.ID: a.Name for a in db.get_album() if _live(a)}
         genres = {g.ID: g.Name for g in db.get_genre() if _live(g)}
+        labels = {x.ID: x.Name for x in db.get_label() if _live(x)}
         keys = {k.ID: k.ScaleName for k in db.get_key() if _live(k)}
         # My Tags je Track und Spalte (Namen kleingeschrieben), fuer tag_diff_map().
         my_cats: dict = {}
@@ -2494,6 +2521,14 @@ def _rb_tag_values() -> dict:
             hit = my_tags.get(str(s.MyTagID)) if _live(s) else None
             if hit and hit[0] in my_cats:
                 song_tags.setdefault(str(s.ContentID), {}).setdefault(my_cats[hit[0]], {})[hit[1]] = hit[2]
+        # Letztes Datum je Track aus dem Verlauf (DateCreated ist Text, siehe
+        # read_history_plays()).
+        dates = {str(h.ID): str(h.DateCreated or "")[:10] for h in db.get_history() if _live(h)}
+        last_played: dict = {}
+        for s in db.get_history_songs():
+            day = dates.get(str(s.HistoryID)) if _live(s) else ""
+            if day and day > last_played.get(str(s.ContentID), ""):
+                last_played[str(s.ContentID)] = day
         out: dict = {}
         stamps: dict = {}
         vstamps: dict = {}
@@ -2510,9 +2545,12 @@ def _rb_tag_values() -> dict:
             out[path] = {"title": _tag_norm(c.Title), "artist": _tag_norm(artists.get(c.ArtistID)),
                          "album": _tag_norm(albums.get(c.AlbumID)), "genre": _tag_norm(genres.get(c.GenreID)),
                          "composer": _tag_norm(artists.get(c.ComposerID)), "comment": _tag_norm(c.Commnt),
+                         "remixer": _tag_norm(artists.get(c.RemixerID)), "label": _tag_norm(labels.get(c.LabelID)),
                          "year": str(c.ReleaseYear) if c.ReleaseYear else "",
                          "key": tags_mod.normalize_key(keys.get(c.KeyID) or ""),
                          "bpm": (c.BPM or 0) / 100,
+                         "rating": min(5, max(0, _int_or_zero(c.Rating))),
+                         "plays": _int_or_zero(c.DJPlayCount), "last_played": last_played.get(str(c.ID), ""),
                          "mytags": song_tags.get(str(c.ID), {})}
         return out, (stamps, vstamps, anlz_times, set(my_cats.values()))
 
@@ -2537,6 +2575,32 @@ def mytag_values(category: str) -> dict | None:
     if cat not in (_rb_tags_cache.get("mytag_categories") or set()):
         return None
     return {p: dict((v.get("mytags") or {}).get(cat, {})) for p, v in have.items()}
+
+
+def ratings() -> dict | None:
+    """{pfad: Sterne} aller lebenden Tracks (0 = keine), derselbe Durchlauf wie
+    _rb_tag_values(). None = Rekordbox nicht lesbar."""
+    have = _rb_tag_values()
+    return {p: v["rating"] for p, v in have.items()} if have else None
+
+
+def play_info() -> tuple:
+    """(Stand der master.db, {pfad: (Plays, zuletzt gespielt als Unix-Zeit)}) der in
+    Rekordbox gespielten Tracks. Nur gelesen (Nutzervorgabe), nie geschrieben.
+    (None, None) = nicht lesbar."""
+    import time
+    have = _rb_tag_values()
+    if not have:
+        return None, None
+
+    def noon(day: str) -> float:
+        # Mittags statt Mitternacht: bleibt in jeder Zeitzone derselbe Tag.
+        try:
+            return time.mktime(time.strptime(day + " 12", "%Y-%m-%d %H"))
+        except (ValueError, OverflowError):
+            return 0.0
+    return _rb_tags_cache.get("stamp"), {p: (v["plays"], noon(v["last_played"]) if v["last_played"] else 0.0)
+                                         for p, v in have.items() if v["plays"] or v["last_played"]}
 
 
 def track_stamps() -> dict:
@@ -2575,7 +2639,7 @@ def tag_diff_map(rows: dict) -> dict:
     rows: Pfad -> Zeile mit TAG_FIELDS. Nur Tracks in der Sammlung.
     Traegt die Zeile "mytags" (Namensliste) und "mytag_category" (server._tag_rows(),
     nur bei eingeschalteter Einstellung), zaehlt eine abweichende My-Tag-Spalte als
-    Feld "mytags" -- Gross/Klein egal, Reihenfolge egal. Gibt es die Spalte in
+    Feld "mytags"; "rating" (nur wo TrackTabs Sterne nach Rekordbox gehoeren) ebenso -- Gross/Klein egal, Reihenfolge egal. Gibt es die Spalte in
     Rekordbox nicht, wird nicht verglichen (sonst bliebe die Abweichung fuer immer)."""
     have = _rb_tag_values()
     categories = _rb_tags_cache.get("mytag_categories") or set()
@@ -2588,6 +2652,9 @@ def tag_diff_map(rows: dict) -> dict:
             abs(mine[f] - theirs[f]) >= _BPM_TOLERANCE if f == "bpm" else mine[f] != theirs[f])]
         if "bpm" in diff and bpm_half_double(mine["bpm"], theirs["bpm"]):
             diff[diff.index("bpm")] = "bpm_half"
+        rating = row.get("rating") if isinstance(row, dict) else None
+        if rating is not None and rating != theirs.get("rating", 0):
+            diff.append("rating")
         names = row.get("mytags") if isinstance(row, dict) else None
         category = str((row.get("mytag_category") if isinstance(row, dict) else "") or "").strip().casefold()
         if names is not None and category in categories:
@@ -2858,17 +2925,19 @@ def _smart_count(db, node) -> int | None:
     Playlists in 0,3 s. None, wenn sich die Regel nicht auswerten laesst --
     der Baum zeigt dann keine Zahl statt einer falschen.
     """
-    from sqlalchemy import func, or_
-    from pyrekordbox.masterdb.models import DjmdContent
     try:
-        return int(_smart_contents(db, node)
-                   .filter(or_(DjmdContent.rb_local_deleted == 0,
-                               DjmdContent.rb_local_deleted.is_(None)))
-                   .with_entities(func.count(DjmdContent.ID)).scalar() or 0)
+        return _count_live(_smart_contents(db, node))
     except Exception as exc:                               # noqa: BLE001
         if _is_stale_cache_error(exc):
             raise
         return None
+
+
+def _count_live(query) -> int:
+    from sqlalchemy import func, or_
+    from pyrekordbox.masterdb.models import DjmdContent
+    return int(query.filter(or_(DjmdContent.rb_local_deleted == 0, DjmdContent.rb_local_deleted.is_(None)))
+               .with_entities(func.count(DjmdContent.ID)).scalar() or 0)
 
 
 def _smart_contents(db, node):
@@ -2880,15 +2949,46 @@ def _smart_contents(db, node):
     Monaten" = Datum > heute minus 6 Monate) und laufen dann ueber den
     normalen GREATER/LESS-Zweig der Bibliothek.
     """
+    return _smart_query(db, node.SmartList)
+
+
+def _smart_query(db, xml: str):
+    """Tracks, die ein Regelwerk trifft (auch geloeschte Zeilen, siehe _smart_contents())."""
     from datetime import datetime
     from dateutil.relativedelta import relativedelta
-    from pyrekordbox.masterdb.smartlist import Operator, SmartList
+    from sqlalchemy import and_, func, or_
+    from pyrekordbox.masterdb.smartlist import PROPERTY_COLUMN_MAP, LogicalOperator, Operator, SmartList
     from pyrekordbox.masterdb.models import DjmdContent
 
     sl = SmartList()
-    sl.parse(node.SmartList)
+    sl.parse(xml)
     now = datetime.now()
-    for cond in sl.conditions:
+    own = []
+    for cond in list(sl.conditions):
+        if cond.property in ("rating", "counter", "grouping"):
+            # Nie gesetzt steht dort als NULL, gemeint ist 0 (kein Stern, nie gespielt, keine Farbe).
+            text = cond.property == "grouping"
+            column = func.coalesce(getattr(DjmdContent, PROPERTY_COLUMN_MAP[cond.property]), "0" if text else 0)
+            left = cond.value_left if text else int(cond.value_left)
+            own.append(column.between(left, int(cond.value_right)) if cond.operator == Operator.IN_RANGE
+                       else column == left if cond.operator == Operator.EQUAL
+                       else column != left if cond.operator == Operator.NOT_EQUAL
+                       else column > left if cond.operator == Operator.GREATER else column < left)
+            sl.conditions.remove(cond)
+            continue
+        if cond.property in ("stockDate", "dateReleased") and cond.operator in (
+                Operator.EQUAL, Operator.NOT_EQUAL, Operator.IN_RANGE, Operator.GREATER, Operator.LESS):
+            # Die Spalte ist Text (JJJJ-MM-TT). pyrekordbox vergleicht sie mit einem
+            # Zeitpunkt ("... 00:00:00"): "ist" traefe nie, "zwischen" liesse den ersten Tag aus,
+            # "vor" zaehlte den Tag selbst mit.
+            column = getattr(DjmdContent, PROPERTY_COLUMN_MAP[cond.property])
+            own.append(column.between(cond.value_left, cond.value_right) if cond.operator == Operator.IN_RANGE
+                       else column == cond.value_left if cond.operator == Operator.EQUAL
+                       else column != cond.value_left if cond.operator == Operator.NOT_EQUAL
+                       else column > cond.value_left if cond.operator == Operator.GREATER
+                       else column < cond.value_left)
+            sl.conditions.remove(cond)
+            continue
         if cond.operator not in (Operator.IN_LAST, Operator.NOT_IN_LAST):
             continue
         n = int(cond.value_left)
@@ -2904,7 +3004,11 @@ def _smart_contents(db, node):
                             else Operator.LESS)
         cond.unit = ""
         cond.value_left = t0.strftime("%Y-%m-%d")
-    return db.query(DjmdContent).filter(sl.filter_clause())
+    if not own:
+        return db.query(DjmdContent).filter(sl.filter_clause())
+    if sl.conditions:
+        own.append(sl.filter_clause())
+    return db.query(DjmdContent).filter((and_ if sl.logical_operator == LogicalOperator.ALL else or_)(*own))
 
 
 def playlist_tracks(playlist_id: str) -> list[dict]:
@@ -3365,7 +3469,7 @@ def _renumber_siblings(db, parent_id: str, now, nodes: list | None = None) -> No
 
 def create_playlist(name: str, parent_id: str | None = None, folder: bool = False) -> dict:
     """Legt eine normale Playlist oder einen Ordner an, am Ende der Ebene (oberste
-    Ebene oder Ordner 'parent_id'). Smart Playlists legt TrackTab nicht an.
+    Ebene oder Ordner 'parent_id'). Smart Playlists: create_smart_playlist().
     Liefert {"id", "name", "kind"}."""
     name = str(name or "").strip()
     if not name:
@@ -3384,6 +3488,99 @@ def create_playlist(name: str, parent_id: str | None = None, folder: bool = Fals
         db.commit()
         return {"id": str(node.ID), "name": node.Name or name,
                 "kind": "folder" if folder else "playlist"}
+
+    return _with_malformed_retry(pyrekordbox_mod, _run)
+
+
+def smart_rules(node_id: str) -> dict:
+    """Regelwerk einer Smart Playlist (rbsmart.parse()), nur lesend."""
+    return _query_cached(_import_pyrekordbox(), lambda db: rbsmart.parse(_smart_node(db, node_id).SmartList))
+
+
+def smart_options() -> dict:
+    """Werte fuer den Regel-Editor, wie Rekordbox sie selbst fuehrt: Tonarten in seiner
+    Schreibweise ("8A" oder "Am"), My Tags mit Spalte und Farben mit ihren (in Rekordbox
+    aenderbaren) Namen. Nur lesend."""
+    def _query(db):
+        used = {c.KeyID for c in db.get_content() if _live(c) and c.KeyID}
+        keys = {k.ScaleName for k in db.get_key() if _live(k) and k.ID in used and k.ScaleName}
+        tags = [r for r in db.get_my_tag() if _live(r) and (r.Name or "").strip()]
+        groups = {str(r.ID): r for r in tags if r.Attribute == _RB_MYTAG_CATEGORY}
+        order = lambda r: (r.Seq if r.Seq is not None else 1 << 30, r.Name)     # noqa: E731
+        found = [r for r in tags if r.Attribute == _RB_MYTAG_TAG and str(r.ParentID) in groups]
+        found.sort(key=lambda r: (*order(groups[str(r.ParentID)]), *order(r)))
+        return {"keys": sorted(keys, key=lambda k: [int(p) if p.isdigit() else -1 for p in re.findall(r"\d+", k)] + [k]
+                               if k[:1].isdigit() else [1 << 30, k]),
+                "mytags": [{"id": str(r.ID), "name": r.Name.strip(), "group": groups[str(r.ParentID)].Name or ""}
+                           for r in found],
+                "colors": [{"id": str(c.ID), "name": (c.Commnt or "").strip() or str(c.ID)}
+                           for c in sorted(db.get_color(), key=lambda c: c.SortKey or 0) if _live(c)]}
+
+    return _query_cached(_import_pyrekordbox(), _query)
+
+
+def smart_match_count(rules: dict) -> int | None:
+    """Wie viele Tracks der Sammlung trifft dieses (gepruefte) Regelwerk? Nur lesend.
+    None bei Regeln, deren Werteformat nicht belegt ist (rbsmart.UNCONFIRMED)."""
+    if any(c["prop"] in rbsmart.UNCONFIRMED for c in rules["conditions"]):
+        return None
+    xml = rbsmart.build(rules, 0)
+    return _query_cached(_import_pyrekordbox(), lambda db: _count_live(_smart_query(db, xml)))
+
+
+def _smart_node(db, node_id: str):
+    node = _node_by_id(db, node_id)
+    if node.Attribute != _RB_SMART:
+        raise PlaylistNotFound(f"„{node.Name}“ ist in Rekordbox keine Smart Playlist.")
+    return node
+
+
+def create_smart_playlist(name: str, parent_id: str | None, rules: dict) -> dict:
+    """Legt eine Smart Playlist am Ende der Ebene an. Den Inhalt berechnet Rekordbox
+    selbst aus den Regeln (rbsmart.clean()). Liefert {"id", "name", "kind"}."""
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("Kein Name angegeben.")
+    rules = rbsmart.clean(rules)
+    _check_writable()
+    pyrekordbox_mod = _import_pyrekordbox()
+
+    def _run(db):
+        import datetime
+        from pyrekordbox.masterdb.smartlist import SmartList
+        parent = _parent_folder(db, parent_id)
+        node = db.create_smart_playlist(name, SmartList(), parent=parent)
+        node.SmartList = rbsmart.build(rules, node.ID)
+        db.flush()
+        _renumber_siblings(db, parent.ID if parent is not None else "root", datetime.datetime.now())
+        db.commit()
+        return {"id": str(node.ID), "name": node.Name or name, "kind": "smart"}
+
+    return _with_malformed_retry(pyrekordbox_mod, _run)
+
+
+def set_smart_rules(node_id: str, rules: dict, base: dict) -> dict:
+    """Ersetzt die Regeln einer Smart Playlist. base: Regelwerk, von dem die Aenderung
+    ausging; steht dort inzwischen ein anderes, PlaylistChanged statt es zu ueberschreiben.
+    Liefert {"id", "name"}."""
+    base = rbsmart.shape(base)
+    rules = rbsmart.clean(rules, base)
+    _check_writable()
+    pyrekordbox_mod = _import_pyrekordbox()
+
+    def _run(db):
+        import datetime
+        node = _smart_node(db, node_id)
+        now_there = rbsmart.shape(rbsmart.parse(node.SmartList))
+        if now_there != rules:
+            if now_there != base:
+                raise PlaylistChanged(f"Die Regeln von „{node.Name}“ wurden in Rekordbox inzwischen geändert.")
+            node.SmartList = rbsmart.build(rules, node.ID, node.SmartList)
+            # Wie rename_playlist() in pyrekordbox: das Datum zaehlt die USN nicht hoch.
+            with db.registry.disabled():
+                node.updated_at = datetime.datetime.now()
+            db.commit()
+        return {"id": str(node.ID), "name": node.Name or ""}
 
     return _with_malformed_retry(pyrekordbox_mod, _run)
 
@@ -3455,8 +3652,7 @@ def _smart_rules_for(xml: str, playlist_id) -> str:
     umgeschrieben. Rekordbox fuehrt sie dort als int32 mit Vorzeichen (an echtem Material
     abgelesen); pyrekordbox zieht immer 2**32 ab, bei den 28-Bit-IDs, die es selbst
     vergibt, stets falsch."""
-    signed = (int(playlist_id) + 2**31) % 2**32 - 2**31
-    return re.sub(r'(<NODE\b[^>]*?\bId=")-?\d+', rf"\g<1>{signed}", xml, count=1)
+    return re.sub(r'(<NODE\b[^>]*?\bId=")-?\d+', rf"\g<1>{rbsmart.signed_id(playlist_id)}", xml, count=1)
 
 
 def _copy_node(db, src, name: str, parent, now, ids: dict[str, str]):
@@ -3750,6 +3946,8 @@ _REPLACE_MOVE_TABLES = ("DjmdSongPlaylist", "DjmdSongMyTag", "DjmdSongHistory", 
 # Einzelwerte, die der neue Eintrag vom alten uebernimmt (Bewertung, Farbe, Zaehler, ...).
 _REPLACE_COPY_COLUMNS = ("Rating", "ColorID", "DJPlayCount", "HotCueAutoLoad",
                          "LabelID", "OrgArtistID", "RemixerID", "DJComment", "StockDate")
+# Davon schreibt _content_tag_kwargs() diese selbst: der alte Wert gilt nur, wo TrackTab keinen hat.
+_REPLACE_OWN_FIRST = ("LabelID", "RemixerID")
 
 
 def replace_track(old_id, path: str, row, cues: list[dict] | None, *,
@@ -3808,8 +4006,9 @@ def replace_track(old_id, path: str, row, cues: list[dict] | None, *,
             db.session.expunge(content)
             content = _live_by_id(db, new_id)
             for col, value in copied.items():
-                if value is not None:
-                    setattr(content, col, value)
+                if value is None or (col in _REPLACE_OWN_FIRST and getattr(content, col)):
+                    continue
+                setattr(content, col, value)
             moved = {}
             for table, rows in moving.items():
                 _touch(db, rows, now, ContentID=str(content.ID))

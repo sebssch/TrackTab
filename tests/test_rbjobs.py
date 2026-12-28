@@ -59,6 +59,39 @@ class Jobs(unittest.TestCase):
         return rbjobs.step(lambda: db.connect(self.cfg), threading.Lock(), self.push, self.write,
                            lambda p: None if p in self.missing else db.row_for_path(self.conn, p), skip)
 
+    @staticmethod
+    def rules(genre):
+        return {"match": "all", "conditions": [{"prop": "genre", "op": 8, "unit": "", "left": genre, "right": ""}]}
+
+    def test_smart_playlist_vormerken_und_uebertragen(self):
+        one, two, three = self.rules("House"), self.rules("Techno"), self.rules("Trance")
+        self.queue(op="create", name="Neu", tmp_id="tmp-1", rules=one)
+        jobs = db.rekordbox_jobs(self.conn)
+        self.assertEqual(rbjobs.smart_rules("tmp-1", jobs), one)
+        self.queue(op="duplicate", id="tmp-1", name="Kopie", tmp_id="tmp-2")
+        self.queue(op="rules", id="tmp-1", node_name="Neu", rules=two, base=one)
+        jobs = db.rekordbox_jobs(self.conn)
+        self.assertEqual(rbjobs.smart_rules("tmp-1", jobs), two)
+        self.assertEqual(rbjobs.smart_rules("tmp-2", jobs), one, "Kopie vor der Aenderung")
+        with mock.patch.object(rekordbox, "create_smart_playlist", return_value={"id": "77", "name": "Neu"}) as make, \
+                mock.patch.object(rekordbox, "set_smart_rules", return_value={"id": "77", "name": "Neu"}) as put:
+            while self.step()["left"]:
+                pass
+        make.assert_called_once_with("Neu", None, one)
+        put.assert_called_once_with("77", two, one)
+        self.assertFalse(self.rb["create_playlist"].called)
+        # Verwerfen: die spaetere Aenderung geht wieder vom Stand davor aus.
+        first = self.queue(op="rules", id="5", node_name="S", rules=two, base=one)
+        self.queue(op="rules", id="5", node_name="S", rules=three, base=two)
+        db.rekordbox_jobs_discard(self.conn, [first])
+        self.assertEqual([(j["base"], j["rules"]) for j in db.rekordbox_jobs(self.conn)], [(one, three)])
+
+    def test_ungueltige_regeln_werden_nicht_vorgemerkt(self):
+        with self.assertRaises(ValueError):
+            self.queue(op="create", name="Neu", tmp_id="tmp-1", rules=self.rules(""))
+        with self.assertRaises(ValueError):
+            self.queue(op="rules", id="5", rules=self.rules("House"))
+
     def test_kopie_wartet_auch_fuer_den_inhalt_ihres_ordners(self):
         self.nodes += [{"id": "1", "name": "Sets", "parent": None, "kind": "folder"},
                        {"id": "2", "name": "Tief", "parent": "1", "kind": "playlist"},
@@ -135,6 +168,22 @@ class Jobs(unittest.TestCase):
         self.nodes.append({"id": "42", "name": "Neu", "parent": None, "kind": "playlist"})   # vom Nutzer
         self.rb["create_playlist"].side_effect = lambda n, parent, folder: {"id": "77", "name": n}
         self.assertEqual(self.step()["result"]["id"], "77")
+
+    def test_uebernommen_wird_nur_dieselbe_art(self):
+        one = self.rules("House")
+        for number, (there, extra) in enumerate((("playlist", {"rules": one}), ("smart", {}), ("smart", {"folder": True}))):
+            self.nodes[1:] = [{"id": "42", "name": "Neu", "parent": None, "kind": there}]
+            db.rekordbox_job_mark(self.conn, self.queue(op="create", name="Neu", tmp_id=f"tmp-{number}", **extra), 1.0)
+            self.rb["create_playlist"].side_effect = lambda n, parent, folder: {"id": "77", "name": n}
+            with mock.patch.object(rekordbox, "create_smart_playlist", return_value={"id": "77", "name": "Neu"}):
+                self.assertEqual(self.step()["result"]["id"], "77", (there, extra))
+        # Kopie einer Smart Playlist: eine Playlist gleichen Namens ist sie nicht, eine Smart Playlist schon.
+        for kind, want in (("playlist", "77"), ("smart", "42")):
+            self.nodes[:] = [{"id": "6", "name": "Regeln", "parent": None, "kind": "smart"},
+                             {"id": "42", "name": "Kopie", "parent": None, "kind": kind}]
+            db.rekordbox_job_mark(self.conn, self.queue(op="duplicate", id="6", name="Kopie", tmp_id=f"tmp-{kind}"), 1.0)
+            with mock.patch.object(rekordbox, "duplicate_playlist", return_value={"id": "77", "name": "Kopie", "ids": {}}):
+                self.assertEqual(self.step()["result"]["id"], want)
 
     def test_abbruch_vor_dem_schreiben_uebernimmt_keine_fremde(self):
         self.nodes.append({"id": "42", "name": "Neu", "parent": None, "kind": "playlist"})

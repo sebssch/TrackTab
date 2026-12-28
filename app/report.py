@@ -142,6 +142,8 @@ def _compact(r, gm: dict, marks: tuple, min_p: float, off_codes) -> dict:
         "al": r["album"] or "",
         "aa": r["album_artist"] or "",
         "cp": r["composer"] or "",
+        "rx": r["remixer"] or "",
+        "lb": r["label"] or "",
         "ge": r["genre"] or "",
         "yr": int(r["year"] or 0),
         "bp": round(r["bpm"] or 0.0, 1),
@@ -446,7 +448,7 @@ def build_all(conn, cfg: dict, exports: bool = False) -> dict:
 
 
 # Aus diesen Dateien backt _template() den Report zusammen.
-_UI_FILES = ("index.html", "app.css", "app.js", "generator.js", "dj.js", "replace.js", "backup.js", "i18n/de.js", "i18n/en.js",
+_UI_FILES = ("index.html", "app.css", "app.js", "generator.js", "dj.js", "replace.js", "backup.js", "rbsmart.js", "rating.js", "i18n/de.js", "i18n/en.js",
              "lucide-icons.js")
 
 
@@ -514,11 +516,11 @@ def _template() -> bytes:
     ui = cfgmod.webui_dir()
     # Alle Skripte laufen in EINEM <script>. i18n und das Lucide-Icon-Lexikon VOR app.js:
     # app.js liest I18N_DE/I18N_EN und LUCIDE_ICONS beim Laden aus. Danach Playlist-Generator,
-    # DJ-Editor, Suchen & Ersetzen sowie Backup und Umzug: sie nutzen die Helfer von app.js
+    # DJ-Editor, Suchen & Ersetzen, Backup und Umzug sowie Rekordbox-Regeln: sie nutzen die Helfer von app.js
     # (t(), keyBubble(), playlistApi(), ...), und app.js ruft ihre Funktionen erst bei Bedarf
     # auf (Funktionsdeklarationen sind im ganzen Skript bekannt).
     scripts = ("i18n/de.js", "i18n/en.js", "lucide-icons.js", "app.js", "generator.js", "dj.js",
-               "replace.js", "backup.js")
+               "replace.js", "backup.js", "rbsmart.js", "rating.js")
     html = (ui / "index.html").read_bytes()
     html = html.replace(b"<!--__CSS__-->", (ui / "app.css").read_bytes())
     html = html.replace(b"<!--__JS__-->", b"\n".join((ui / name).read_bytes() for name in scripts))

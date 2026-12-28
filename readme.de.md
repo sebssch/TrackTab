@@ -198,7 +198,7 @@ Direktes Umkodieren auf die gemessene Bitrate oder manuelles Eingeben der gewün
 
 *Wichtig: Das Ergebnis ist eine Prüfliste, kein Urteil. Ein niedriger Cutoff kann auch von einem bandbegrenzten Master, einem Vinyl-Rip oder einer alten Aufnahme stammen.*
 
-→ [Details im Handbuch](manual.de.md#ist-die-bitrate-korrekt) · [Screenshot: Prüfliste](docs/009-pruefliste-tracks.png) · [Screenshot: Bitrate korrigieren](docs/018-bitrate-korrigieren.png) · [Screenshot: Spektrogramm](docs/042-pruefliste-spectrum.png)
+→ [Details im Handbuch](manual.de.md#ist-die-bitrate-korrekt) · [Screenshot: Prüfliste](docs/002-bearbeiten-view.png) · [Screenshot: Bitrate korrigieren](docs/018-bitrate-korrigieren.png) · [Screenshot: Spektrogramm](docs/042-pruefliste-spectrum.png)
 
 </details>
 
@@ -207,7 +207,7 @@ Direktes Umkodieren auf die gemessene Bitrate oder manuelles Eingeben der gewün
 
 Zeigt pro Track, ob er schon in Music.app bzw. [Rekordbox](https://rekordbox.com/de/) liegt. Abgeglichen wird über das „…“-Menü des jeweiligen Asts im Seitenbaum: „Mit Music.app abgleichen“ räumt Einträge ohne Datei und doppelte Einträge auf, „Mit Rekordbox abgleichen“ liest Sammlung, Beatgrid, Phrasen und Cues (nur lesend). Benennt Music.app eine Datei nach einer Tag-Änderung um, zieht TrackTab den Pfad in TrackTab und Rekordbox nach. Geschrieben wird gesammelt über „Nach Rekordbox schreiben …“: vorgemerkte Änderungen, abweichende Metadaten und verschobene Dateien.
 
-→ [Rekordbox abgleichen](manual.de.md#rekordbox-abgleichen) · [Music.app abgleichen](manual.de.md#musicapp-abgleichen) · [Screenshot](docs/010-rekordbox-scan.png)
+→ [Rekordbox abgleichen](manual.de.md#rekordbox-abgleichen) · [Music.app abgleichen](manual.de.md#musicapp-abgleichen) · [Screenshot](docs/034-rekordbox-schreiben.png)
 
 </details>
 

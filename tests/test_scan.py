@@ -1,11 +1,15 @@
 """Scan-Lauf: Fehler werden gemeldet statt verschluckt, Nacharbeit bleibt sichtbar."""
+import shutil
+import subprocess
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-from app import config, db, errlog, jobs, scanner, server
+from app import analyzer, config, db, errlog, jobs, loudness, media, scanner, server, spectral
+from tests import BASE
 from tests.test_store import add_track
 
 
@@ -151,6 +155,106 @@ class AnalysisErrors(unittest.TestCase):
         self.assertEqual(result["genremood_failed"], 1)
         self.assertEqual(result["analysis_errors"], [{"path": path, "error": "Genre & Stimmung: kaputt"}])
         log.assert_called_once()
+
+
+class TagOnlyChange(unittest.TestCase):
+    """Schreibt ein anderes Programm nur Tags, gelten Cutoff und Lautheit weiter."""
+
+    MEASURED = ("cutoff_hz", "raw_cutoff_hz", "steepness_db", "plateau_db", "edge_segments", "is_brickwall",
+                "at_nyquist", "gated_blocks", "total_blocks", "spectrum", "measured_kbps", "declared_class",
+                "class_steps", "verdict", "confidence", "reasons", "integrated_lufs", "true_peak_dbtp", "lra_lu")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.masters = []
+        for seed in (1, 2):
+            out = BASE / f"tagonly-{seed}.mp3"
+            subprocess.run([media.ffmpeg_path(), "-v", "error", "-y", "-f", "lavfi", "-i",
+                            f"anoisesrc=color=pink:seed={seed}:duration=12", "-b:a", "128k", str(out)],
+                           check=True, timeout=30)
+            cls.masters.append(out)
+
+    def setUp(self):
+        self.cfg = {**config.load(), "min_duration_s": 5.0, "cover_auto_fill": False, "comment_auto": False}
+        self.conn = db.connect(self.cfg)
+        self.addCleanup(self.conn.close)
+        for table in ("files", "phrases"):
+            self.conn.execute(f"DELETE FROM {table}")
+        self.conn.commit()
+        self.folder = BASE / "library" / "tagonly"
+        self.folder.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.path = self.folder / "track.mp3"
+        shutil.copy(self.masters[0], self.path)
+        self.scan()
+        self.before = self.row()
+        self.assertGreater(self.before["cutoff_hz"], 0)
+        self.assertLess(self.before["integrated_lufs"], 0)
+
+    def scan(self, **kwargs):
+        """(Ergebnis, Cutoff-Messungen, Lautheits-Messungen)"""
+        with mock.patch.object(jobs, "ProcessPoolExecutor", ThreadPoolExecutor), \
+                mock.patch.object(spectral, "analyse", wraps=spectral.analyse) as cut, \
+                mock.patch.object(loudness, "analyse", wraps=loudness.analyse) as loud:
+            result = jobs.run_scan(self.cfg, paths=[str(self.folder)], **kwargs)
+        return result, cut.call_count, loud.call_count
+
+    def row(self):
+        return dict(self.conn.execute("SELECT * FROM files WHERE path = ?", (str(self.path),)).fetchone())
+
+    def retag(self, title="Neuer Titel"):
+        from mutagen.id3 import ID3, TIT2
+        tags = ID3(self.path)
+        tags.add(TIT2(encoding=3, text=title + " " * 5000))
+        tags.save(self.path)
+
+    def assert_kept(self):
+        after = self.row()
+        self.assertEqual({k: after[k] for k in self.MEASURED}, {k: self.before[k] for k in self.MEASURED})
+        self.assertEqual(after["size"], self.path.stat().st_size)
+        self.assertTrue(after["title"].startswith("Neuer Titel"))
+
+    def test_measurement_is_kept(self):
+        self.retag()
+        result, cut, loud = self.scan()
+        self.assertEqual((result["todo"], result["reused"], cut, loud), (1, 1, 0, 0))
+        self.assert_kept()
+        self.assertEqual(self.scan()[0]["todo"], 0)
+
+    def test_switched_off_measurements_are_not_lost(self):
+        self.retag()
+        _result, cut, loud = self.scan(skip_spectral=True, skip_loudness=True)
+        self.assertEqual((cut, loud), (0, 0))
+        self.assert_kept()
+
+    def test_other_audio_is_measured(self):
+        shutil.copy(self.masters[1], self.path)
+        self.retag()
+        result, cut, loud = self.scan()
+        self.assertEqual((result["reused"], result["replaced"], cut, loud), (0, 1, 1, 1))
+
+    def test_full_scan_always_measures(self):
+        self.retag()
+        result, cut, loud = self.scan(force=True)
+        self.assertEqual((result["reused"], cut, loud), (0, 1, 1))
+
+    def test_only_missing_parts_are_measured(self):
+        # Zeile von vor der Abschnittsmessung, Lautheit vorhanden.
+        self.conn.execute("UPDATE files SET edge_segments = NULL")
+        self.conn.commit()
+        self.retag()
+        self.assertEqual(self.scan()[1:], (1, 0))
+        self.assert_kept()
+
+    def test_unknown_fingerprint_is_measured(self):
+        self.conn.execute("UPDATE files SET audio_hash = NULL")
+        self.conn.commit()
+        self.retag()
+        with mock.patch.object(media, "audio_fingerprint", return_value=""):
+            self.assertEqual(self.scan()[1:], (1, 1))
+
+    def test_columns_exist(self):
+        self.assertLessEqual(set(analyzer.REUSE_COLUMNS), set(db._COLUMNS))
 
 
 class RekordboxBatchReasons(unittest.TestCase):

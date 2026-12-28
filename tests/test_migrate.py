@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 import threading
 import unicodedata
 import unittest
@@ -698,6 +699,71 @@ class Move(unittest.TestCase):
         self.assertEqual((out["copied"], out["kept"]), (3, 1))
         self.assertEqual((NEW / "a/eins.mp3").read_text(), "meins")
 
+    def test_music_from_a_backup_never_lands_where_code_runs(self):
+        """Ein manipulierter Backup-Ordner legt nichts in LaunchAgents oder .zshenv ab."""
+        folder = self.packed()
+        self.wipe_old()
+        home = OUTSIDE / "neu" / "home"
+        extra = folder.parent / "Musik" / fb.EXTRA_DIR / "Users" / "alt"
+        cloud = "Library/Mobile Documents/com~apple~CloudDocs/ok.mp3"
+        for name in ("Library/LaunchAgents/x.plist", "Library/LaunchAgents/x.mp3", ".zshenv", ".ssh/x.mp3",
+                     "Downloads/x.command", "Downloads/ok.mp3", cloud):
+            (extra / name).parent.mkdir(parents=True, exist_ok=True)
+            (extra / name).write_text("x")
+        manifest = json.loads((folder / "manifest.json").read_text())
+        (folder / "manifest.json").write_text(json.dumps({**manifest, "home": "/Users/alt"}))
+        home.mkdir(parents=True)
+        with mock.patch.object(migrate.Path, "home", return_value=home):
+            migrate.prepare(self.cfg, migrate.inspect(str(folder)))
+        out = migrate.copy_music(self.cfg, 0, str(home))
+        self.assertEqual(sorted(p.relative_to(home).as_posix() for p in home.rglob("*")
+                                if p.is_file() and home / "Music" not in p.parents), ["Downloads/ok.mp3", cloud])
+        self.assertEqual((out["copied"], out["failed_count"]), (6, 5))
+
+    def test_only_safe_places_in_the_home_folder(self):
+        """Auch wenn der alte Musikordner "Library" heisst und der Benutzerordner gewaehlt ist."""
+        home = str(OUTSIDE / "heim")
+        for goal, allowed in (("Library/LaunchAgents/a.plist", False), ("library/x.mp3", False), (".x/a.mp3", False),
+                              ("Library/CloudStorage/Dropbox/a.mp3", True), ("Music/.versteckt/a.mp3", True),
+                              ("../platte/Library/a.mp3", True)):
+            self.assertEqual(migrate._may_write(Path(home, goal), home), allowed, goal)
+
+    def test_settings_from_a_backup_are_checked_like_in_the_dialog(self):
+        app = OUTSIDE / "neu" / "Fremd.app"
+        app.mkdir(parents=True)
+        script = OUTSIDE / "neu" / "x.sh"
+        script.write_text("")
+        good = {"id": "gut", "name": "Gut", "url": "https://example.org/?q={q}", "color": "#123456", "enabled": True}
+        installed = "/System/Applications/Music.app"
+        text = json.dumps({"external_editor": str(script), "external_browser": str(app), "theme": "dark",
+                           "external_music": installed,
+                           "extensions": [".mp3", ".pdf", "FLAC"],
+                           "shops": [good, {"name": "Boese", "url": "javascript:alert(1)//{q}"}, "kaputt"]})
+        values, dropped = migrate.new_settings(self.cfg, text, [], ["", ""])
+        self.assertFalse({"external_editor", "external_browser"} & set(values), "auch keine App von der Backup-Platte")
+        self.assertEqual((values["external_music"], values["theme"]), (installed, "dark"))
+        self.assertEqual((values["extensions"], values["shops"]), ([".mp3", ".flac"], [good]))
+        self.assertEqual(sorted(dropped), sorted([str(script), str(app), ".pdf", "Boese", "kaputt"]))
+
+    def test_an_emptied_shop_list_stays_empty(self):
+        bad = {"name": "Boese", "url": "javascript:alert(1)//{q}"}
+        for shops, kept, gone in (([], True, []), ([bad], False, ["Boese"]), (None, False, [])):
+            values, dropped = migrate.new_settings(self.cfg, json.dumps({"shops": shops}), [], ["", ""])
+            self.assertEqual(("shops" in values, dropped), (kept, gone), shops)
+        values, _ = migrate.new_settings(self.cfg, json.dumps({"shops": []}), [], ["", ""])
+        settings.import_local(values)
+        self.assertEqual(config.load()["shops"], [], "sonst kaemen die Standard-Shops zurueck")
+
+    def test_a_busy_database_stops_the_move_with_a_reason(self):
+        self.packed(music=False)
+        migrate.prepare(self.cfg, migrate.inspect(str(OUTSIDE / "ziel")))
+        migrate.match(self.cfg)
+        with mock.patch.object(migrate.backup_mod, "restore_backup", side_effect=db.DatabaseInUse()), \
+                self.assertRaises(migrate.MoveError) as caught:
+            migrate.apply(self.cfg, confirm_missing=True)
+        self.assertEqual(caught.exception.code, "db_in_use")
+        self.assertEqual(migrate.session(self.cfg)["phase"], "matched", "der Schritt laesst sich wiederholen")
+
     def test_unreadable_music_in_the_backup_is_reported(self):
         self.packed()
         self.wipe_old()
@@ -928,11 +994,12 @@ class Http(unittest.TestCase):
         self.assertEqual((picked["path"], picked["name"], config.load()["fullbackup_plans"]),
                          (str(goal), "plan-ziel", []))
         plan = {"folder": picked["folder"], "name": " Meine  SSD ", "interval": "weekly", "keep": "4", "music": True}
-        for wrong in ({"name": " "}, {"interval": "oft"}, {"keep": 0}, {"keep": ""}):
+        for wrong in ({"name": " "}, {"interval": "oft"}, {"keep": 0}, {"keep": ""}, {"weekday": 7},
+                      {"weekday": "x"}, {"time": "25:00"}, {"time": "20:00\n"}):
             self.assertEqual(self.call("/api/fullbackup/plan", {**plan, **wrong})[1]["code"], "plan")
         ident = self.call("/api/fullbackup/plan", plan)[1]["id"]
         want = {"id": ident, "folder": str(goal), "name": "Meine SSD", "interval": "weekly", "keep": 4,
-                "rekordbox": False, "music": True, "training": False}
+                "weekday": -1, "time": "", "rekordbox": False, "music": True, "training": False}
         self.assertEqual(config.load()["fullbackup_plans"], [want])
         self.assertEqual(pick()["code"], "plan_folder")
         self.assertTrue(pick(once=True)["ok"])
@@ -942,6 +1009,30 @@ class Http(unittest.TestCase):
         self.assertEqual(self.call("/api/fullbackup/plan", {**plan, "id": ident, "folder": "/etc"})[1]["code"], "unset")
         status = self.call("/api/fullbackup/status")[1]["plans"][0]
         self.assertEqual((status["id"], status["target"]["state"], status["due"]), (ident, "ok", True))
+        # Zeitplan: ein neuer Rhythmus hebt Verschobenes auf, ein neuer Name nicht. Was nicht zum
+        # Rhythmus passt, faellt weg.
+        own = lambda: fb.plan_cfg(config.load(), ident)
+        edit = {**plan, "id": ident, "folder": "", "interval": "biweekly", "weekday": "6", "time": "20:00"}
+        for change, kept in (({}, False), ({"name": "Neu"}, True), ({"interval": "daily"}, False)):
+            fb.update_state(own(), retry_at=time.time() + 9999)
+            self.assertTrue(self.call("/api/fullbackup/plan", {**edit, **change})[1]["ok"])
+            self.assertEqual(bool(fb.load_state(own())["retry_at"]), kept)
+        saved = config.load()["fullbackup_plans"][0]
+        self.assertEqual((saved["weekday"], saved["time"]), (-1, "20:00"))
+        # Nachfrage: verschieben, zweite Antwort zu spaet, jetzt starten.
+        with mock.patch.object(fb, "SCHEDULER", fb.Scheduler()) as plans, \
+                mock.patch.object(fb, "start_backup", return_value=True) as start:
+            answer = lambda action: self.call("/api/fullbackup/answer", {"plan": ident, "action": action})[1]
+            self.assertIsNone(self.call("/api/migrate/status")[1]["ask"])
+            plans.tick(config.load(), lambda: False)
+            self.assertEqual(self.call("/api/migrate/status")[1]["ask"]["plan"], ident)
+            self.assertGreater(answer("60")["next"], time.time() + 3500)
+            self.assertEqual(answer("skip")["code"], "ask_gone")
+            start.assert_not_called()
+            fb.update_state(own(), retry_at=0)
+            plans.tick(config.load(), lambda: False)
+            self.assertEqual((answer("now")["ok"], start.call_args.kwargs), (True, {"scheduled": True}))
+        self.assertTrue(self.call("/api/fullbackup/plan", {**plan, "id": ident, "folder": ""})[1]["ok"])
         with mock.patch.object(fb, "start_backup", return_value=True) as start:
             self.assertTrue(self.call("/api/fullbackup/start", {"plan": ident, "music": False})[1]["ok"])
         cfg, given = start.call_args.args

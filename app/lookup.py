@@ -10,7 +10,8 @@ beides ohne Login nicht nutzbar. Stattdessen drei Quellen, alle ohne
 API-Key/Login:
   1. iTunes Search API   -- Artist/Titel/Album/Genre/Cover.
   2. Deezer               -- Artist/Titel/Album/Cover, als einzige Quelle
-                              teilweise auch BPM (Track-Detail-Endpunkt).
+                              teilweise auch BPM (Track-Detail-Endpunkt) und
+                              das Label (Album-Endpunkt).
   3. MusicBrainz           -- nur als Rueckfallebene, wenn beide anderen
                               nichts finden (strengeres Rate-Limit).
 
@@ -32,6 +33,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from . import errlog
 
@@ -263,10 +265,15 @@ def search_deezer(artist: str, title: str, query: str = "") -> list[dict]:
     data = _get_json(url)
     if not isinstance(data, dict):
         return []
+    items = (data.get("data") or [])[:5]
+    # BPM und Label stehen nicht im Suchergebnis: je Track und je Album eine
+    # weitere Abfrage, gleichzeitig, damit die Suche nicht laenger dauert.
+    albums = list(dict.fromkeys(a for a in ((i.get("album") or {}).get("id") for i in items) if a))
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        bpms = list(pool.map(lambda i: _deezer_bpm(i["id"]) if i.get("id") else None, items))
+        labels = dict(zip(albums, pool.map(_deezer_label, albums)))
     out = []
-    for item in (data.get("data") or [])[:5]:
-        track_id = item.get("id")
-        bpm = _deezer_bpm(track_id) if track_id else None
+    for item, bpm in zip(items, bpms):
         album = item.get("album") or {}
         out.append({
             "source": "Deezer",
@@ -276,6 +283,7 @@ def search_deezer(artist: str, title: str, query: str = "") -> list[dict]:
             "genre": "",
             "year": None,
             "bpm": bpm,
+            "label": labels.get(album.get("id"), ""),
             "cover": album.get("cover_medium") or album.get("cover") or "",
         })
     return out
@@ -288,6 +296,12 @@ def _deezer_bpm(track_id: int) -> float | None:
         return None
     bpm = data.get("bpm") or 0
     return float(bpm) if bpm else None
+
+
+def _deezer_label(album_id: int) -> str:
+    data = _get_json("https://api.deezer.com/album/"
+                     + urllib.parse.quote(str(album_id), safe=""))
+    return str(data.get("label") or "").strip() if isinstance(data, dict) else ""
 
 
 def search_musicbrainz(artist: str, title: str, query: str = "") -> list[dict]:

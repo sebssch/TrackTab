@@ -35,6 +35,8 @@ The analysis thresholds (cutoff/class limits, LUFS reference range) are sensibly
 
 As soon as the music folders are set, TrackTab finds the files in them by itself: below the title it shows “… new files found”, and a red dot appears on the database icon at the top right. **Add** (or a click on the database icon) opens “Scan library” on the **New files** tab, which measures them and adds them to the library. With a large library it pays to measure only “Cutoff & quality” the first time and catch up on the rest later with the **Update** tab — from then on it measures changed files and fills in missing measurements. Details: [Scanning the library](manual.md#scanning-the-library).
 
+![Notice about new files](docs/057-neue-dateien.png)
+
 ![Scan](docs/008-scan-bibliothek.png)
 
 

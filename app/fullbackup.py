@@ -34,6 +34,7 @@ Regeln:
 from __future__ import annotations
 
 import calendar
+import collections
 import contextlib
 import datetime
 import errno
@@ -78,7 +79,8 @@ REKORDBOX_ZIP = "Rekordbox.zip"
 ONCE_NAME = "TrackTab-Backup einmalig"
 _UNFINISHED = " (unfertig)"
 _INCOMPLETE = " (unvollständig)"
-PLAN_DEFAULTS = {"name": "", "folder": "", "interval": "weekly", "keep": 3,
+# weekday: 0 = Montag, -1 = egal; time: "HH:MM" = fruehestens ab dann, "" = egal.
+PLAN_DEFAULTS = {"name": "", "folder": "", "interval": "weekly", "weekday": -1, "time": "", "keep": 3,
                  "rekordbox": True, "music": False, "training": False}
 _PARTS = ("rekordbox", "music", "training")
 ARCHIVE_DAYS = 30
@@ -511,6 +513,15 @@ def _mark_owner(cfg: dict, folder: Path) -> None:
 
 # ── ZIP-Dateien ───────────────────────────────────────────────────────────
 
+def _uncached(fh) -> None:
+    """Am Zwischenspeicher von macOS vorbei: das Zuruecklesen soll die Platte pruefen, nicht
+    den Speicher, in dem das eben Geschriebene noch steht. Manche Laufwerke koennen es nicht."""
+    try:
+        fcntl.fcntl(fh, fcntl.F_NOCACHE, 1)
+    except OSError:
+        pass
+
+
 class _Unreadable(OSError):
     """Die Quelldatei liess sich nicht lesen. Fehler beim Schreiben ins ZIP sind das nicht."""
 
@@ -525,7 +536,9 @@ class _Zip:
     def __init__(self, path: Path, tick, cancelled) -> None:
         self.path, self.tick, self.cancelled = path, tick, cancelled
         self.failed: list[OSError] = []                 # was tree() nicht lesen konnte
-        self.zip = zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, allowZip64=True,
+        self.raw = open(path, "w+b", buffering=_CHUNK)
+        _uncached(self.raw)
+        self.zip = zipfile.ZipFile(self.raw, "w", zipfile.ZIP_DEFLATED, allowZip64=True,
                                    compresslevel=1, strict_timestamps=False)
 
     def file(self, src: Path, name: str) -> bool:
@@ -587,7 +600,10 @@ class _Zip:
         self.zip.writestr(name, content)
 
     def close(self) -> None:
-        self.zip.close()
+        try:
+            self.zip.close()
+        finally:
+            self.raw.close()
 
 
 def _walk(base: Path, errors: list | None = None):
@@ -614,6 +630,7 @@ def _walk(base: Path, errors: list | None = None):
 def _digest(path: Path, cancelled=lambda: False) -> str:
     sha = hashlib.sha256()
     with open(path, "rb") as fh:
+        _uncached(fh)
         while chunk := fh.read(_CHUNK):
             if cancelled():
                 raise Cancelled
@@ -623,7 +640,8 @@ def _digest(path: Path, cancelled=lambda: False) -> str:
 
 def _check_zip(path: Path, cancelled=lambda: False) -> int:
     """Liest jede Datei im ZIP zurueck (Pruefsumme je Datei). Liefert die Anzahl."""
-    with zipfile.ZipFile(path) as zf:
+    with open(path, "rb") as raw, zipfile.ZipFile(raw) as zf:
+        _uncached(raw)
         for info in zf.infolist():
             with zf.open(info) as fh:
                 while fh.read(_CHUNK):
@@ -698,10 +716,25 @@ def _rekordbox_zip(work: Path, tick, cancelled) -> tuple[dict, dict]:
 
 # ── Musik ─────────────────────────────────────────────────────────────────
 
+def inner_name(name) -> bool:
+    """Ist das ein Unterordner, der nicht aus seinem Ordner herausfuehrt? Die Namen in
+    musik.json und manifest.json sind nur Text von der Sicherungsplatte."""
+    return isinstance(name, str) and "\0" not in name and \
+        all(part not in ("", ".", "..") for part in name.split("/"))
+
+
 def load_music_index(machine: Path) -> dict:
+    """musik.json; Unterordner, die aus der Musikkopie herauszeigen, fallen weg."""
     try:
         data = json.loads((machine / MUSIC_INDEX).read_text("utf-8"))
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        if "roots" in data:
+            roots = data["roots"] if isinstance(data["roots"], dict) else {}
+            data["roots"] = {root: name for root, name in roots.items() if inner_name(name)}
+            if len(data["roots"]) != len(roots):
+                errlog.quiet("fullbackup.load_music_index", ValueError(f"ungültiger Ordner in {machine / MUSIC_INDEX}"))
+        return data
     except (FileNotFoundError, NotADirectoryError):
         return {}
     except (OSError, ValueError) as exc:
@@ -754,6 +787,16 @@ def _move_copies(machine: Path, index: dict, dirs: dict[str, str]) -> dict:
     # Sofort festhalten: bricht der Lauf danach ab, stimmt der Index trotzdem.
     cfgmod.atomic_write_text(machine / MUSIC_INDEX, json.dumps(index, ensure_ascii=False, indent=1))
     return index
+
+
+def _require_inside(cfg: dict, machine: Path, names) -> None:
+    """Die Musikkopie muss im Sicherungsordner liegen. Ist einer ihrer Ordner ein Verweis
+    nach draussen, raeumte der Abgleich dort auf."""
+    base = os.path.expanduser(str(cfg["fullbackup_folder"]))
+    for path in (machine / ARCHIVE_DIR, *(machine / MUSIC_DIR / name for name in names)):
+        if not _inside(str(path), base):
+            raise BackupError("outside", f"„{path}“ verweist auf einen Ordner außerhalb des Backups. "
+                              "Bitte den Verweis entfernen.", folder=str(path))
 
 
 def _twin_name(rel: Path, taken) -> Path:
@@ -863,6 +906,7 @@ def _sync_music(cfg: dict, machine: Path, lib: dict | None, fs: str, progress, c
     if dead:
         raise BackupError("source_missing", f"Musikordner nicht erreichbar: {', '.join(dead)}",
                           folders=dead)
+    _require_inside(cfg, machine, {*(index.get("roots") or {}).values(), *dirs.values(), EXTRA_DIR})
     index = _move_copies(machine, index, dirs)
     todo: list[tuple[Path, Path, int, Path | None]] = []
     gone: list[Path] = []
@@ -946,7 +990,8 @@ def _sync_music(cfg: dict, machine: Path, lib: dict | None, fs: str, progress, c
         {**index, "format": FORMAT, "roots": {**(index.get("roots") or {}), **dirs}},
         ensure_ascii=False, indent=1))
     done = 0
-    for src, dst, size, old in todo:
+    progress("music", 0, need, (0, len(todo)))
+    for n, (src, dst, size, old) in enumerate(todo, 1):
         if cancelled():
             raise Cancelled
         try:
@@ -959,13 +1004,14 @@ def _sync_music(cfg: dict, machine: Path, lib: dict | None, fs: str, progress, c
                 raise
             stats["failed"].append({"path": str(src), "error": str(exc)})
         done += size
-        progress("music", done, need)
+        progress("music", done, need, (n, len(todo)))
     for path in gone:
         if cancelled():
             raise Cancelled
         _to_archive(machine, path)
         stats["archived"] += 1
     _drop_empty(target)
+    cfgmod.flush_volume(machine)                        # erst sicher, dann Altes loeschen
     _prune_archive(machine)
     return stats
 
@@ -1089,7 +1135,7 @@ def delete_set(cfg: dict, name: str) -> None:
         if item["complete"] and state.get("last_name") in (name, None):
             values.update(_last_complete(machine))
             if values["last_name"] is None:
-                values["retry_at"] = next_due("daily", time.time())
+                values["retry_at"] = _next(cfg, time.time(), "daily")
         if values:
             update_state(cfg, **values)
 
@@ -1151,9 +1197,31 @@ def _run_lock(cfg: dict):
 
 
 def run(cfg: dict, opts: dict, progress=None, cancelled=None) -> dict:
-    """_run() unter der Sperre _run_lock()."""
+    """_run() unter der Sperre _run_lock(). "running" im Merkzettel ueberlebt einen Absturz,
+    daran erkennt der naechste Start den abgerissenen Lauf (note_interrupted())."""
     with _run_lock(cfg):
-        return _run(cfg, opts, progress, cancelled)
+        update_state(cfg, running=time.time())
+        try:
+            return _run(cfg, opts, progress, cancelled)
+        finally:
+            update_state(cfg, running=None)
+
+
+def note_interrupted(cfg: dict) -> None:
+    """Beim Start: ein Lauf, der weder fertig noch gescheitert ist, wurde durch Absturz,
+    Stromausfall oder "Sofort beenden" abgerissen. Als letzten Fehler merken. Faellig ist er
+    ohnehin noch, weil last_ok erst nach einem vollstaendigen Backup steht."""
+    for plan in plans(cfg):
+        own = for_plan(cfg, plan)
+        since = load_state(own).get("running")
+        if not since:
+            continue
+        try:
+            with _run_lock(own):
+                update_state(own, running=None, last_error={
+                    "code": "interrupted", "message": "Das Backup wurde unterbrochen.", "info": {}, "ts": since})
+        except BackupError:                              # laeuft gerade im Terminal
+            return
 
 
 def run_once(cfg: dict, folder: str, opts: dict, progress=None, cancelled=None) -> dict:
@@ -1199,13 +1267,15 @@ def run_once(cfg: dict, folder: str, opts: dict, progress=None, cancelled=None) 
 
 
 def _run(cfg: dict, opts: dict, progress=None, cancelled=None, once: Path | None = None) -> dict:
-    """Ein komplettes Backup. progress(phase, done, total). Liefert das Manifest.
+    """Ein komplettes Backup. progress(phase, done, total, files), files = (fertig, gesamt)
+    nur beim Kopieren der Musik. Liefert das Manifest.
     once = eigener Ordner eines einmaligen Backups: kein Merkzettel, kein Ausduennen.
     Wirft BackupError, wenn gar nichts gesichert werden konnte; scheitert nur ein
     Teil, steht der Grund in manifest["parts"][teil]["error"] und complete ist False."""
     progress = progress or (lambda *a: None)
     cancelled = cancelled or (lambda: False)
     _require_target(cfg)
+    started = time.monotonic()
     folder = os.path.expanduser(str(cfg["fullbackup_folder"]))
     fs = _cached_volume(folder)["fs"]
     machine = once or machine_dir(cfg, create=True)
@@ -1233,11 +1303,14 @@ def _run(cfg: dict, opts: dict, progress=None, cancelled=None, once: Path | None
 
         def tick(size: int) -> None:
             state["done"] += size
+            # Protokolle und Modelle stecken nicht in der Schaetzung: nie "700 von 650 MB".
+            state["total"] = max(state["total"], state["done"])
             progress(state["phase"], state["done"], state["total"])
 
         def finish(name: str) -> dict:
             progress("verify", 0, 0)
             path = work / name
+            cfgmod.fsync_file(path)
             size = path.stat().st_size
             if fs == "msdos" and size > _FAT_LIMIT:
                 raise BackupError("fat_limit", "Das Laufwerk (FAT32) fasst höchstens 4 GB je Datei.",
@@ -1316,11 +1389,16 @@ def _run(cfg: dict, opts: dict, progress=None, cancelled=None, once: Path | None
         if machine.is_dir():
             _write_manifest(final, manifest)
     manifest["folder"] = str(final)
+    if machine.is_dir():
+        # Vor dem Ausduennen: wird die Platte danach abgezogen, ist der neue Stand vollstaendig
+        # drauf. Scheitert es, bleiben die alten Staende (der Fehler geht an den Aufrufer).
+        cfgmod.flush_volume(machine)
     if once:
         return manifest
     if manifest["complete"]:
         # Hier statt in Job: gilt so auch fuer Backups aus dem Terminal.
-        update_state(cfg, last_ok=time.time(), last_name=manifest["name"], last_error=None, retry_at=0)
+        update_state(cfg, last_ok=time.time(), last_name=manifest["name"], last_error=None, retry_at=0,
+                     last_secs=round(time.monotonic() - started))
     if machine.is_dir():
         _prune_sets(machine, int(cfg.get("fullbackup_keep") or 3))
     return manifest
@@ -1347,7 +1425,7 @@ def verify(folder: Path, progress=None, cancelled=None) -> dict:
             problems.append({"part": part, "error": info.get("error") or "nicht gesichert"})
             continue
         progress("verify", 0, 0)
-        path = folder / str(info["file"])
+        path = folder / (TRACKTAB_ZIP if part == "tracktab" else REKORDBOX_ZIP)
         try:
             if _digest(path, cancelled) != info["sha256"]:
                 problems.append({"part": part, "error": "Prüfsumme stimmt nicht"})
@@ -1366,6 +1444,9 @@ def verify(folder: Path, progress=None, cancelled=None) -> dict:
         newest = next((s["name"] for s in list_sets(folder.parent) if s["parts"].get("music")), None)
         for name, wanted in (music.get("dirs") or {}).items() \
                 if music.get("ok") and newest == folder.name else ():
+            if not inner_name(name):
+                problems.append({"part": "music", "error": f"Ungültiger Ordner: {name}"})
+                continue
             # Nur die Ordner dieses Stands: in der Kopie koennen aeltere danebenliegen.
             count = size = 0
             for path in _walk(folder.parent / MUSIC_DIR / name):
@@ -1406,23 +1487,80 @@ def compare_rekordbox(cfg: dict, folder: Path, moves: dict[str, str] | None = No
 
 # ── Zeitplan ──────────────────────────────────────────────────────────────
 
-def next_due(interval: str, last_ok: float | None) -> float | None:
+INTERVALS = ("daily", "weekly", "biweekly", "monthly")
+_TIME = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
+# So lange nach dem Termin des Vorabends zaehlt ein fertiges Backup noch zu ihm.
+_LATE = datetime.timedelta(hours=6)
+
+
+def next_due(interval: str, last_ok: float | None, weekday: int = -1, at: str = "") -> float | None:
     """Zeitpunkt des naechsten Backups; 0 = jetzt faellig, None = Zeitplan aus.
+    weekday (0 = Montag, -1 = egal) gilt fuer weekly und biweekly: der naechste solche Tag,
+    bei biweekly mindestens 8 Tage spaeter. So findet der Plan nach einem nachgeholten
+    Termin zu seinem Wochentag zurueck. at ("HH:MM") = ab dieser Uhrzeit.
     Gerechnet in Kalendertagen: wer TrackTab taeglich etwas frueher oeffnet, bekaeme
-    mit "24 Stunden spaeter" sonst nur jeden zweiten Tag ein Backup."""
-    if interval not in ("daily", "weekly", "monthly"):
+    mit "24 Stunden spaeter" sonst nur jeden zweiten Tag ein Backup. Aus demselben Grund
+    gehoert ein Ende kurz nach Mitternacht (_LATE) zum Vorabend: ab 23 Uhr mit Nachfrage und
+    Kopierdauer fiele sonst jeder zweite Abend aus. Mit Wochentag ist das nicht noetig."""
+    if interval not in INTERVALS:
         return None
     if not last_ok:
         return 0.0
-    day = datetime.date.fromtimestamp(last_ok)
+    done = datetime.datetime.fromtimestamp(last_ok)
+    clock = _TIME.fullmatch(at or "")
+    start = datetime.time(int(clock[1]), int(clock[2])) if clock else datetime.time()
+    day = done.date()
+    eve = day - datetime.timedelta(days=1)
+    fixed_day = interval in ("weekly", "biweekly") and 0 <= weekday <= 6
+    if clock and not fixed_day and done.time() < start and done - datetime.datetime.combine(eve, start) < _LATE:
+        day = eve
     if interval == "daily":
         day += datetime.timedelta(days=1)
-    elif interval == "weekly":
-        day += datetime.timedelta(days=7)
+    elif interval in ("weekly", "biweekly"):
+        if fixed_day:
+            day += datetime.timedelta(days=1 if interval == "weekly" else 8)
+            day += datetime.timedelta(days=(weekday - day.weekday()) % 7)
+        else:
+            day += datetime.timedelta(days=7 if interval == "weekly" else 14)
     else:
         year, month = (day.year + 1, 1) if day.month == 12 else (day.year, day.month + 1)
         day = datetime.date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
-    return time.mktime(day.timetuple())
+    return time.mktime(datetime.datetime.combine(day, start).timetuple())
+
+
+def _next(cfg: dict, since: float | None, interval: str = "") -> float | None:
+    """next_due() mit den Werten des Plans in cfg."""
+    return next_due(interval or str(cfg.get("fullbackup_interval") or "off"), since,
+                    int(cfg.get("fullbackup_weekday", -1)), str(cfg.get("fullbackup_time") or ""))
+
+
+def _due_at(cfg: dict, state: dict) -> float | None:
+    """Wie next_due(), dazu Verschobenes, Uebersprungenes und die Pause nach einem Fehler."""
+    due = _next(cfg, state.get("last_ok"))
+    return None if due is None else max(due, float(state.get("retry_at") or 0))
+
+
+class _Pace:
+    """Restzeit eines Schritts aus dem Tempo der letzten Minute. Gerechnet wird erst bei der
+    Abfrage: haengt eine grosse Datei, waechst die Restzeit mit."""
+    WINDOW_S = 60.0
+    WARMUP_S = 10.0
+
+    def __init__(self, phase: str, done: int, now: float) -> None:
+        self.phase, self.begin = phase, now
+        self.marks = collections.deque([(now, done)])
+
+    def add(self, done: int, now: float) -> None:
+        self.marks.append((now, done))
+        while len(self.marks) > 2 and now - self.marks[1][0] >= self.WINDOW_S:
+            self.marks.popleft()
+
+    def rest(self, total: int, now: float) -> int | None:
+        """Sekunden, None = noch nicht abzuschaetzen."""
+        (since, before), (_last, done) = self.marks[0], self.marks[-1]
+        if now - self.begin < self.WARMUP_S or done <= before:
+            return None
+        return round(max(0, total - done) * (now - since) / (done - before))
 
 
 class Job:
@@ -1433,11 +1571,20 @@ class Job:
         self._thread: threading.Thread | None = None
         self._cancel = threading.Event()
         self._quitting = False
-        self.state: dict = {"running": False, "kind": "", "phase": "", "done": 0, "total": 0,
+        self._pace: _Pace | None = None
+        self.state: dict = {"running": False, "kind": "", "phase": "", "done": 0, "total": 0, "files": None,
                             "result": None, "error": None, "set": "", "plan": "", "seq": 0}
 
     def is_running(self) -> bool:
         return bool(self._thread and self._thread.is_alive())
+
+    def snapshot(self) -> dict:
+        """Stand fuer die Oberflaeche. rest = Restzeit in Sekunden, nur beim Kopieren der
+        Musik: nur dort steht die Menge fest und dauert es laenger."""
+        state, pace = dict(self.state), self._pace
+        state["rest"] = pace.rest(state["total"], time.monotonic()) \
+            if state["running"] and pace and pace.phase == state["phase"] else None
+        return state
 
     def start(self, kind: str, fn, cfg: dict, scheduled: bool = False, name: str = "") -> bool:
         """fn(progress, cancelled) im Hintergrund ausfuehren. False, wenn schon etwas laeuft.
@@ -1447,7 +1594,8 @@ class Job:
                 return False
             self._cancel.clear()
             self._quitting = False
-            self.state = {"running": True, "kind": kind, "phase": "", "done": 0, "total": 0,
+            self._pace = None
+            self.state = {"running": True, "kind": kind, "phase": "", "done": 0, "total": 0, "files": None,
                           "result": None, "error": None, "scheduled": scheduled, "set": name,
                           "plan": _plan_key(cfg),
                           "seq": self.state["seq"] + 1}
@@ -1459,8 +1607,14 @@ class Job:
     def _run(self, kind: str, fn, cfg: dict) -> None:
         state = self.state
 
-        def progress(phase: str, done: int, total: int) -> None:
-            state.update(phase=phase, done=done, total=total)
+        def progress(phase: str, done: int, total: int, files: tuple | None = None) -> None:
+            state.update(phase=phase, done=done, total=total, files=files)
+            if phase != "music":
+                self._pace = None
+            elif self._pace is None:
+                self._pace = _Pace(phase, done, time.monotonic())
+            else:
+                self._pace.add(done, time.monotonic())
 
         try:
             with activity.keep_awake("TrackTab-Backup"):
@@ -1496,17 +1650,16 @@ class Job:
             # Abgebrochen ist kein Fehler. Von Hand: erst zum naechsten regulaeren Termin.
             # Beim Beenden ohne Stand bleibt der Termin faellig.
             if not self._quitting:
-                interval = str(cfg.get("fullbackup_interval") or "off")
-                update_state(cfg, retry_at=next_due(interval, now) or 0)
+                update_state(cfg, retry_at=_next(cfg, now) or 0)
             elif manifest:
-                update_state(cfg, retry_at=next_due("daily", now))
+                update_state(cfg, retry_at=_next(cfg, now, "daily"))
             return
         if manifest:
             part = next(p for p in manifest["parts"].values() if not p.get("ok"))
             error = {"code": part.get("code") or "partial", "message": part.get("error") or "",
                      "info": part.get("info") or {}, "name": manifest["name"]}
         # Ein Teil-Backup liegt schon als Stand da: stuendlich wiederholt, liefe die Platte voll.
-        retry = next_due("daily", now) if manifest else now + _RETRY_S
+        retry = _next(cfg, now, "daily") if manifest else now + _RETRY_S
         update_state(cfg, last_error={**error, "ts": now}, retry_at=retry)
 
     def cancel(self) -> None:
@@ -1585,7 +1738,7 @@ def status(cfg: dict) -> dict:
         if item["target"]["state"] == "wrong_volume" and any(
                 o["folder"] == item["folder"] and o["target"]["state"] == "ok" for o in items):
             item["target"]["state"] = "missing"
-    return {"job": dict(JOB.state), "plans": items, "once": once_options(cfg),
+    return {"job": JOB.snapshot(), "ask": SCHEDULER.ask(), "plans": items, "once": once_options(cfg),
             "has_rekordbox": bool(cfg.get("external_rekordbox")),
             "tested": list(rblibrary.TESTED_VERSIONS)}
 
@@ -1594,15 +1747,14 @@ def plan_status(cfg: dict) -> dict:
     """Stand des Plans in cfg."""
     state = load_state(cfg)
     target = target_status(cfg, probe=False)
-    interval = str(cfg.get("fullbackup_interval") or "off")
-    due = next_due(interval, state.get("last_ok"))
+    due = _due_at(cfg, state)
     sets = []
     if target["state"] == "ok":
         try:
             sets = list_sets(machine_dir(cfg))
         except BackupError as exc:
             target = {**target, "state": exc.code, "folder": exc.info.get("folder") or target["folder"]}
-    return {"target": target, "interval": interval, "next_due": due,
+    return {"target": target, "next_due": due, "last_secs": state.get("last_secs"),
             "due": due is not None and due <= time.time(), "last_ok": state.get("last_ok"),
             "last_error": state.get("last_error"), "sets": sets}
 
@@ -1610,17 +1762,29 @@ def plan_status(cfg: dict) -> dict:
 class Scheduler:
     """Startet faellige Backups, solange TrackTab laeuft, eines nach dem anderen. Fehlt
     eine Platte, bleibt dieser Plan faellig und haelt die anderen nicht auf; sobald sie
-    wieder da ist, geht es los."""
+    wieder da ist, geht es weiter.
+
+    Vor jedem Start fragt die Oberflaeche nach (Nutzervorgabe): sichern, verschieben oder
+    ueberspringen. Ohne Antwort laeuft das Backup nach ASK_S von selbst los, sonst kaeme ohne
+    offenes Fenster nie eines zustande. Gezaehlt wird mit time.monotonic(): die Uhr steht,
+    waehrend der Mac schlaeft, nach dem Aufklappen startet also nichts ungefragt."""
     START_DELAY_S = 90.0
     EVERY_S = 60.0
+    ASK_S = 300.0
 
     def __init__(self) -> None:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._ask: dict | None = None                    # {plan, name, until, ...}
+        self._ask_lock = threading.Lock()
 
     def start(self, blocked) -> None:
         """blocked() -> True, solange kein Backup starten darf (Scan, Umzug)."""
         self._stop.clear()
+        try:
+            note_interrupted(cfgmod.load())
+        except Exception as exc:                         # noqa: BLE001
+            errlog.quiet("Backup: abgerissener Lauf", exc)
         self._thread = threading.Thread(target=self._run, args=(blocked,),
                                         name="fullbackup-plan", daemon=True)
         self._thread.start()
@@ -1628,31 +1792,85 @@ class Scheduler:
     def _run(self, blocked) -> None:
         wait = self.START_DELAY_S
         while not self._stop.wait(wait):
-            wait = self.EVERY_S
             try:
                 self.tick(cfgmod.load(), blocked)
             except Exception as exc:                     # noqa: BLE001
                 errlog.quiet("Backup-Zeitplan", exc)
+            ask = self.ask()
+            wait = min(self.EVERY_S, max(1.0, ask["seconds"])) if ask else self.EVERY_S
 
-    @staticmethod
-    def tick(cfg: dict, blocked) -> bool:
+    def tick(self, cfg: dict, blocked) -> bool:
         for plan in plans(cfg):
             own = for_plan(cfg, plan)
-            state = load_state(own)
-            due = next_due(str(plan["interval"]), state.get("last_ok"))
-            now = time.time()
-            if due is None or due > now or now < float(state.get("retry_at") or 0):
+            due = _due_at(own, load_state(own))
+            if due is None or due > time.time():
                 continue
             if blocked() or JOB.is_running():
+                self.drop_ask()                          # danach neu fragen
                 return False
             try:
                 # Frisch lesen: nach einem Plattentausch kann die Geraetenummer dieselbe sein.
                 _VOLUME_CACHE.pop(os.path.expanduser(str(plan["folder"])), None)
                 if target_status(own)["state"] == "ok":
-                    return start_backup(own, scheduled=True)
+                    return self._may_go(own, plan["name"]) and start_backup(own, scheduled=True)
             except Exception as exc:                     # noqa: BLE001
                 errlog.quiet(f"Backup-Plan {plan['name']}", exc)
+        self.drop_ask()
         return False
+
+    # ── Nachfrage vor dem Start ───────────────────────────────────────────
+    def _may_go(self, cfg: dict, name: str) -> bool:
+        """False, solange gefragt wird; True, wenn die Frist ohne Antwort abgelaufen ist."""
+        with self._ask_lock:
+            state = load_state(cfg)
+            if _due_at(cfg, state) > time.time():        # gerade eben beantwortet
+                return False
+            now = time.monotonic()
+            if self._ask is None or self._ask["plan"] != _plan_key(cfg):
+                self._ask = {"plan": _plan_key(cfg), "name": name, "until": now + self.ASK_S,
+                             "last_ok": state.get("last_ok"), "last_secs": state.get("last_secs"),
+                             "interrupted": (state.get("last_error") or {}).get("code") == "interrupted"}
+                return False
+            if now < self._ask["until"]:
+                return False
+            self._ask = None
+            return True
+
+    def ask(self) -> dict | None:
+        """Offene Nachfrage fuer die Oberflaeche, seconds = bis zum Start ohne Antwort."""
+        with self._ask_lock:
+            if self._ask is None:
+                return None
+            out = {k: v for k, v in self._ask.items() if k != "until"}
+            return {**out, "seconds": max(0, round(self._ask["until"] - time.monotonic()))}
+
+    def drop_ask(self, plan_id: str | None = None) -> None:
+        with self._ask_lock:
+            if self._ask and plan_id in (None, self._ask["plan"]):
+                self._ask = None
+
+    def answer(self, cfg: dict, action: str) -> float | None:
+        """Antwort zum Plan in cfg: "now" (starten muss der Aufrufer), "skip" = bis zum
+        naechsten regulaeren Termin, "tomorrow" oder Minuten. Liefert den neuen Termin. Er
+        steht im Merkzettel und gilt auch nach einem Neustart."""
+        now = time.time()
+        with self._ask_lock:
+            if self._ask is None or self._ask["plan"] != _plan_key(cfg):
+                raise BackupError("ask_gone", "Diese Nachfrage ist schon erledigt.")
+            if action == "now":
+                until = None
+            elif action == "skip":
+                until = _next(cfg, now)
+            elif action == "tomorrow":
+                until = _next(cfg, now, "daily")
+            elif action in ("60", "180"):
+                until = now + int(action) * 60
+            else:
+                raise BackupError("request", "Ungültige Anfrage.")
+            if until is not None:
+                update_state(cfg, retry_at=until)
+            self._ask = None
+            return until
 
     def stop(self) -> None:
         self._stop.set()

@@ -79,7 +79,9 @@ from . import newfiles as newfiles_mod
 from . import lookup as lookup_mod
 from . import media
 from . import pwa as pwa_mod
+from . import ratings as ratings_mod
 from . import rbjobs as rbjobs_mod
+from . import rbsmart as rbsmart_mod
 from . import rekordbox as rekordbox_mod
 from . import report as report_mod
 from . import rewrite as rewrite_mod
@@ -131,6 +133,22 @@ def _pack_old_grids(cfg: dict, delay: float = 20.0) -> None:
             conn.close()
     except Exception as exc:                           # noqa: BLE001
         errlog.log("Beatgrids packen", exc)
+
+
+def _fill_labels(cfg: dict, delay: float = 10.0) -> None:
+    """Einmalig nach dem Update: Label und Remixer aller bekannten Dateien lesen
+    (jobs.backfill_labels(), nur Tags). Danach findet der Aufruf nichts mehr."""
+    time.sleep(delay)                       # der Seitenstart geht vor
+    try:
+        conn = db_mod.connect(cfg)
+        try:
+            found = jobs.backfill_labels(conn)
+        finally:
+            conn.close()
+        if found:
+            REPORT.mark_dirty(cfg)
+    except Exception as exc:                           # noqa: BLE001
+        errlog.log("Label und Remixer nachtragen", exc)
 
 
 def _recheck_tags_if_new(cfg: dict, delay: float = 20) -> None:
@@ -2688,8 +2706,9 @@ def _mytag_groups(changes: dict) -> list[dict]:
 
 
 def _mytag_base_from_results(cfg: dict, items: list[dict], results: dict) -> None:
-    """Abgleich-Stand nach rekordbox.update_tracks()/update_track(): nur Tracks,
+    """Abgleich-Stand von Bewertung (ratings.written()) und My Tags nach rekordbox.update_tracks()/update_track(): nur Tracks,
     deren My Tags ohne Fehler geschrieben wurden."""
+    ratings_mod.written(cfg, items, results, _Handler.lock)
     done = {}
     for it in items:
         res = results.get(it["path"]) or {}
@@ -2753,6 +2772,10 @@ def _tag_rows(cfg: dict, path: str | None = None, paths: list[str] | None = None
                 continue
             row["mytags"] = names.get(p, [])
             row["mytag_category"] = category
+    # Sterne nur dort, wo TrackTabs Wert nach Rekordbox gehoert (ratings.plan()).
+    for p, value in ratings_mod.outgoing(cfg, None if paths is None else list(rows)).items():
+        if p in rows:
+            rows[p]["rating"] = value
     return rows
 
 
@@ -3685,6 +3708,10 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             self._get_ignored()
         elif route == "/api/user-tags":
             self._get_user_tags()
+        elif route == "/api/track-stats":
+            self._json({"ok": True, **ratings_mod.stats(cfgmod.load())})
+        elif route == "/api/rating-changes":
+            self._get_rating_changes()
         elif route == "/api/mytag-changes":
             self._get_mytag_changes()
         elif route == "/api/mood-edit":
@@ -3798,6 +3825,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             self._get_rekordbox_playlists()
         elif route == "/api/rekordbox-playlist":
             self._get_rekordbox_playlist()
+        elif route == "/api/rekordbox-smart":
+            self._get_rekordbox_smart()
         else:
             self._send(404, b"Not found", "text/plain; charset=utf-8")
 
@@ -3855,6 +3884,51 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         finally:
             conn.close()
         self._json({"ignored": paths})
+
+    def _get_rating_changes(self) -> None:
+        """Bewertungen, bei denen TrackTab und Rekordbox auseinanderliegen und der Nutzer
+        entscheiden muss (ratings.changes()). Nur lesend."""
+        groups = ratings_mod.changes(cfgmod.load())
+        self._json({"ok": True, "available": groups is not None, "groups": groups or []})
+
+    def _post_rating(self) -> None:
+        """Sterne setzen: {paths, rating: 0..5}. Nur Datenbank, nie die Datei
+        (Nutzervorgabe). Nach Rekordbox gehen sie mit den uebrigen Metadaten."""
+        payload = self._json_payload()
+        if payload is None:
+            return
+        try:
+            value = ratings_mod.stars(payload["rating"])
+            paths = list(dict.fromkeys(str(p) for p in payload["paths"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            self._fail(f"Ungültige Anfrage: {exc}")
+            return
+        cfg = cfgmod.load()
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                if not paths or any(db_mod.row_for_path(conn, p) is None for p in paths):
+                    self._fail("Unbekannter Pfad")
+                    return
+                db_mod.set_ratings(conn, {p: value for p in paths})
+            finally:
+                conn.close()
+        self._json({"ok": True, "rating": value, "count": len(paths)})
+
+    def _post_rating_resolve(self) -> None:
+        """Entscheidungen aus dem Bewertungs-Dialog (ratings.resolve())."""
+        payload = self._json_payload()
+        if payload is None:
+            return
+        cfg = cfgmod.load()
+        try:
+            done = ratings_mod.resolve(cfg, payload.get("decisions") or [], self.lock)
+        except ValueError as exc:
+            self._fail(str(exc))
+            return
+        audit_log.log("rekordbox-bewertung", f"{done} Tracks", "entschieden")
+        self._json({"ok": True, "changed": done, "groups": ratings_mod.changes(cfg) or [],
+                    "stats": ratings_mod.stats(cfg)})
 
     def _get_mytag_changes(self) -> None:
         """Offene Aenderungen in Rekordbox' TrackTab-Spalte, je Tag zusammengefasst
@@ -4269,6 +4343,37 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             return
         self._json({"ok": True, "playlists": nodes})
 
+    def _get_rekordbox_smart(self) -> None:
+        """Regeln einer Rekordbox-Smart-Playlist (id, samt Vorgemerktem) und die Werte fuer
+        den Regel-Editor (Tonarten, My Tags). Ohne id nur die Werte. Schreibt nichts."""
+        node_id = self._query().get("id", "")
+        try:
+            rules = rbjobs_mod.smart_rules(node_id, self._rekordbox_jobs()) if node_id else None
+            options = rekordbox_mod.smart_options()
+        except Exception as exc:                  # noqa: BLE001
+            self._fail(str(exc)[:300], 500)
+            return
+        self._json({"ok": True, "rules": rules, **options})
+
+    def _post_rekordbox_smart_count(self) -> None:
+        """Vorschau im Regel-Editor: wie viele Tracks trifft {rules}? count = null, wenn sich
+        eine Regel nicht nachrechnen laesst. base wie bei "rules". Schreibt nichts."""
+        payload = self._json_payload()
+        if payload is None:
+            return
+        try:
+            base = payload.get("base")
+            rules = rbsmart_mod.clean(payload.get("rules"), base if base else None)
+        except ValueError as exc:
+            self._json({"ok": True, "count": None, "invalid": str(exc)})
+            return
+        try:
+            count = rekordbox_mod.smart_match_count(rules)
+        except Exception as exc:                  # noqa: BLE001
+            errlog.quiet("server.rekordbox_smart_count", exc)
+            count = None
+        self._json({"ok": True, "count": count})
+
     def _get_rekordbox_playlist(self) -> None:
         """Tracks einer Rekordbox-Playlist samt Abgleich gegen unsere Datenbank."""
         # _query() liefert bereits flache Zeichenketten (siehe dort) -- ein
@@ -4517,7 +4622,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
 
     def _post_rekordbox_jobs(self) -> None:
         """Aenderung am Rekordbox-Baum vormerken: {op, id, parent_id, before_id, name,
-        node_name, folder, tmp_id, paths} (rbjobs.clean()). Schreibt nichts nach Rekordbox."""
+        node_name, folder, tmp_id, paths, rules, base} (rbjobs.clean()). Schreibt nichts nach Rekordbox."""
         payload = self._json_payload()
         if payload is None:
             return
@@ -5335,6 +5440,10 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             self._post_dj_ramp_fit()
         elif route == "/api/dj-rekordbox":
             self._post_dj_rekordbox()
+        elif route == "/api/rating":
+            self._post_rating()
+        elif route == "/api/rating-resolve":
+            self._post_rating_resolve()
         elif route == "/api/mytag-resolve":
             self._post_mytag_resolve()
         elif route == "/api/user-tags":
@@ -5361,6 +5470,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             self._post_dj_rekordbox_batch()
         elif route == "/api/rekordbox-playlist-edit":
             self._post_rekordbox_playlist_edit()
+        elif route == "/api/rekordbox-smart-count":
+            self._post_rekordbox_smart_count()
         elif route == "/api/music-playlist-edit":
             self._post_music_playlist_edit()
         elif route == "/api/music-playlist-add":
@@ -6559,7 +6670,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         # mark_rekordbox_present() ist ein reiner Praesenz-Cache.
         with rekordbox_mod.backup_session(session), self._rekordbox_lock:
             result = rekordbox_mod.add_tracks_to_playlist(
-                paths, playlist_name, metadata, playlist_id or None,
+                paths, playlist_name, ratings_mod.with_ratings(cfg, metadata), playlist_id or None,
                 mytags, str(cfg.get("rekordbox_mytag_category") or "").strip() or "TrackTab",
                 prepared=prepared)
         if result["added"] or result.get("content_ids"):
@@ -6906,8 +7017,9 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
 
     def _post_rekordbox_playlist_edit(self) -> None:
         """Playlisten-Baum in Rekordbox bearbeiten: op "create" (name, parent_id,
-        folder), "rename" (id, name), "duplicate" (id, name), "move" (id, parent_id,
-        before_id), "delete" (id, weich wie Rekordbox selbst, siehe
+        folder oder rules = Smart Playlist), "rules" (id, rules, base: Regeln einer Smart
+        Playlist, siehe rekordbox.set_smart_rules()), "rename" (id, name), "duplicate"
+        (id, name), "move" (id, parent_id, before_id), "delete" (id, weich wie Rekordbox selbst, siehe
         rekordbox.delete_playlist()). Rekordbox muss geschlossen sein."""
         payload = self._json_payload()
         if payload is None:
@@ -6919,6 +7031,21 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             parent = str(payload.get("parent_id") or "") or None
             folder = bool(payload.get("folder"))
             fn = lambda: rekordbox_mod.create_playlist(name, parent, folder)   # noqa: E731
+            if payload.get("rules") is not None and not folder:
+                try:
+                    rules = rbsmart_mod.clean(payload["rules"])
+                except ValueError as exc:
+                    self._fail(str(exc))
+                    return
+                fn = lambda: rekordbox_mod.create_smart_playlist(name, parent, rules)   # noqa: E731
+        elif op == "rules" and node_id:
+            try:
+                base = rbsmart_mod.shape(payload.get("base"))
+                rules = rbsmart_mod.clean(payload.get("rules"), base)
+            except ValueError as exc:
+                self._fail(str(exc))
+                return
+            fn = lambda: rekordbox_mod.set_smart_rules(node_id, rules, base)   # noqa: E731
         elif op == "rename" and node_id:
             fn = lambda: rekordbox_mod.rename_playlist(node_id, name)          # noqa: E731
         elif op == "duplicate" and node_id:
@@ -8447,7 +8574,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         self._json({"ok": True, "blocked": blocked})
 
     def _post_tags(self) -> None:
-        """Titel/Interpret/Album/Albumkuenstler/Komponist/Genre/Jahr/BPM/
+        """Titel/Interpret/Album/Albumkuenstler/Komponist/Remixer/Label/Genre/Jahr/BPM/
         Tonart/Kommentar/Tracknummer/-gesamtzahl in die Datei UND die DB schreiben.
         Fuer einen noch nicht
         gescannten, aber ueber _authorize_path autorisierten Pfad (siehe
@@ -8466,7 +8593,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
 
         fields: dict = {}
         for key in ("artist", "title", "album", "album_artist", "composer",
-                    "genre", "comment"):
+                    "remixer", "label", "genre", "comment"):
             if key in payload:
                 fields[key] = str(payload[key] or "").strip()
         if "bpm" in payload:
@@ -8604,7 +8731,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
 
     # Felder, die Suchen & Ersetzen anfassen darf (Textfelder des Tags-Dialogs).
     _REPLACE_FIELDS = ("title", "artist", "album", "album_artist", "composer",
-                       "genre", "comment")
+                       "remixer", "label", "genre", "comment")
 
     def _post_tag_replace(self) -> None:
         """
@@ -9346,12 +9473,16 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         # bpm_half (halbes/doppeltes Tempo) ist nur ein Hinweis, nichts zu uebertragen.
         # rb_tag_fields: welche Metadaten im Einzelnen (Tooltip der Spalte Rekordbox).
         rb_tag_fields = {}
+        # Vorher: Sterne, die nur in Rekordbox geaendert wurden, und dessen Play-Zaehler.
+        ratings_mod.sync(cfg, self.lock)
+        ratings_mod.save_plays(cfg, self.lock)
         for p, fields in rekordbox_mod.tag_diff_map(_tag_rows(cfg)).items():
             extra = (["tags"] if _tag_update_needed(fields) else []) + (["bpm_half"] if "bpm_half" in fields else [])
             rb_diff[p] = [*rb_diff.get(p, []), *extra]
             if _tag_update_needed(fields):
                 rb_tag_fields[p] = [f for f in fields if f != "bpm_half"]
         self._json({"bpms": bpms, "tempo": tempo, "tempo_seq": tempo_seq, "tempo_main": tempo_main, "grid_bpm": grid_bpm,
+                    "stats": ratings_mod.stats(cfg),
                     "rb_diff": rb_diff, "rb_tag_fields": rb_tag_fields, "cue_counts": {p: list(n) for p, n in _cue_counts(cfg).items()},
                     "rb_compare": str(cfg.get("beatgrid_source") or "fallback") != "tracktab"})
 
@@ -9654,7 +9785,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             mytags = _mytag_items(cfg, [path]).get(path)
             with self._rekordbox_lock:
                 if action == "add":
-                    res = rekordbox_mod.add_track(path, row, prep["cues"], beats=prep["beats"],
+                    res = rekordbox_mod.add_track(path, ratings_mod.with_ratings(cfg, {path: row})[path], prep["cues"], beats=prep["beats"],
                                                   phrases=prep["phrases"], lead=prep["lead"],
                                                   audio_start_ms=prep["audio_start_ms"],
                                                   vocals=prep["vocals"], mytags=mytags)
@@ -9665,7 +9796,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                                                      audio_start_ms=prep["audio_start_ms"],
                                                      lead=prep["lead"], row=row, vocals=prep["vocals"],
                                                      mytags=mytags)
-            _mytag_base_from_results(cfg, [{"path": path, "mytags": mytags}], {path: res})
+            _mytag_base_from_results(cfg, [{"path": path, "mytags": mytags,
+                                            "tags": tag_row if action != "add" else None}], {path: res})
             return res
         except rekordbox_mod.RekordboxRunning as exc:
             self._json({"ok": False, "error": str(exc), "sticky": True}, 409)
@@ -12745,6 +12877,8 @@ def serve(console, port: int = 8756, open_browser: bool = True) -> int:
                      name="tagcheck", daemon=True).start()
     threading.Thread(target=_pack_old_grids, args=(cfg,),
                      name="grid-pack", daemon=True).start()
+    threading.Thread(target=_fill_labels, args=(cfg,),
+                     name="label-backfill", daemon=True).start()
     threading.Thread(target=_start_fswatch, args=(cfg,),
                      name="fswatch-start", daemon=True).start()
 

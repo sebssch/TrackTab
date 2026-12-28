@@ -6,6 +6,7 @@ damit nur neue oder geaenderte Dateien.
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -279,11 +280,13 @@ CREATE TABLE IF NOT EXISTS rekordbox_replace_pending (
 );
 
 -- Aenderungen am Playlisten-Baum in Rekordbox, die warten, weil es beim Bearbeiten
--- lief (app/rbjobs.py). Reihenfolge = id. op: add / create / rename / duplicate / move.
+-- lief (app/rbjobs.py). Reihenfolge = id. op: add / create / rename / duplicate / move / rules.
 -- node_id/parent_id/before_id sind Rekordbox-IDs oder die vorlaeufige Kennung
 -- (tmp_id, "tmp-...") einer selbst noch wartenden Playlist. node_name = Name beim
 -- Vormerken. started_ts: Anlegen wurde begonnen (Absturz dazwischen, siehe rbjobs.adopt()),
 -- known_ids: gleichnamige Playlisten, die es da schon gab (JSON-Liste von Rekordbox-IDs).
+-- rules: Regelwerk einer Smart Playlist (JSON, rbsmart.py) bei create und rules, base: das
+-- Regelwerk, von dem ein "rules" ausging.
 CREATE TABLE IF NOT EXISTS rekordbox_jobs (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     op         TEXT NOT NULL,
@@ -296,6 +299,8 @@ CREATE TABLE IF NOT EXISTS rekordbox_jobs (
     tmp_id     TEXT,
     started_ts REAL,
     known_ids  TEXT,
+    rules      TEXT,
+    base       TEXT,
     error      TEXT,
     ts         REAL
 );
@@ -447,6 +452,29 @@ CREATE TABLE IF NOT EXISTS mytag_base (
     ts       REAL
 );
 
+-- Bewertung in Sternen (app/ratings.py), nur hier, nie in der Datei. 0 = vom Nutzer
+-- geleert, keine Zeile = nie bewertet. Nutzerdaten wie user_tags.
+CREATE TABLE IF NOT EXISTS track_rating (
+    path   TEXT PRIMARY KEY,
+    rating INTEGER NOT NULL,
+    ts     REAL
+);
+
+-- Bewertung, auf der TrackTab und Rekordbox zuletzt gleich standen (ratings.plan()).
+CREATE TABLE IF NOT EXISTS rating_base (
+    path   TEXT PRIMARY KEY,
+    rating INTEGER NOT NULL,
+    ts     REAL
+);
+
+-- Rekordbox' Play-Zaehler und letztes Datum aus seinem Verlauf, nur gelesen
+-- (ratings.save_plays()). TrackTabs eigene Plays stehen in 'events'.
+CREATE TABLE IF NOT EXISTS rb_plays (
+    path  TEXT PRIMARY KEY,
+    plays INTEGER NOT NULL,
+    last  REAL
+);
+
 -- Von Hand bearbeitete Stimmungen (Tags-Dialog): ersetzen die aus der
 -- Messung (genremood.moods) abgeleitete Liste, bis der Nutzer sie
 -- zuruecksetzt. moods = JSON-Liste der Schluessel aus genremood.MOODS/THEMES
@@ -565,7 +593,7 @@ _COLUMNS = [
     "genre", "bpm", "has_cover",
     "album_artist", "composer", "year", "comment", "track_no", "track_total",
     "file_hash", "tag_issues", "key", "key_raw", "audio_hash", "cover_hash",
-    "compilation",
+    "compilation", "label", "remixer",
 ]
 
 # Spalten, die nach dem urspruenglichen Release der 'files'-Tabelle
@@ -597,6 +625,8 @@ _MIGRATIONS = [
     ("audio_hash", "TEXT"),
     ("cover_hash", "TEXT"),
     ("compilation", "INTEGER"),
+    ("label", "TEXT"),
+    ("remixer", "TEXT"),
 ]
 
 
@@ -625,6 +655,9 @@ def _ensure_playlist_columns(conn: sqlite3.Connection) -> None:
     rb_jobs = {row["name"] for row in conn.execute("PRAGMA table_info(rekordbox_jobs)")}
     if rb_jobs and "known_ids" not in rb_jobs:
         conn.execute("ALTER TABLE rekordbox_jobs ADD COLUMN known_ids TEXT")
+    for col in ("rules", "base"):
+        if rb_jobs and col not in rb_jobs:
+            conn.execute(f"ALTER TABLE rekordbox_jobs ADD COLUMN {col} TEXT")
     dj_track = {row["name"] for row in conn.execute("PRAGMA table_info(dj_track)")}
     if "rb_base" not in dj_track:
         conn.execute("ALTER TABLE dj_track ADD COLUMN rb_base TEXT")
@@ -897,6 +930,21 @@ def measurement_gaps(conn: sqlite3.Connection, min_duration_s: float,
     return {r["path"]: (bool(r["cut"]), bool(r["loud"])) for r in cur}
 
 
+def measured_rows(conn: sqlite3.Connection, paths: list[str],
+                  columns: tuple[str, ...]) -> dict[str, dict]:
+    """Fertige Zeilen mit Audio-Kennung als {pfad: {spalte: wert}}, fuer die
+    Uebernahme bei reinen Tag-Aenderungen (analyzer.reuse_measurement())."""
+    out: dict[str, dict] = {}
+    for i in range(0, len(paths), 500):
+        chunk = paths[i:i + 500]
+        for r in conn.execute(
+                f"SELECT path, {', '.join(columns)} FROM files"
+                f" WHERE status = 'ok' AND COALESCE(audio_hash, '') != ''"
+                f" AND path IN ({','.join('?' * len(chunk))})", chunk):
+            out[r["path"]] = {c: r[c] for c in columns}
+    return out
+
+
 def is_current(cache: dict, path: str, size: int, mtime: float) -> bool:
     entry = cache.get(path)
     if entry is None:
@@ -1037,7 +1085,7 @@ def import_file_moods(conn: sqlite3.Connection, path: str, text: str) -> None:
 
 _TAG_FIELDS = ("artist", "title", "album", "album_artist", "composer",
                "genre", "year", "bpm", "key", "key_raw", "comment", "track_no", "track_total",
-               "compilation")
+               "compilation", "label", "remixer")
 
 
 def update_tags(conn: sqlite3.Connection, path: str, fields: dict) -> None:
@@ -1086,6 +1134,23 @@ def set_compilations(conn: sqlite3.Connection, flags: dict[str, int]) -> int:
             "UPDATE files SET compilation = ? WHERE path = ?", (int(flag), path)).rowcount
     conn.commit()
     return changed
+
+
+def paths_without_label(conn: sqlite3.Connection) -> list[str]:
+    """Zeilen, deren Label oder Remixer noch nie gelesen wurde (NULL, vor diesem
+    Feature gescannt)."""
+    return [r["path"] for r in conn.execute(
+        "SELECT path FROM files WHERE label IS NULL OR remixer IS NULL")]
+
+
+def fill_labels(conn: sqlite3.Connection, values: dict[str, tuple[str, str]]) -> int:
+    """{pfad: (label, remixer)} nachtragen. Nur wo noch nichts steht: was waehrend des
+    Lesens im Dialog gespeichert wurde, bleibt. Mit commit, Zahl der Zeilen mit Wert."""
+    conn.executemany(
+        "UPDATE files SET label = COALESCE(label, ?), remixer = COALESCE(remixer, ?) WHERE path = ?",
+        [(lb, rx, p) for p, (lb, rx) in values.items()])
+    conn.commit()
+    return sum(1 for v in values.values() if any(v))
 
 
 def set_cover_hashes(conn: sqlite3.Connection, hashes: dict[str, str]) -> int:
@@ -1248,7 +1313,8 @@ _PATH_TABLES = ("files", "ignored", "corrected", "waveform",
                 "rekordbox", "rekordbox_ids", "rekordbox_pending", "rekordbox_stem_pending",
                 "rekordbox_replace_pending", "music_added", "cover_cache", "playlist_items", "dup_dismissed", "ignored_issues", "genremood", "user_tags", "mood_edit",
                 "phrases", "dj_track", "waveform_color", "grid_tempo", "rb_snapshot", "autocue_log", "autocue_proposal",
-                "playlist_link_items", "vocals", "mytag_base", "comment_entry", "mik_energy")
+                "playlist_link_items", "vocals", "mytag_base", "comment_entry", "mik_energy",
+                "track_rating", "rating_base", "rb_plays")
 
 
 def move_path(conn: sqlite3.Connection, old_path: str, new_path: str) -> bool:
@@ -1515,7 +1581,7 @@ def reconcile_case_renames(conn: sqlite3.Connection,
 # sich jederzeit neu berechnen bzw. abgleichen.
 _PRUNE_TABLES = ("files", "waveform", "rekordbox", "rekordbox_ids", "rekordbox_pending",
                   "rekordbox_stem_pending", "rekordbox_replace_pending", "music_added", "genremood", "phrases", "waveform_color", "grid_tempo", "rb_snapshot",
-                  "vocals", "mytag_base", "autocue_proposal", "comment_entry", "mik_energy")
+                  "vocals", "mytag_base", "autocue_proposal", "comment_entry", "mik_energy", "rating_base", "rb_plays")
 
 
 def prune_missing(conn: sqlite3.Connection, existing: set[str]) -> list[str]:
@@ -1757,6 +1823,58 @@ def set_mytag_base(conn: sqlite3.Connection, items: dict, category: str) -> None
     conn.commit()
 
 
+def ratings_map(conn: sqlite3.Connection) -> dict[str, int]:
+    """Pfad -> Sterne. 0 = vom Nutzer geleert, nie bewertete Tracks fehlen."""
+    return {r["path"]: r["rating"] for r in conn.execute("SELECT path, rating FROM track_rating")}
+
+
+def rating_base_map(conn: sqlite3.Connection) -> dict[str, int]:
+    return {r["path"]: r["rating"] for r in conn.execute("SELECT path, rating FROM rating_base")}
+
+
+def _set_stars(conn: sqlite3.Connection, table: str, items: dict[str, int]) -> None:
+    now = time.time()
+    conn.executemany(f"INSERT OR REPLACE INTO {table} (path, rating, ts) VALUES (?, ?, ?)",
+                     [(p, int(v), now) for p, v in items.items()])
+    conn.commit()
+
+
+def set_ratings(conn: sqlite3.Connection, items: dict[str, int]) -> None:
+    """{pfad: Sterne} setzen, mit commit."""
+    _set_stars(conn, "track_rating", items)
+
+
+def set_rating_base(conn: sqlite3.Connection, items: dict[str, int]) -> None:
+    _set_stars(conn, "rating_base", items)
+
+
+def rb_plays_map(conn: sqlite3.Connection) -> dict[str, list]:
+    """Pfad -> [Plays in Rekordbox, zuletzt gespielt (Unix-Zeit, 0 = unbekannt)]."""
+    return {r["path"]: [r["plays"], r["last"] or 0]
+            for r in conn.execute("SELECT path, plays, last FROM rb_plays")}
+
+
+def rb_plays_stamp(conn: sqlite3.Connection) -> str:
+    """Stand der master.db, aus dem rb_plays stammt."""
+    row = conn.execute("SELECT value FROM app_info WHERE key = 'rb_plays_stamp'").fetchone()
+    return row["value"] if row else ""
+
+
+def replace_rb_plays(conn: sqlite3.Connection, plays: dict[str, tuple], stamp: str) -> None:
+    """Den ganzen Stand aus Rekordbox ersetzen, in einer Transaktion."""
+    conn.execute("INSERT OR REPLACE INTO app_info (key, value) VALUES ('rb_plays_stamp', ?)", (stamp,))
+    conn.execute("DELETE FROM rb_plays")
+    conn.executemany("INSERT INTO rb_plays (path, plays, last) VALUES (?, ?, ?)",
+                     [(p, n, last) for p, (n, last) in plays.items()])
+    conn.commit()
+
+
+def play_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Pfad -> Wiedergaben in TrackTabs Player (ab 30 Sekunden, siehe /api/play)."""
+    return {r["path"]: r["n"] for r in conn.execute(
+        "SELECT path, COUNT(*) AS n FROM events WHERE kind = 'play' AND path IS NOT NULL GROUP BY path")}
+
+
 def user_tags_of(conn: sqlite3.Connection, path: str) -> list[str]:
     """Eigene Tags eines Pfads (alphabetisch, wie user_tags_map())."""
     return [r["tag"] for r in conn.execute(
@@ -1869,6 +1987,34 @@ def shrink(conn: sqlite3.Connection) -> bool:
         return True
     except BlockingIOError:
         return False
+    finally:
+        # Auch nach einem Fehlschlag: beim Umwandeln geht die geteilte Sperre verloren.
+        fcntl.flock(fd, fcntl.LOCK_SH)
+
+
+class DatabaseInUse(ValueError):
+    """Ein anderer Prozess benutzt die Datenbank, die gerade ausgetauscht werden soll."""
+
+    def __init__(self) -> None:
+        super().__init__("Ein anderer TrackTab-Prozess benutzt die Datenbank gerade "
+                         "(TrackTab selbst oder ein Scan im Terminal). Bitte ihn zuerst beenden.")
+
+
+@contextlib.contextmanager
+def exclusive_use(path: str | Path):
+    """Um einen Austausch der Datenbank: kein anderer Prozess darf sie offen haben, ein
+    gerade startender wartet (_mark_in_use()). Sonst DatabaseInUse. Andere Threads dieses
+    Prozesses haelt das nicht ab. Kann das Laufwerk keine Dateisperren, geht es ohne."""
+    fd = _mark_in_use(str(path))
+    if fd is None:
+        yield
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise DatabaseInUse() from exc
+        yield
     finally:
         # Auch nach einem Fehlschlag: beim Umwandeln geht die geteilte Sperre verloren.
         fcntl.flock(fd, fcntl.LOCK_SH)
@@ -2968,7 +3114,8 @@ def rekordbox_jobs(conn: sqlite3.Connection) -> list[dict]:
     paths: dict[int, list[str]] = {}
     for r in conn.execute("SELECT job_id, path FROM rekordbox_job_items ORDER BY job_id, pos"):
         paths.setdefault(r["job_id"], []).append(r["path"])
-    return [{**dict(r), "folder": bool(r["folder"]), "paths": list(dict.fromkeys(paths.get(r["id"], [])))}
+    return [{**dict(r), "folder": bool(r["folder"]), "paths": list(dict.fromkeys(paths.get(r["id"], []))),
+             **{k: json.loads(r[k]) if r[k] else None for k in ("rules", "base")}}
             for r in conn.execute("SELECT * FROM rekordbox_jobs ORDER BY id")]
 
 
@@ -2986,10 +3133,11 @@ def rekordbox_jobs_rev(conn: sqlite3.Connection) -> str:
 
 def rekordbox_job_add(conn: sqlite3.Connection, job: dict) -> int:
     cur = conn.execute(
-        "INSERT INTO rekordbox_jobs (op, node_id, parent_id, before_id, name, node_name, folder, tmp_id, ts) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO rekordbox_jobs (op, node_id, parent_id, before_id, name, node_name, folder, tmp_id, ts, "
+        "rules, base) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (job["op"], job.get("node_id"), job.get("parent_id"), job.get("before_id"), job.get("name"),
-         job.get("node_name"), int(bool(job.get("folder"))), job.get("tmp_id"), time.time()))
+         job.get("node_name"), int(bool(job.get("folder"))), job.get("tmp_id"), time.time(),
+         *(json.dumps(job[k], ensure_ascii=False) if job.get(k) else None for k in ("rules", "base"))))
     conn.executemany("INSERT INTO rekordbox_job_items (job_id, pos, path) VALUES (?, ?, ?)",
                      [(cur.lastrowid, i, p) for i, p in enumerate(job.get("paths") or [])])
     conn.commit()
@@ -3056,6 +3204,14 @@ def rekordbox_jobs_discard(conn: sqlite3.Connection, ids: list[int]) -> list[int
             if later:
                 conn.execute("UPDATE rekordbox_jobs SET node_name = ? WHERE id = ?", (job["node_name"], later["id"]))
                 later["node_name"] = job["node_name"]
+        if job["op"] == "rules":
+            # Ebenso erwartet eine spaetere Regelaenderung wieder die Regeln davor.
+            later = next((j for k, j in jobs.items() if k > i and k not in drop
+                          and j["op"] == "rules" and j["node_id"] == job["node_id"]), None)
+            if later:
+                conn.execute("UPDATE rekordbox_jobs SET base = ? WHERE id = ?",
+                             (json.dumps(job["base"], ensure_ascii=False), later["id"]))
+                later["base"] = job["base"]
         if job["tmp_id"]:
             conn.execute("UPDATE rekordbox_jobs SET before_id = NULL WHERE before_id = ?", (job["tmp_id"],))
         conn.execute("DELETE FROM rekordbox_job_items WHERE job_id = ?", (i,))

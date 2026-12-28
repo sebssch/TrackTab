@@ -120,6 +120,52 @@ class MeasureCache:
                 self._items.popitem(last=False)
 
 
+# Spalten, aus denen reuse_measurement() eine Messung wiederherstellt
+# (gelesen von db.measured_rows()).
+REUSE_COLUMNS = (
+    "status", "reasons", "audio_hash", "sample_rate", "channels",
+    "cutoff_hz", "raw_cutoff_hz", "steepness_db", "plateau_db", "edge_segments",
+    "at_nyquist", "gated_blocks", "total_blocks", "spectrum",
+    "integrated_lufs", "true_peak_dbtp", "lra_lu",
+)
+
+
+def reuse_measurement(old: dict | None, audio_hash: str, cfg: dict, pr) -> tuple:
+    """(Spektrum, Lautheit) aus der bisherigen Zeile derselben Datei, je None,
+    wenn neu gemessen werden muss.
+
+    Anlass: ein anderes Programm (Music.app, Mixed In Key) schreibt nur Tags.
+    Groesse und mtime aendern sich, der Ton nicht -- die Messung gilt weiter.
+    Uebernommen wird nur bei gleicher, bekannter Audio-Kennung und nur, was
+    die Zeile vollstaendig hat; alte Zeilen ohne plateau_db/edge_segments
+    werden dabei also frisch gemessen."""
+    if not old or not audio_hash or old["audio_hash"] != audio_hash or old["status"] != "ok" \
+            or old["sample_rate"] != pr.sample_rate or old["channels"] != pr.channels:
+        return None, None
+    sr = lr = None
+    needed = ("raw_cutoff_hz", "steepness_db", "plateau_db", "edge_segments", "spectrum")
+    if (old["cutoff_hz"] or 0) > 0 and all(old[k] is not None for k in needed) \
+            and SPECTRAL_SKIPPED_REASON not in (old["reasons"] or ""):
+        try:
+            sr = spectral_mod.SpectralResult(
+                ok=True, cutoff_hz=old["cutoff_hz"], raw_cutoff_hz=old["raw_cutoff_hz"],
+                steepness_db=old["steepness_db"], plateau_db=old["plateau_db"],
+                edge_segments=json.loads(old["edge_segments"]),
+                # Schwelle neu anwenden wie classify.from_row().
+                is_brickwall=old["steepness_db"] >= float(cfg["steep_brickwall_db"]),
+                at_nyquist=bool(old["at_nyquist"]),
+                gated_blocks=old["gated_blocks"] or 0, total_blocks=old["total_blocks"] or 0,
+                spectrum=json.loads(old["spectrum"]))
+        except ValueError:
+            sr = None                    # beschaedigtes JSON: neu messen
+    # 0.0 = Vorgabe ohne Messung, siehe db.measurement_gaps().
+    if old["integrated_lufs"] and old["true_peak_dbtp"] is not None and old["lra_lu"] is not None:
+        lr = loudness_mod.LoudnessResult(
+            ok=True, integrated_lufs=old["integrated_lufs"],
+            true_peak_dbtp=old["true_peak_dbtp"], lra_lu=old["lra_lu"])
+    return sr, lr
+
+
 def blank_row(path: str, size: int, mtime: float) -> dict:
     """Grundzeile mit status 'error' und allen Spalten auf ihrer Vorgabe.
 
@@ -137,7 +183,7 @@ def blank_row(path: str, size: int, mtime: float) -> dict:
         "genre": "", "bpm": 0.0, "has_cover": 0,
         "album_artist": "", "composer": "", "year": 0, "comment": "",
         "track_no": 0, "track_total": 0, "key": "", "key_raw": "",
-        "cover_hash": "", "compilation": 0,
+        "cover_hash": "", "compilation": 0, "label": "", "remixer": "",
         "cutoff_hz": 0.0, "raw_cutoff_hz": 0.0, "steepness_db": 0.0,
         "plateau_db": 0.0, "edge_segments": [],
         "is_brickwall": 0, "at_nyquist": 0,
@@ -153,7 +199,8 @@ def blank_row(path: str, size: int, mtime: float) -> dict:
 def analyse_file(job: tuple, cache: MeasureCache | None = None) -> dict:
     """Eine Datei vollstaendig messen. 'cache' (optional, nur im
     Serverprozess): bereits gemessenen Audioinhalt nicht erneut dekodieren,
-    siehe MeasureCache. Ohne Cache (Scan-Worker) wie bisher."""
+    siehe MeasureCache. Scan-Worker haben keinen Cache; ihnen gibt run_scan()
+    die bisherige Zeile als cfg["_previous"] mit (reuse_measurement())."""
     path, size, mtime, cfg = job
     row = blank_row(path, size, mtime)
 
@@ -202,18 +249,20 @@ def analyse_file(job: tuple, cache: MeasureCache | None = None) -> dict:
 
     cache_key = MeasureCache.key(row["audio_hash"], cfg, pr) if cache is not None else None
     cached = cache.get(cache_key) if cache is not None else None
-    sr = lr = None
+    sr, lr = cached if cached is not None else \
+        reuse_measurement(cfg.get("_previous"), row["audio_hash"], cfg, pr)
+    # Kein DB-Feld: run_scan() zaehlt damit, was nicht neu dekodiert wurde.
+    row["reused"] = cached is None and sr is not None and lr is not None
 
-    if cfg.get("_skip_spectral"):
+    # Abgewaehlt heisst nur "nicht messen": eine uebernommene Messung bleibt.
+    if cfg.get("_skip_spectral") and sr is None:
         # Cutoff Scan abgewaehlt -- nur Metadaten, kein ffmpeg-Dekodierdurchgang.
         # verdict bleibt beim Default VERDICT_UNKNOWN aus der row-Vorlage oben.
         row["status"] = "ok"
         row["error"] = ""
         row["reasons"] = [SPECTRAL_SKIPPED_REASON]
     else:
-        if cached is not None:
-            sr, lr = cached
-        else:
+        if sr is None:
             try:
                 sr = spectral_mod.analyse(path, pr.sample_rate, pr.duration_s, cfg,
                                            pr.channels or 2)
@@ -253,18 +302,17 @@ def analyse_file(job: tuple, cache: MeasureCache | None = None) -> dict:
 
     # Eigener Dekodierdurchgang, unabhaengig vom Tiefpass-Verdikt oben --
     # ein Fehlschlag hier darf den Rest der Zeile nicht entwerten.
-    if not cfg.get("_skip_loudness"):
-        if cached is None:
-            try:
-                lr = loudness_mod.analyse(path, pr.duration_s, cfg)
-            except Exception:                              # noqa: BLE001
-                lr = None
-        if lr is not None and lr.ok:
-            row.update({
-                "integrated_lufs": lr.integrated_lufs,
-                "true_peak_dbtp": lr.true_peak_dbtp,
-                "lra_lu": lr.lra_lu,
-            })
+    if lr is None and cached is None and not cfg.get("_skip_loudness"):
+        try:
+            lr = loudness_mod.analyse(path, pr.duration_s, cfg)
+        except Exception:                                  # noqa: BLE001
+            lr = None
+    if lr is not None and lr.ok:
+        row.update({
+            "integrated_lufs": lr.integrated_lufs,
+            "true_peak_dbtp": lr.true_peak_dbtp,
+            "lra_lu": lr.lra_lu,
+        })
 
     if cached is None and cache is not None and sr is not None:
         cache.put(cache_key, copy.deepcopy((sr, lr)))

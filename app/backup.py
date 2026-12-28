@@ -89,6 +89,7 @@ def _pack(src: Path, dest: Path) -> None:
                 fout = gzip.open(tmp, "wb", compresslevel=1)
             with fout:
                 shutil.copyfileobj(fin, fout, _COPY_BUF)
+        cfgmod.fsync_file(tmp)                  # danach raeumt prune_backups() aeltere weg
         os.replace(tmp, dest)
     finally:
         tmp.unlink(missing_ok=True)
@@ -134,10 +135,19 @@ def create_backup(cfg: dict | None = None, dest: str | Path | None = None,
     src = _db_path(cfg)
     if dest is not None:
         dest = Path(dest)
+        if _is_live(dest, src):
+            raise ValueError("Das ist die laufende Datenbank von TrackTab. "
+                             "Bitte einen anderen Namen oder Ordner wählen.")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists():
-            dest.unlink()
-        _vacuum_into(src, dest)
+        # Eine vorhandene Datei weicht erst dem fertigen Export.
+        raw = dest.with_name(f".{dest.name}.vacuum")
+        raw.unlink(missing_ok=True)
+        try:
+            _vacuum_into(src, raw)
+            cfgmod.fsync_file(raw)
+            os.replace(raw, dest)
+        finally:
+            raw.unlink(missing_ok=True)
         return dest
     dest = backup_dir(cfg) / _auto_name(mark)
     raw = dest.with_name(f".{dest.name}.vacuum")
@@ -148,6 +158,21 @@ def create_backup(cfg: dict | None = None, dest: str | Path | None = None,
     finally:
         raw.unlink(missing_ok=True)
     return dest
+
+
+def _is_live(path: Path, live: Path) -> bool:
+    """Zeigt 'path' auf die laufende Datenbank oder eine ihrer Begleitdateien? Auch ueber
+    einen Verweis oder in anderer Schreibweise (das Laufwerk unterscheidet meist kein A und a)."""
+    for suffix in ("", "-wal", "-shm", ".lock"):
+        own = live.with_name(live.name + suffix)
+        if db_mod.path_norm_key(os.path.realpath(path)) == db_mod.path_norm_key(os.path.realpath(own)):
+            return True
+        try:
+            if os.path.samefile(path, own):
+                return True
+        except OSError:                          # eine der beiden gibt es nicht
+            pass
+    return False
 
 
 def _vacuum_into(src: Path, dest: Path) -> None:
@@ -257,15 +282,26 @@ class NewerBackup(ValueError):
         self.version = version
 
 
+# Meldungen von quick_check, die nur den Inhalt gegen das Schema betreffen. Die Datei
+# selbst ist dann heil; ein Backup deswegen abzulehnen, naehme dem Nutzer den Rueckweg.
+_SCHEMA_NOTES = ("NULL value in", "CHECK constraint failed", "NUMERIC value in", "TEXT value in",
+                 "non-INT value in", "non-TEXT value in", "non-BLOB value in")
+
+
 def _validate(path: Path) -> None:
-    """Kurzer Plausibilitaetscheck, bevor eine Datei als Datenbank eingespielt
-    wird -- ein klarer Fehler ist besser als eine kaputte quality.db. Lehnt auch
+    """Prueft eine Datei, bevor sie als Datenbank eingespielt wird -- ein klarer
+    Fehler ist besser als eine kaputte quality.db. quick_check liest dafuer jede
+    Seite: ein Schaden in einer anderen Tabelle fiele sonst nicht auf. Lehnt auch
     Staende aus einer neueren Version ab: deren Felder kennt diese nicht und
     wuerde sie beim naechsten Speichern verlieren. Es zaehlt, wer zuletzt damit
     gearbeitet hat: eigene Sicherungen nach einem Downgrade gehen."""
     try:
         conn = sqlite3.connect(str(path))
         try:
+            damage = [r[0] for r in conn.execute("PRAGMA quick_check")
+                      if r[0] != "ok" and not str(r[0]).startswith(_SCHEMA_NOTES)]
+            if damage:
+                raise ValueError(f"Die Datenbank darin ist beschädigt: {str(damage[0])[:200]}")
             conn.execute("SELECT COUNT(*) FROM files")
             version = db_mod.writer_version(conn)
         finally:
@@ -276,11 +312,61 @@ def _validate(path: Path) -> None:
         raise NewerBackup(version)
 
 
+# So lange wartet das Einspielen auf einen Schreiber in diesem Prozess.
+_SWAP_WAIT_S = 10.0
+# SQLite-Fehler, bei denen sich in die bisherige Datei nicht mehr schreiben laesst:
+# READONLY (andere Seitengroesse), CORRUPT, NOTADB.
+_UNUSABLE = (8, 11, 26)
+
+
+def _swap_in(staged: Path, dest: Path) -> None:
+    """Inhalt von 'staged' an die Stelle von 'dest' bringen, ganz oder gar nicht.
+
+    Nicht per os.replace(): eine noch offene Verbindung schriebe in die entfernte Datei
+    weiter (ihre Aenderung waere ohne Fehlermeldung weg), und bricht der Prozess vor dem
+    Loeschen des alten -wal ab, wendet SQLite es auf den neuen Stand an. Die Backup-Funktion
+    von SQLite schreibt in einer Transaktion in dieselbe Datei. Getauscht wird nur, wenn die
+    bisherige Datei selbst kaputt ist."""
+    if dest.exists():
+        try:
+            _copy_into(staged, dest)
+            return
+        except sqlite3.DatabaseError as exc:
+            if (getattr(exc, "sqlite_errorcode", 0) & 0xFF) not in _UNUSABLE:
+                raise
+    # Erst das WAL der alten Datei weg, dann tauschen: nie umgekehrt.
+    for suffix in ("-wal", "-shm"):
+        dest.with_name(dest.name + suffix).unlink(missing_ok=True)
+    cfgmod.fsync_file(staged)
+    os.replace(staged, dest)
+
+
+def _copy_into(staged: Path, dest: Path) -> None:
+    until = time.monotonic() + _SWAP_WAIT_S
+
+    def waiting(status: int, _left: int, _total: int) -> None:
+        # Connection.backup() versucht es bei BUSY/LOCKED sonst ohne Ende.
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > until:
+            raise db_mod.DatabaseInUse()
+
+    src = sqlite3.connect(str(staged))
+    try:
+        conn = sqlite3.connect(str(dest), timeout=1.0)
+        try:
+            src.backup(conn, progress=waiting, sleep=0.1)
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")     # nur Aufraeumen, darf ausfallen
+        finally:
+            conn.close()
+    finally:
+        src.close()
+
+
 def restore_backup(source: str | Path, cfg: dict | None = None) -> Path | None:
     """
     Spielt ein Backup als aktuelle Datenbank ein. Der bisherige Stand wird
     vorher selbst weggesichert (Rueckgabewert) -- eine Wiederherstellung soll
-    sich noetigenfalls wieder rueckgaengig machen lassen.
+    sich noetigenfalls wieder rueckgaengig machen lassen. db.DatabaseInUse, solange
+    ein anderer Prozess die Datenbank benutzt.
     """
     cfg = cfg or cfgmod.load()
     source = Path(source)
@@ -289,7 +375,7 @@ def restore_backup(source: str | Path, cfg: dict | None = None) -> Path | None:
     dest = _db_path(cfg)
     dest.parent.mkdir(parents=True, exist_ok=True)
     # Erst entpacken und pruefen, dann die aktuelle DB anfassen. Die Temp-Datei
-    # liegt neben quality.db, damit os.replace() unten atomar bleibt.
+    # liegt neben quality.db, damit os.replace() in _swap_in() atomar bleibt.
     staged = dest.with_name(f".{dest.name}.restore")
     staged.unlink(missing_ok=True)
     try:
@@ -297,31 +383,23 @@ def restore_backup(source: str | Path, cfg: dict | None = None) -> Path | None:
         _validate(staged)
 
         safety = None
-        if dest.exists():
-            try:
-                safety = create_backup(cfg, mark=_RESTORE_MARK)
-            except sqlite3.Error:
-                # Die aktuelle Datenbank ist selbst nicht sauber lesbar (z.B.
-                # beschaedigt) -- genau dann darf die Sicherung nicht an einem
-                # VACUUM scheitern. Die Bytes roh (gepackt) aufzuheben ist dann
-                # die einzige Moeglichkeit, den alten Stand zu behalten.
-                safety = backup_dir(cfg) / _auto_name(_RESTORE_MARK)
-                _pack(dest, safety)
-            prune_backups(cfg)
-        os.replace(staged, dest)
+        with db_mod.exclusive_use(dest):
+            if dest.exists():
+                try:
+                    safety = create_backup(cfg, mark=_RESTORE_MARK)
+                except sqlite3.Error:
+                    # Die aktuelle Datenbank ist selbst nicht sauber lesbar (z.B.
+                    # beschaedigt) -- genau dann darf die Sicherung nicht an einem
+                    # VACUUM scheitern. Die Bytes roh (gepackt) aufzuheben ist dann
+                    # die einzige Moeglichkeit, den alten Stand zu behalten.
+                    safety = backup_dir(cfg) / _auto_name(_RESTORE_MARK)
+                    _pack(dest, safety)
+                prune_backups(cfg)
+            _swap_in(staged, dest)
     finally:
         for leftover in (staged, staged.with_name(staged.name + "-wal"),
                          staged.with_name(staged.name + "-shm")):
             leftover.unlink(missing_ok=True)
-    # quality.db laeuft im WAL-Modus (siehe db.connect). Ein liegengebliebenes
-    # -wal/-shm gehoert zur ALTEN Datei -- SQLite wuerde es sonst auf den
-    # frisch eingespielten Stand anwenden und ihn damit verfaelschen.
-    for suffix in ("-wal", "-shm"):
-        stale = dest.with_name(dest.name + suffix)
-        try:
-            stale.unlink()
-        except OSError:
-            pass
     # Der eingespielte Stand kann ein aelteres Schema haben -- die einmalige
     # Einrichtung je Prozess muss ihn deshalb erneut sehen.
     db_mod.forget_setup(dest)

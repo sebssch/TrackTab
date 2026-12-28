@@ -28,6 +28,8 @@ function replaceFields() {
     {key: "album", rk: "al", input: "tagsAlbum", sug: "tagsSuggestAlbum"},
     {key: "album_artist", rk: "aa", input: "tagsAlbumArtist", sug: "tagsSuggestAlbumArtist"},
     {key: "composer", rk: "cp", input: "tagsComposer", sug: "tagsSuggestComposer"},
+    {key: "remixer", rk: "rx", input: "tagsRemixer", sug: "tagsSuggestRemixer"},
+    {key: "label", rk: "lb", input: "tagsLabel", sug: "tagsSuggestLabel"},
     {key: "genre", rk: "ge", input: "tagsGenre", sug: "tagsSuggestGenre"},
     {key: "comment", rk: "cm", input: "tagsComment", sug: "tagsSuggestComment"},
   ];

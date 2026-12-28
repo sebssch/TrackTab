@@ -407,7 +407,7 @@ def _full_backup(args, cfg) -> int:
              "verify": "Backup wird geprüft", "music_list": "Musikdateien werden verglichen",
              "music": "Musik wird kopiert"}
 
-    def progress(phase: str, _done: int, _total: int) -> None:
+    def progress(phase: str, _done: int, _total: int, _files=None) -> None:
         if phase != last["phase"]:
             last["phase"] = phase
             console.print(f"[dim]{names.get(phase, phase)} …[/dim]")

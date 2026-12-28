@@ -8,9 +8,9 @@ from unittest import mock
 
 import numpy as np
 
-from mutagen.id3 import COMM
+from mutagen.id3 import COMM, GEOB, ID3, TIT2
 
-from app import config, convert, db, media, probe, settings, stemjob, stems, taganomaly, tags
+from app import config, convert, db, media, probe, rewrite, settings, stemjob, stems, taganomaly, tags
 from tests import make_audio
 
 # Endung der Quelle -> (Encoder-Argumente, Format und Bittiefe des Stems)
@@ -97,6 +97,35 @@ class Convert(unittest.TestCase):
             out = convert.convert_format(str(path), target, self.cfg, trash_original=False)["new_path"]
             self.assertEqual([f.data for f in new(out).tags.getall("GEOB")], [b"xyz"], ext)
 
+    def test_unreadable_tags_stop_the_conversion(self):
+        """Beschaedigter Tag-Block: das Original bleibt, statt dass eine Datei ohne Tags entsteht."""
+        def damage(raw, ext):
+            if ext in ("wav", "aiff"):
+                raw[raw.rindex(b"ID3") + 3] = 9                     # ID3-Version, die es nicht gibt
+            else:                                                   # Laengenangabe weit ueber das Dateiende
+                at = raw.lower().index(b"title=") - 4 if ext == "flac" else raw.index(b"ilst") + 4
+                raw[at:at + 4] = b"\x7f\xff\xff\x7f"
+        with mock.patch.object(media, "move_to_trash") as trash:
+            for ext, target in (("wav", "aiff"), ("wav", "mp3_320"), ("aiff", "wav"), ("flac", "alac"), ("m4a", "wav")):
+                with self.subTest(source=ext, target=target):
+                    path = self.source(ext, SOURCES[ext][0])
+                    raw = bytearray(path.read_bytes())
+                    damage(raw, ext)
+                    path.write_bytes(raw)
+                    with self.assertRaisesRegex(convert.ConvertError, "Tags"):
+                        convert.convert_format(str(path), target, self.cfg)
+                    self.assertEqual(path.read_bytes(), raw)
+                    path.unlink()
+                    self.assertEqual(list(self.dir.iterdir()), [], "nichts Halbes bleibt liegen")
+            trash.assert_not_called()
+
+    def test_files_without_tags_convert(self):
+        for ext, target in (("wav", "aiff"), ("aiff", "wav"), ("flac", "alac"), ("m4a", "flac"), ("mp3", "aac_256")):
+            codec = SOURCES[ext][0] if ext in SOURCES else ["-b:a", "320k", "-id3v2_version", "0"]
+            path = make_audio(f"ohne/{ext}/o.{ext}", 2.0, *codec, "-map_metadata", "-1")
+            out = convert.convert_format(str(path), target, self.cfg, trash_original=False)
+            self.assertTrue(Path(out["new_path"]).is_file(), ext)
+
     def test_one_target_stays_selected(self):
         keys = ["convert_" + t for t in convert.TARGETS]
         self.assertEqual(set(keys), {k for k in config.defaults() if k.startswith("convert_")})
@@ -107,6 +136,45 @@ class Convert(unittest.TestCase):
     def test_music_app_knows_no_flac(self):
         self.assertFalse(media.music_supports("/m/a.FLAC"))
         self.assertTrue(media.music_supports("/m/a.m4a"))
+
+
+class Rewrite(unittest.TestCase):
+    """Bitrate korrigieren (rewrite.py): nie Tags verlieren."""
+    def setUp(self):
+        trash = tempfile.TemporaryDirectory(prefix="tracktab-papierkorb-")
+        self.addCleanup(trash.cleanup)
+        self.trashed = []
+
+        def move(path):
+            self.trashed.append(path)
+            shutil.move(path, Path(trash.name) / f"{len(self.trashed)}-{Path(path).name}")
+        patch = mock.patch.object(media, "move_to_trash", side_effect=move)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_unreadable_tags_stop_the_rewrite(self):
+        for name, reader in (("r.mp3", "ID3"), ("r.m4a", "MP4")):
+            path = make_audio(name, 3.0, "-b:a", "192k")
+            before = path.read_bytes()
+            with mock.patch.object(rewrite, reader, side_effect=OSError("Lesefehler")), \
+                    self.assertRaises(rewrite.RewriteError):
+                rewrite.rewrite_bitrate(str(path), 128, config.load())
+            self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.trashed, [])
+
+    def test_tags_survive_and_files_without_tags_still_work(self):
+        for name in ("t.mp3", "t.aac"):
+            path = make_audio(name, 3.0, "-b:a", "192k", *(["-id3v2_version", "0"] if name == "t.mp3" else []))
+            rewrite.rewrite_bitrate(str(path), 128, config.load())
+            self.assertIsNone(rewrite._load_tags(path), name)
+            frames = ID3()
+            frames.add(TIT2(encoding=3, text="Titel"))
+            frames.add(GEOB(encoding=3, desc="Serato", data=b"cues"))
+            frames.save(str(path))
+            rewrite.rewrite_bitrate(str(path), 96, config.load())
+            after = ID3(str(path))
+            self.assertEqual((str(after["TIT2"]), after.getall("GEOB")[0].data), ("Titel", b"cues"), name)
+            self.assertAlmostEqual(probe.probe(str(path)).duration_s, 3.0, delta=0.3)
 
 
 class CommentFrames(unittest.TestCase):

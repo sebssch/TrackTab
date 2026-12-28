@@ -264,6 +264,50 @@ def _raw_id3(tags) -> str:
     return str(tags.getall("TKEY")[0]).strip() if tags.getall("TKEY") else ""
 
 
+# Label und Remixer. FLAC kennt fuer das Label mehrere Namen: gelesen werden alle,
+# geschrieben wird "label", die anderen nur dort, wo sie schon stehen (sonst kaeme
+# ein geleertes Label ueber den zweiten Namen zurueck).
+_MP4_LABEL_ATOM = "----:com.apple.iTunes:LABEL"
+_MP4_REMIXER_ATOM = "----:com.apple.iTunes:REMIXER"
+_FLAC_LABEL_NAMES = ("label", "organization", "publisher")
+
+
+def _id3_text(tags, frame: str) -> str:
+    """Text eines ID3-Frames, mehrere Werte mit Komma verbunden."""
+    frames = tags.getall(frame)
+    return ", ".join(x for x in (str(v).strip() for v in frames[0].text) if x) if frames else ""
+
+
+def _mp4_free_name(tags, atom: str) -> str | None:
+    """Vorhandener Name eines Freiform-Atoms, Gross/Klein egal (Picard schreibt
+    LABEL, andere Programme Label)."""
+    return next((k for k in (tags or {}) if str(k).casefold() == atom.casefold()), None)
+
+
+def _mp4_free_text(tags, atom: str) -> str:
+    name = _mp4_free_name(tags, atom)
+    values = [v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+              for v in (tags[name] if name else [])]
+    return ", ".join(v.strip() for v in values if v.strip())
+
+
+def _set_mp4_free_text(tags, atom: str, value: str) -> None:
+    from mutagen.mp4 import MP4FreeForm
+    name = _mp4_free_name(tags, atom)
+    if name:
+        del tags[name]
+    if value:
+        tags[atom] = [MP4FreeForm(value.encode("utf-8"))]
+
+
+def _flac_text(audio, *names: str) -> str:
+    for name in names:
+        value = ", ".join(v.strip() for v in (audio.get(name) or []) if v.strip())
+        if value:
+            return value
+    return ""
+
+
 def _read_extra_id3(path: str, suffix: str) -> dict:
     tags, _ = _id3_tags(path, suffix)
     genre = ""
@@ -295,6 +339,7 @@ def _read_extra_id3(path: str, suffix: str) -> dict:
             "year": year, "comment": comment,
             "track_no": track_no, "track_total": track_total,
             "key": normalize_key(_raw_id3(tags)), "key_raw": _raw_id3(tags),
+            "label": _id3_text(tags, "TPUB"), "remixer": _id3_text(tags, "TPE4"),
             "compilation": _compilation_id3(tags)}
 
 
@@ -305,7 +350,7 @@ def _compilation_id3(tags) -> int:
 
 
 def _write_tags_id3(path: str, suffix: str, fields: dict) -> None:
-    from mutagen.id3 import TPE1, TIT2, TALB, TPE2, TCOM, TCON, TYER, TBPM, TKEY, COMM, TRCK
+    from mutagen.id3 import TPE1, TIT2, TALB, TPE2, TPE4, TPUB, TCOM, TCON, TYER, TBPM, TKEY, COMM, TRCK
     tags, save = _id3_tags(path, suffix)
     if "artist" in fields:
         tags.setall("TPE1", [TPE1(encoding=3, text=[fields["artist"] or ""])])
@@ -317,6 +362,10 @@ def _write_tags_id3(path: str, suffix: str, fields: dict) -> None:
         tags.setall("TPE2", [TPE2(encoding=3, text=[fields["album_artist"] or ""])])
     if "composer" in fields:
         tags.setall("TCOM", [TCOM(encoding=3, text=[fields["composer"] or ""])])
+    for key, frame in (("label", TPUB), ("remixer", TPE4)):
+        if key in fields:
+            text = (fields[key] or "").strip()
+            tags.setall(frame.__name__, [frame(encoding=3, text=[text])] if text else [])
     if "genre" in fields:
         tags.setall("TCON", [TCON(encoding=3, text=[fields["genre"] or ""])])
     if "compilation" in fields:
@@ -418,6 +467,8 @@ def _read_extra_mp4(path: str) -> dict:
             "track_no": track_no, "track_total": track_total,
             "key": normalize_key(_key_from_mp4(tags)),
             "key_raw": _key_from_mp4(tags).strip(),
+            "label": _mp4_free_text(tags, _MP4_LABEL_ATOM),
+            "remixer": _mp4_free_text(tags, _MP4_REMIXER_ATOM),
             "compilation": 1 if tags.get("cpil") else 0}
 
 
@@ -452,6 +503,9 @@ def _write_tags_mp4(path: str, fields: dict) -> None:
         tags["aART"] = [fields["album_artist"] or ""]
     if "composer" in fields:
         tags["\xa9wrt"] = [fields["composer"] or ""]
+    for key, atom in (("label", _MP4_LABEL_ATOM), ("remixer", _MP4_REMIXER_ATOM)):
+        if key in fields:
+            _set_mp4_free_text(tags, atom, (fields[key] or "").strip())
     if "genre" in fields:
         tags["\xa9gen"] = [fields["genre"] or ""]
     if "compilation" in fields:
@@ -548,6 +602,7 @@ def _read_extra_flac(path: str) -> dict:
             "track_no": track_no, "track_total": track_total,
             "key": normalize_key(_key_from_flac(audio)),
             "key_raw": _key_from_flac(audio).strip(),
+            "label": _flac_text(audio, *_FLAC_LABEL_NAMES), "remixer": _flac_text(audio, "remixer"),
             "compilation": 1 if (audio.get("compilation") or [""])[0].strip() not in ("", "0") else 0}
 
 
@@ -571,6 +626,14 @@ def _write_tags_flac(path: str, fields: dict) -> None:
         audio["albumartist"] = fields["album_artist"] or ""
     if "composer" in fields:
         audio["composer"] = fields["composer"] or ""
+    for key, names in (("label", _FLAC_LABEL_NAMES), ("remixer", ("remixer",))):
+        if key in fields:
+            text = (fields[key] or "").strip()
+            for name in names:
+                if text and (name == names[0] or name in audio):
+                    audio[name] = text
+                elif not text and name in audio:
+                    del audio[name]
     if "genre" in fields:
         audio["genre"] = fields["genre"] or ""
     if "compilation" in fields:
@@ -672,7 +735,7 @@ def read_extra(path: str) -> dict:
     return {"genre": "", "bpm": 0.0, "has_cover": 0,
             "album_artist": "", "composer": "", "year": 0, "comment": "",
             "track_no": 0, "track_total": 0, "key": "", "key_raw": "",
-            "cover_hash": "", "compilation": 0}
+            "cover_hash": "", "compilation": 0, "label": "", "remixer": ""}
 
 
 def read_id3_comment(path: str) -> str | None:
@@ -686,6 +749,27 @@ def read_id3_comment(path: str) -> str | None:
     except Exception:                                  # noqa: BLE001
         return None
     return str(frame) if frame is not None else ""
+
+
+def read_label_remixer(path: str) -> tuple[str, str] | None:
+    """(Label, Remixer) -- reiner Tag-Read fuer das Nachtragen alter Zeilen.
+    None = nicht lesbar (dann bleibt die Zeile offen)."""
+    suffix = Path(path).suffix.lower()
+    try:
+        if suffix in _ID3_LIKE_SUFFIXES:
+            tags, _ = _id3_tags(path, suffix)
+            return _id3_text(tags, "TPUB"), _id3_text(tags, "TPE4")
+        if suffix in _MP4_SUFFIXES:
+            from mutagen.mp4 import MP4
+            tags = MP4(path).tags or {}
+            return _mp4_free_text(tags, _MP4_LABEL_ATOM), _mp4_free_text(tags, _MP4_REMIXER_ATOM)
+        if suffix in _FLAC_SUFFIXES:
+            from mutagen.flac import FLAC
+            audio = FLAC(path)
+            return _flac_text(audio, *_FLAC_LABEL_NAMES), _flac_text(audio, "remixer")
+        return "", ""
+    except Exception:                                  # noqa: BLE001
+        return None
 
 
 def read_compilation(path: str) -> int:
@@ -855,7 +939,7 @@ def _check_writable(path: str) -> None:
 
 def write_tags(path: str, fields: dict) -> None:
     """Schreibt eine Teilmenge von Titel/Interpret/Album/Albumkuenstler/
-    Komponist/Genre/Jahr/BPM/Tonart/Kommentar/Stimmung/Tracknummer/-gesamtzahl in die
+    Komponist/Genre/Jahr/BPM/Tonart/Kommentar/Stimmung/Label/Remixer/Tracknummer/-gesamtzahl in die
     Datei (die Tonart so, wie sie uebergeben wird -- Umsetzen in die gewaehlte
     Schreibweise ist Sache des Aufrufers, siehe format_key()).
 

@@ -82,6 +82,7 @@ class BackupApi:
              "/api/fullbackup/plan-delete": "_post_fullbackup_plan_delete",
              "/api/fullbackup/start": "_post_fullbackup_start",
              "/api/fullbackup/once": "_post_fullbackup_once",
+             "/api/fullbackup/answer": "_post_fullbackup_answer",
              "/api/fullbackup/cancel": "_post_fullbackup_cancel",
              "/api/fullbackup/verify": "_post_fullbackup_verify",
              "/api/fullbackup/compare": "_post_fullbackup_compare",
@@ -199,6 +200,10 @@ class BackupApi:
             raise fb.BackupError("plan", str(exc)) from exc
         if fresh:
             fb.remember_folder(fb.for_plan(cfgmod.load(), plan), folder)
+        fb.SCHEDULER.drop_ask(plan_id)
+        if old and any(plan[k] != old[k] for k in ("interval", "weekday", "time")):
+            # Verschoben oder uebersprungen war ein Termin des alten Rhythmus.
+            fb.update_state(fb.for_plan(cfgmod.load(), plan), retry_at=0)
         self._json({"ok": True, "id": plan_id})
 
     def _post_fullbackup_plan_delete(self) -> None:
@@ -208,6 +213,7 @@ class BackupApi:
         self._plan_idle(plan_id)
         settings_mod.delete_backup_plan(plan_id)
         fb.forget_plan(cfgmod.load(), plan_id)
+        fb.SCHEDULER.drop_ask(plan_id)
         self._json({"ok": True})
 
     def _may_start(self, cfg: dict) -> None:
@@ -234,6 +240,18 @@ class BackupApi:
         if not fb.start_once(cfg, folder, given):
             raise fb.BackupError("busy", "Es läuft schon ein Backup oder eine Prüfung.")
         self._json({"ok": True})
+
+    def _post_fullbackup_answer(self) -> None:
+        """Antwort auf die Nachfrage vor einem faelligen Backup (fb.Scheduler.answer())."""
+        action = str(self._payload.get("action") or "")
+        cfg = self._plan()
+        if action == "now":
+            self._may_start(cfgmod.load())
+            fb._require_target(cfg)
+        until = fb.SCHEDULER.answer(cfg, action)
+        if action == "now" and not fb.start_backup(cfg, scheduled=True):
+            raise fb.BackupError("busy", "Es läuft schon ein Backup oder eine Prüfung.")
+        self._json({"ok": True, "next": until})
 
     def _post_fullbackup_cancel(self) -> None:
         fb.JOB.cancel()
@@ -297,7 +315,8 @@ class BackupApi:
 
     def _get_migrate_status(self) -> None:
         shown = self._shown((parse_qs(urlparse(self.path).query).get("show") or [""])[0])
-        self._json({"ok": True, "job": dict(fb.JOB.state), "move": self._move_state(cfgmod.load(), shown)})
+        self._json({"ok": True, "job": fb.JOB.snapshot(), "ask": fb.SCHEDULER.ask(),
+                    "move": self._move_state(cfgmod.load(), shown)})
 
     def _get_migrate_browser(self) -> None:
         self._json({"ok": True, "items": migrate.browser_state(cfgmod.load())})

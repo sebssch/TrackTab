@@ -9,12 +9,20 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Added
 - Settings → Shops: You can set the order of the search icons by dragging the handle in front of a shop.
-- Full backup: backs up TrackTab, and if you like also Rekordbox and the music folders, to a folder of your choice, including on an external drive. Backup plans run daily, weekly, monthly or manually while TrackTab is running, for several disks if you like, each with its own contents and schedule. Every plan shows its last backup. “One-time backup …” creates an entirely new one independently of the plans. Every backup is verified afterwards; later backups only copy new and changed music. The backup is not encrypted. You find it under Settings → Backup and log.
+- Full backup: backs up TrackTab, and if you like also Rekordbox and the music folders, to a folder of your choice, including on an external drive. Backup plans run daily, weekly, every two weeks, monthly or manually, on a fixed day of the week and from a certain time if you like, while TrackTab is running, for several disks if you like, each with its own contents and schedule. Every plan shows its last backup. “One-time backup …” creates an entirely new one independently of the plans. Every backup is verified afterwards; later backups only copy new and changed music. The backup is not encrypted. You find it under Settings → Backup and log.
+- Before a backup that is due starts, TrackTab asks: back up now, postpone it by one or three hours or until tomorrow, or skip it this time. Without an answer it starts on its own after 5 minutes.
+- While copying music, the backup shows the number of files and the estimated time left, and before that how long the last backup took. If a backup was interrupted by a crash, TrackTab tells you at the next start and copies only what is still missing.
+- A running backup is now also shown under the title when the settings are closed, with progress and time left. Click it to go to where you can cancel it.
 - Moving to a new Mac: “Read backup / move …” restores TrackTab from a backup, even with a different user account or music folder. TrackTab looks for the file of every track, even if it was renamed or moved, and you decide the uncertain cases. Nothing changes until you apply it. Afterwards the file paths in Rekordbox can be corrected. Tested with Rekordbox 7.3.0.
 - Backups now contain the TrackTab version. If one comes from a newer version, TrackTab refuses to read or restore it instead of losing data. If the installed Rekordbox is older than the one in the backup, you are told as soon as you choose the backup.
 - “Compare with Rekordbox” shows what has changed in Rekordbox since a backup: tracks, playlists, cues, beat grids and My Tags.
 - Rekordbox is open: dragging tracks into playlists and creating, duplicating, moving and renaming playlists now works anyway. TrackTab queues the changes, even across quitting, and transfers them after Rekordbox is closed, when you start it. Every queued change can be discarded individually. Whatever only works while Rekordbox is closed carries a lock and gives the reason when you hover over it. Meanwhile the Rekordbox branch reads “open”.
 - Playlists in Rekordbox and Music.app can be duplicated, in Rekordbox smart playlists and whole folders too (“Duplicate with contents”).
+- Rekordbox: smart playlists can now be created in TrackTab and their rules edited, even while Rekordbox is open (the change is then queued). The dialog shows all rules; those Rekordbox does not know are locked.
+- Label and remixer: both fields can be edited in the metadata dialog, also for several tracks, are stored in the file and go to Rekordbox as well. The online search delivers the label if Deezer knows it. TrackTab re-reads existing files once after the update.
+- Rating: 0 to 5 stars in the metadata dialog, in the list and in the player bar, stored only in TrackTab. The sync with Rekordbox works in both directions; if both sides have changed, TrackTab asks (“Review ratings” in the Rekordbox menu).
+- Plays: the counters from Rekordbox and TrackTab are shown separately, plus “Last played” from the history in Rekordbox.
+- Search and smart playlists know label, remixer, rating, plays and “Last played”. In views you have already saved, the new columns are hidden at first.
 - Playlist generator: under “Target time (min)” you enter how long the set should last. Fill and Reroll then determine the number of slots themselves, with around 10% more playing time to choose from.
 - Playlist generator: new key level “Harmonic Mixing (with jumps)”. The safe matches are joined by occasional jumps (Energy Boost +2, Dramatic change −5, rarely Surprise −3), mainly when the energy curve rises. A note in the slot list marks them.
 - Playlist generator: BPM distance now also ±5 and ±7.
@@ -29,6 +37,7 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Comment field by pattern: under Settings → Files and comment you define what TrackTab writes to the comment, e.g. `{key} - {bpm} - {energy} - {comment}`. Missing values are added as soon as they are known, and your own text stays. TrackTab leaves markers such as `---MIXTAPE` alone. Under “Issues” you complete the whole library with a preview and exclude single tracks.
 
 ### Changed
+- Metadata dialog: the online search expands to the right of the fields instead of below them; in large windows it is open from the start. TrackTab remembers your choice, “Save” always stays below the fields.
 - Tidier settings: field explanations are behind a ? at the name – hovering shows them as a tooltip, a click opens them large in their own window. The same goes for the explanations of “Database backups” and “Change log”. The app pickers (browser, Music.app, Rekordbox etc.) sit to the right of the name. “Detect new files in the folders” is now called “Watch folders automatically” and sits right below the folders.
 - “Skip folders” is a list like the library folders: choose folders (applies to exactly that folder) or add a name (applies to every folder with that name).
 - Rekordbox playlists: changes run in the background, so you can carry on right away. Each one appears in the tree immediately, and the number next to “Rekordbox” shows how many are still open. When you quit, TrackTab asks first as long as it is still writing.
@@ -37,6 +46,7 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Playlist generator: “Fill”, “Reroll” and “Clear” now sit between the energy curve and the slots and always stay visible while scrolling. Labels are no longer in capitals.
 - More accurate key detection: on 400 tracks, 72% match Mixed In Key exactly, up from 65%. Tracks already measured keep their value until the next measurement.
 - Cleaning up “File missing”: if a conspicuous number of files is missing or an entire music folder can’t be reached, TrackTab asks first.
+- Update scan: if another program (e.g. Music.app) changed only the tags of a file, TrackTab keeps cutoff and loudness instead of measuring them again. This is much faster, and the values are kept even if their switch is off. “Full” still measures everything again.
 - Sync with Rekordbox: if a conspicuous number of known tracks is suddenly missing, TrackTab asks before removing their links.
 - Title clean-up: promo words, video and download additions and underscores are now included replace rules that you can extend, switch off or delete like your own. Changed word lists and switches are carried over. A single “- Video” or “- Audio” at the end of a title now stays.
 - Stems always have the format of the original: AAC gives AAC, WAV gives WAV, FLAC gives FLAC, ALAC gives ALAC. Previously the result was MP3 or AIFF. Stems from AAC tracks can therefore be transferred to Rekordbox as well.
@@ -50,12 +60,23 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - TrackTab needs much less memory and releases it after measuring. Measured: 0.2 instead of 1.5 GB after analysing the phrases of 5 tracks, 0.1 instead of 1.8 GB after expanding 14 long mixes. The results stay the same.
 
 ### Fixed
+- Metadata dialog: paging on while an online search was running showed the hits of the previous track for the next one.
+- Settings: the hint on key notation showed “undefined” instead of an icon.
+- Multiple selection: the metadata dialog showed the rename button although it only applies to a single track.
 - Comment: for files with several comment fields, TrackTab sometimes read the wrong one and showed e.g. `0` instead of `---MIXTAPE`. TrackTab re-reads affected tracks once after the update. Saving a comment now also keeps the iTunes data for volume and gapless playback.
 - Rekordbox: the "CUE Analysis Playlist", which Rekordbox keeps for its own use and does not show in its tree, no longer appears among the playlists.
 - Rekordbox: when replacing a file with a different pressing and when merging duplicate entries, cues and beat grid could end up one beat off if the track consists largely of loops. TrackTab now measures the offset across the whole track.
 - Rekordbox: the batch sync now gives the reason when a track could not be read in Rekordbox, instead of only counting it as skipped.
+- Rekordbox: For smart playlists with a period (“between”), TrackTab left out the tracks of the first day, and with “is” and a date all of them. “Before” a date, on the other hand, included the day itself.
 - Covers: right after launch, some covers were missing when many were loaded at once, although the files contain them.
 - With very many simultaneous requests (several windows, many covers), some connections were refused.
+- Multiple selection: When space runs out, the actions spread evenly over two rows instead of a single group wrapping with a stray divider line. “Clear selection” stays at the top right.
+- Security: during a move, a manipulated backup folder could place files in the user’s system folders (e.g. `LaunchAgents`), set programs on the backup disk as browser or editor, and make the next backup move files outside the backup folder. TrackTab now checks everything it reads from a backup; whatever does not fit is left out and reported.
+- Database backup: choosing the live database as the destination destroyed it. TrackTab now refuses. If an export fails, the existing file is kept.
+- Restoring the database: damaged backups are detected beforehand. If restoring is interrupted, the old state remains in place, and simultaneous changes are no longer lost silently. In the terminal it only works once TrackTab has been quit.
+- Correct bitrate: if the tags of a file could not be read, the new file ended up without tags and cue points. TrackTab now stops and leaves the file unchanged.
+- Converter: here, too, a file with unreadable tags lost its tags, cover and cue points without a message. The conversion now stops with a message and the original stays.
+- Full backup: TrackTab deletes older backups only once the new one is safely on the disk. Previously a power failure or unplugging too early could cost you both.
 
 ## [2.5.0] - 2026-12-24
 

@@ -15,6 +15,9 @@ werden — dann landen Daten und Konfiguration unter Application Support.
 """
 from __future__ import annotations
 
+import ctypes
+import errno
+import fcntl
 import os
 import shutil
 import sys
@@ -202,6 +205,43 @@ def atomic_write_text(path, text: str, encoding: str = "utf-8",
     """Ganzen Text atomar schreiben, siehe atomic_open()."""
     with atomic_open(path, encoding=encoding, fsync=fsync) as fh:
         fh.write(text)
+
+
+# Bei diesen Fehlern sind die Daten nicht angekommen. Alles andere heisst nur, dass das
+# Laufwerk die Anforderung nicht kennt (Netzlaufwerk).
+_WRITE_ERRORS = {errno.EIO, errno.ENXIO, errno.ENODEV, errno.ENOSPC, errno.EROFS, errno.ENOENT}
+
+
+def fsync_file(path) -> None:
+    """Eine fertig geschriebene Datei bis auf den Datentraeger bringen. os.fsync() reicht
+    auf macOS nicht: die Daten duerfen danach noch im Speicher der Platte liegen."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+        except OSError as exc:
+            if exc.errno in _WRITE_ERRORS:
+                raise
+            os.fsync(fd)
+    except OSError as exc:
+        if exc.errno in _WRITE_ERRORS:
+            raise
+    finally:
+        os.close(fd)
+
+
+def flush_volume(path) -> None:
+    """Alles, was auf dem Laufwerk von 'path' noch aussteht, auf den Datentraeger bringen
+    und darauf warten. Einmal statt fsync_file() je Datei, wenn viele geschrieben wurden."""
+    try:
+        sync = ctypes.CDLL(None).sync_volume_np
+    except AttributeError:
+        os.sync()
+        return
+    sync.argtypes, sync.restype = [ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+    code = sync(os.fsencode(str(path)), 1 | 2)      # SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT
+    if code in _WRITE_ERRORS:                       # liefert den Fehler selbst, nicht -1
+        raise OSError(code, os.strerror(code), str(path))
 
 
 def resolve(path_value: str) -> Path:
@@ -404,8 +444,9 @@ def defaults() -> dict:
         "backup_keep_days": 3,
 
         # Komplettes Backup (fullbackup.py), zusaetzlich zu den lokalen Sicherungen:
-        # Liste von Plaenen {id, name, folder, interval, keep, rekordbox, music, training},
-        # interval: off | daily | weekly | monthly. Geschrieben nur ueber
+        # Liste von Plaenen {id, name, folder, interval, weekday, time, keep, rekordbox, music, training},
+        # interval: off | daily | weekly | biweekly | monthly, weekday: 0 = Montag, -1 = egal,
+        # time: fruehestens ab "HH:MM", "" = egal. Geschrieben nur ueber
         # settings.save_backup_plan(); der Ordner kommt nur aus der nativen Auswahl.
         "fullbackup_plans": [],
 

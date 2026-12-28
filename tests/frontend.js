@@ -5,7 +5,7 @@
 const fs = require("fs"), path = require("path"), vm = require("vm"), assert = require("assert");
 const UI = path.join(__dirname, "..", "app", "webui");
 const read = f => fs.readFileSync(path.join(UI, f), "utf8");
-const SOURCE = ["i18n/de.js", "i18n/en.js", "lucide-icons.js", "app.js", "replace.js", "dj.js", "generator.js", "backup.js"].map(read).join("\n");
+const SOURCE = ["i18n/de.js", "i18n/en.js", "lucide-icons.js", "app.js", "replace.js", "dj.js", "generator.js", "backup.js", "rbsmart.js", "rating.js"].map(read).join("\n");
 
 // Gemerkt: jede Suche geht durch den ganzen Quelltext (~2 MB).
 const DECLARATIONS = new Map();
@@ -92,8 +92,9 @@ function rbQueue(routes, opts = {}) {
       rbJobFailed, rbAdoptTmp, rbForgetTmp, rbTmpRoot, extCopyLocal, moveExtNode, rbNewTmpId, rbIsTmp, rbShownId, rbRealId, rbOpenJobs, rbSessionToken, rbRefreshAfterWrite, rekordboxAddDone, extWrite, extNodeEdit,
       extNodeStyle, setExtNodeStyle, extAddLocal, extMoveLocal, extCountLocal, extSubtreeIds, extSourceOfView,
       RB_PLAN, RB_PLAN_LOADED, RB_PLAN_BUSY, RB_PLAN_DONE, RB_PLAN_NODES, rbLoadPlan, rbSetPlan, rbPlanApply, rbPlanLabel, rbPlanAppend, rbPlanList, loadExtPlaylist,
-      rbCopyWaits, rbPlanJob, rbDiscardPlan, rbLeaveGoneView, rbRunningError, rbReloadOpenList, deleteExtNode, runRekordboxJobs]; rbOverlay();
-    return {undo: undoRekordboxRemove, reload: rbLoadPlan, contents: rbPlanList, moveNode: moveExtNode, seed: (id, entry) => EXT_CONTENTS.set("rekordbox:" + id, entry), drop: dropTracksOnRekordbox, duplicate: duplicateExtNode, nodes: () => EXT_TREES.rekordbox.nodes, open: () => rbOpenJobs().length,
+      rbCopyWaits, rbPlanJob, rbDiscardPlan, rbLeaveGoneView, rbRunningError, rbReloadOpenList, deleteExtNode, runRekordboxJobs, renameExtJob]; rbOverlay();
+    const smart = {create: rbCreateSmart, save: rbSaveSmart};
+    return {smart, undo: undoRekordboxRemove, reload: rbLoadPlan, contents: rbPlanList, moveNode: moveExtNode, seed: (id, entry) => EXT_CONTENTS.set("rekordbox:" + id, entry), drop: dropTracksOnRekordbox, duplicate: duplicateExtNode, nodes: () => EXT_TREES.rekordbox.nodes, open: () => rbOpenJobs().length,
       transfer: runRekordboxJobs, discard: rbDiscardPlan, remove: node => deleteExtNode("rekordbox", node), plan: () => RB_PLAN, reopen: rbOverlay,
       busy: () => RB_QUEUE_BUSY, move: (id, before) => extWrite("rekordbox", {node: id, apply: n => extMoveLocal(n, id, null, before),
         plan: () => ({op: "move", id: rbShownId(id), before_id: before, node_name: "x"}),
@@ -846,6 +847,49 @@ const tests = {
     assert.ok(!hit("/bpm >125"));
     assert.ok(hit("/no /genre techno"));
     assert.ok(!hit("/no /genre house"));
+    // Label, Remixer, Bewertung und Plays; 0 ist bei Sternen und Plays ein Wert.
+    const own = {lb: "Toolroom", rx: "Kink", rt: 4, pr: 0, pt: 3, lh: new Date(2025, 5, 30, 12).getTime() / 1000};
+    for (const q of ["/label toolroom", "/remixer kink", "/bewertung >=4", "/sterne 4", "/rating 3-5", "/plays 0",
+      "/playstracktab >2", "/gespielt 2025", "/gespielt >2024", "/played 30.06.2025"]) assert.ok(hit(q, own), q);
+    for (const q of ["/label =tool", "/bewertung 5", "/bewertung 0", "/plays >0", "/playstracktab 0", "/gespielt <2025"])
+      assert.ok(!hit(q, own), q);
+    assert.ok(hit("/bewertung 0", {rt: 0}) && hit("/no /label toolroom", {lb: ""}) && !hit("/gespielt 2025", {lh: 0}));
+  },
+
+  "Smart-Regeln: Bewertung, Plays, Label"() {
+    const hit = (field, op, value, r) => load({META: {}, state: {}, navigator: {language: "de"}, r, rule: {field, op, value}},
+      "() => evalSmartRule(r, rule)");
+    const stars = n => ({rt: n});
+    assert.ok(hit("rt", "at_least", "4", stars(4)) && !hit("rt", "at_least", "4", stars(3)));
+    assert.ok(hit("rt", "is", "0", stars(0)) && !hit("rt", "is", "0", stars(2)) && !hit("rt", "is_not", "0", stars(0)));
+    assert.ok(hit("rt", "is_not", "3", stars(0)) && !hit("rt", "at_most", "2", stars(0)), "hoechstens 2 meint bewertete Tracks");
+    assert.ok(hit("pr", "is", "0", {pr: 0}) && hit("pr", "more", "4", {pr: 5}) && hit("pt", "exactly", "1", {pt: 1}));
+    assert.ok(hit("lb", "is", "toolroom", {lb: "Toolroom"}) && hit("rx", "contains", "kink", {rx: "KiNK"}));
+    const now = Date.now() / 1000;
+    assert.ok(hit("lh", "in_last_days", "30", {lh: now - 86400}) && !hit("lh", "before_days", "30", {lh: 0}), "nie gespielt ist kein Datum");
+    // Energie bleibt: 0 heisst nicht analysiert.
+    assert.ok(!hit("eg", "is", "0", {eg: 0}) && hit("eg", "is_not", "5", {eg: 0}));
+  },
+
+  async "Bewertung: Werte uebernehmen, Sterne und Rueckfragen"() {
+    const rows = [{p: "/a", rt: 5, pr: 9, pt: 9, lh: 9}, {p: "/b"}];
+    load({rows, META: {}}, "() => { DATA = rows; applyTrackStats({ratings: {'/b': 3}, rb_plays: {'/b': [7, 1000]}, plays: {'/b': 2}}); }");
+    same(rows, [{p: "/a", rt: 0, pr: 0, pt: 0, lh: 0}, {p: "/b", rt: 3, pr: 7, pt: 2, lh: 1000}]);
+    // Antwort von vor dem Speichern: die eben gesetzten Sterne bleiben, alles andere gilt.
+    const live = [{p: "/a", rt: 0}, {p: "/b", rt: 0}];
+    const save = load({live, META: {}, ROW_BY_PATH: new Map(live.map(r => [r.p, r])), invalidateFieldValueCache() {},
+      recomputeAllSmart() {}, refreshRbDiffSoon() {}, fetch: async () => ({json: async () => ({ok: true, rating: 4})})},
+      `() => { DATA = live; [saveRating, applyTrackStats, ratingMark, ratingGroups, RATING_REV, RATING_SAVED, RATING_GROUPS];
+        return async stats => { const before = ratingMark(); await saveRating(["/a"], 4); applyTrackStats(stats, before); return () => applyTrackStats(stats, ratingMark()); }; }`);
+    const later = await save({ratings: {"/a": 1, "/b": 2}, plays: {"/a": 1}});
+    same(live.map(r => [r.rt, r.pt]), [[4, 1], [2, 0]]);
+    later();
+    same(live.map(r => r.rt), [1, 2], "eine Abfrage nach dem Speichern gilt");
+    const html = load({t: k => k, META: {}, ICONS: {}, esc: x => String(x)}, "() => ratingStarsHtml(3, 'data-ratedraft')");
+    same([html.match(/class="star on"/g).length, html.match(/class="star"/g).length, html.match(/rating\.clear/g).length], [3, 2, 1]);
+    const text = g => load({g, META: {}, t: (k, v) => `${k} ${(v && v.mine) || ""}|${(v && v.rb) || ""}`}, "() => ratingGroupText(g)");
+    same([text({kind: "import", mine: 0, rb: 4}), text({kind: "removed", mine: 2, rb: 0}), text({kind: "conflict", mine: 0, rb: 1})],
+      ["rating.g_import |★★★★", "rating.g_removed ★★|", "rating.g_conflict rating.none ||★"]);
   },
 
   "Gepackte Seitendaten"() {
@@ -1245,6 +1289,62 @@ const tests = {
     assert.ok(!rb.api.nodes().some(n => String(n.id).startsWith("tmp-")));
   },
 
+  // Nutzervorgabe: alle TrackTab-Regeln zeigen, was Rekordbox nicht kennt gesperrt mit Grund.
+  "Rekordbox-Regeln: jedes TrackTab-Feld steht zur Wahl, Unbekanntes gesperrt"() {
+    const python = path.join(UI, "..", "..", ".venv", "bin", "python");
+    const server = JSON.parse(require("child_process").execFileSync(fs.existsSync(python) ? python : "python3", ["-c",
+      "import json; from app import rbsmart as r; print(json.dumps([{k: v[1] for k, v in r.FIELDS.items()}, r.UNCONFIRMED, r.UNITS]))"],
+      {cwd: path.join(UI, "..", "..")}));
+    const out = load({t: k => k, META: {}}, `() => {
+      const groups = rbSmartFieldGroups(), row = r => rbSmartRowHtml(r, 0, {keys: ["8A", "9A"], mytags: [{id: "7", name: "Peak", group: "Situation"}], colors: [{id: "2", name: "Rot"}]});
+      const c = (prop, op, left = "", unit = "", right = "") => ({prop, op, unit, left, right});
+      const setOp = (rule, op) => { rbSmartSetOp(rule, op); return rule; };
+      return {groups, all: smartFields().map(f => f.key), fields: RB_SMART_FIELDS,
+        ops: Object.fromEntries(RB_SMART_FIELDS.filter(f => !f.open).map(f => [f.prop, RB_SMART_OPS[f.kind].map(o => o[0]).sort((a, b) => a - b)])),
+        units: RB_SMART_UNITS, genre: row(c("genre", 8, 'a"<b')), range: row(c("stockDate", 5, "2024-01-01", "", "2024-01-31")),
+        tag: row(c("myTag", 8, "9")), mix: row(c("mixName", 8, "1")), bpm: row(c("bpm", 1, "12811", "0", "0")),
+        stars: row(c("rating", 5, "3", "", "5")), color: row(c("grouping", 1, "2")), bpmRange: setOp(c("bpm", 1, "12811", "0", "0"), 5), week: row(c("stockDate", 6, "2", "week")),
+        toRange: setOp(c("stockDate", 6, "30", "day"), 5), keep: setOp(c("year", 5, "1990", "", "1999"), 3)};
+    }`);
+    const [known, unknown, open] = out.groups;
+    same([known.locked, unknown.locked, open.locked], [false, true, true]);
+    const mapped = out.fields.map(f => f.key).filter(Boolean);
+    same([...mapped, ...unknown.items.map(i => i.value.slice(2))].sort(), [...out.all].sort(), "kein TrackTab-Feld fehlt");
+    // Dieselben Felder, Operatoren und Einheiten wie der Server (rbsmart.py).
+    const sorted = Object.fromEntries(Object.entries(server[0]).map(([k, v]) => [k, [...v].sort((a, b) => a - b)]));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(out.ops)), sorted);
+    same([open.items.map(i => i.value).sort(), out.units], [[...server[1]].sort(), server[2]]);
+    assert.ok(/<option value="x-co" disabled>/.test(out.genre) && /<option value="genre" selected>/.test(out.genre));
+    assert.ok(out.genre.includes("a&quot;&lt;b"));
+    same([(out.range.match(/type="date"/g) || []).length, out.tag.includes("rbsmart.value_missing")], [2, true]);
+    // Nicht bearbeitbar: ohne Eingabefeld, bleibt aber sichtbar.
+    for (const html of [out.mix, out.week]) assert.ok(html.includes("rulekept") && !/<input|<select/.test(html));
+    assert.ok(/step="0.01"[^>]*value="128.11"/.test(out.bpm), "BPM mal 100 gespeichert, mit Komma gezeigt");
+    same([out.bpmRange.right, (out.stars.match(/ selected>★+/g) || []).length], ["", 2]);
+    assert.ok(/<option value="2" selected>Rot</.test(out.color));
+    same([out.toRange.left, out.toRange.unit, out.keep.left, out.keep.right], ["", "", "1990", ""]);
+  },
+
+  async "Rekordbox-Regeln: anlegen, aendern und umbenennen ueber die Warteschlange"() {
+    const rb = rbQueue({"/api/rekordbox-playlist-edit": b => ({id: b.id || "77", name: b.name || "x"})});
+    const base = {match: "all", conditions: [{prop: "genre", op: 8, unit: "", left: "House", right: ""}]};
+    const next = {...base, match: "any"};
+    const job = rb.api.smart.create(null, "Neu", base, 4);
+    const fresh = rb.api.nodes().find(n => n.name === "Neu");
+    same([fresh.kind, fresh.count], ["smart", 4]);
+    await Promise.all([job, rb.api.smart.save(rb.api.nodes().find(n => n.id === "2"), "Zwo", base, next, 9)]);
+    await rb.idle();
+    same(rb.calls.map(c => [c.body.op, c.body.id || null]), [["create", null], ["rules", "2"], ["rename", "2"]]);
+    same([rb.calls[1].body.rules, rb.calls[1].body.base], [next, base]);
+    rb.calls.length = 0;
+    await rb.api.smart.save({id: "2", name: "Zwo"}, "Zwo", base, base, 9);
+    same(rb.calls, [], "nichts geaendert, nichts geschrieben");
+    const open = rbQueue({}, {running: true});
+    await open.api.smart.save({id: "2", name: "Zwei"}, "Zwei", base, next, 9);
+    same(open.api.plan().map(j => j.op), ["rules"]);
+    same(open.api.nodes().find(n => n.id === "2").count, null, "Anzahl erst nach dem Uebertragen");
+  },
+
   async "Rekordbox geoeffnet: vormerken, von Hand uebertragen, Reihenfolge und Kennungen"() {
     const rb = rbQueue({}, {running: true, inList: ["b"]});
     const urls = () => rb.calls.map(c => c.url).filter(Boolean);
@@ -1315,7 +1415,7 @@ const tests = {
     const show = load({t: k => k, note: (text, warn) => { assert.ok(de[text] && en[text], text); seen.push([text, warn]); },
       document: {getElementById: id => id === "settingsOverlay" ? overlay : id}, openMove: async () => seen.push("move"),
       openSettings: async () => { seen.push("settings"); overlay.style.display = "flex"; }, fbLoad: async () => seen.push("load"),
-      showSettingsSpot: (sg, el) => seen.push([sg, el])}, "() => showQuitBlocker");
+      showSettingsSpot: (sg, el) => seen.push([sg, el])}, "() => { [fbShowJob]; return showQuitBlocker; }");
     const run = async (blocked, cancellable) => { seen.length = 0; await show({blocked, cancellable}); return [...seen]; };
     same(await run("backup", true), [["quit.blocked_backup", "soft"], "settings", ["fullbackup", "fbPlans"]]);
     same(await run("backup", true), [["quit.blocked_backup", "soft"], "load", ["fullbackup", "fbPlans"]]);
@@ -1324,16 +1424,36 @@ const tests = {
     same(await run("backup", false), [["quit.blocked_backup_short", "soft"]]);
   },
 
+  "Laufendes Backup: Zeile unter dem Titel"() {
+    const part = () => ({innerHTML: "", textContent: "", className: "", firstElementChild: {style: {}}});
+    const el = {hidden: true, children: [part(), part(), part(), part()]}, shown = [];
+    const line = load({t: (k, v) => v ? k + JSON.stringify(v) : k, document: {getElementById: () => el}, FB_STATUS: null, fbIcon: n => n,
+      fbSize: n => n + "B", fbNum: String, fbDuration: s => s + "s", fbShowJob: r => shown.push(r)}, "() => { [fbJobText, fbJobSub]; return fbLine; }");
+    line({running: true, kind: "backup", phase: "music", done: 5, total: 10, files: [1, 2], rest: 60});
+    const [, bar, phase, nums] = el.children;
+    same([el.hidden, bar.className, bar.firstElementChild.style.width, phase.textContent], [false, "bar", "50%", "fb.line_saving"]);
+    assert.match(nums.textContent, /fb\.phase_music.*5B.*10B.* · fb\.files.* · fb\.rest/);
+    el.onclick();
+    line({running: true, kind: "migrate", phase: "unpack", done: 0, total: 0});
+    same([bar.className, bar.firstElementChild.style.width, phase.textContent, nums.textContent], ["bar indet", "", "fb.phase_unpack", ""]);
+    el.onclick();
+    same(shown, [false, true]);
+    line({running: false});
+    assert.equal(el.hidden, true);
+  },
+
   async "Automatisches Backup: ein Fehler meldet sich ohne offene Einstellungen"() {
     const notes = [];
-    let job = {seq: 0, running: false}, watched = 0, plans = [];
+    const lines = [];
+    let job = {seq: 0, running: false}, watched = 0, quiet = 0, plans = [];
     const plan = more => ({name: "SSD", interval: "daily", due: true, target: {state: "ok"}, last_ok: null, last_error: null, ...more});
-    const api = load({FB_TIMER: null, FB_SEQ: null, MOVE_ACTIVE: false, setInterval() {}, t: k => k, note: (text, warn) => notes.push([text, warn]), fbDate: String, fbErrorText: e => e.code,
-      esc: String, fbSendBrowserState() {}, openMove() {}, fbLoad: async () => ({plans, job}), fbWatch: () => { watched++; }, fbApi: async () => ({job})},
-      "() => { [FB_POLL_MS]; return {init: initFullBackup, poll: fbPollJob}; }");
+    const api = load({FB_TIMER: null, FB_SEQ: null, MOVE_ACTIVE: false, setInterval() {}, t: k => k, note: (text, warn) => notes.push([text, warn]), fbDate: String, fbErrorText: e => e.code, fbAsk() {},
+      esc: String, fbSendBrowserState() {}, openMove() {}, fbLoad: async () => ({plans, job}), fbWatch: q => { if (q) quiet++; else watched++; }, fbLine: j => lines.push(j.running), fbApi: async () => ({job})},
+      "() => { [FB_POLL_MS, fbMustTell]; return {init: initFullBackup, poll: fbPollJob}; }");
     await api.poll();
     job = {seq: 1, running: true, scheduled: true}; await api.poll();
     assert.equal(watched, 0);
+    same([quiet, lines], [1, [true]], "Lauf aus einem anderen Fenster: Zeile zeigen, still verfolgen");
     job = {seq: 1, running: false, scheduled: true, error: {code: "space"}}; await api.poll();
     assert.equal(watched, 1);
     job = {seq: 2, running: false, scheduled: true, result: {complete: true}}; await api.poll();
@@ -1343,6 +1463,54 @@ const tests = {
     plans = [plan({last_error: {code: "space", ts: 1}}), plan({last_error: {code: "space", ts: 1}, target: {state: "missing"}}), plan({interval: "off", last_error: {code: "space", ts: 1}})];
     await api.init();
     same(notes, [["fb.due_unavailable", "soft"], ["fb.plan_failed", true]]);
+    // Abgerissen und faellig: das steht in der Nachfrage, nicht noch als Meldung.
+    notes.length = 0;
+    plans = [plan({last_error: {code: "interrupted", ts: 1}})]; await api.init();
+    same(notes, []);
+    plans = [plan({last_error: {code: "interrupted", ts: 1}, due: false})]; await api.init();
+    same(notes, [["fb.plan_failed", true]]);
+  },
+
+  async "Backup-Nachfrage: antworten, zweites Fenster, Start ohne Antwort"() {
+    const els = {}, notes = [], calls = [];
+    let status = {ask: null, job: {running: false}}, fail = null, watched = 0;
+    const el = id => els[id] || (els[id] = {style: {}});
+    const api = load({LANG: "de", document: {getElementById: el}, setInterval: () => 7, clearInterval() {}, esc: String, t: (k, v) => k + (v && v.name ? ":" + v.name : ""),
+      note: (text, soft) => notes.push([text, soft || ""]), fbSendBrowserState: async () => calls.push("browser"), fbLoad: async () => calls.push("load"),
+      fbWatch: () => { watched++; }, fbNote: (tone, html) => html, fbErrorText: e => e.code, FB_ASK: null,
+      fbApi: async (url, body) => { if (!body) return status; calls.push(body.action); if (fail) throw {code: fail}; return {next: 2e9}; }},
+      "() => { [fbNext, fbDate, fbAge, fbDuration, fbNum, fbAskCount]; return {ask: fbAsk, answer: fbAnswer, tick: fbAskTick}; }");
+    const ask = {plan: "a", name: "SSD", seconds: 272, last_ok: null, last_secs: 360, interrupted: true};
+    const open = () => el("backupAskOverlay").style.display === "flex";
+    api.ask(ask);
+    assert.ok(open() && el("backupAskNote").textContent.includes("fb.ask_interrupted"));
+    fail = "missing"; await api.answer("now");
+    assert.ok(open() && el("backupAskError").innerHTML === "missing", "Fehler steht im Dialog");
+    fail = null; await api.answer("60");
+    assert.ok(!open());
+    same(calls, ["browser", "now", "60", "load"]);
+    same(notes.splice(0), [["fb.ask_moved", ""]]);
+    api.ask(ask); fail = "ask_gone"; await api.answer("skip");
+    assert.ok(!open());
+    same(notes.splice(0), [["ask_gone", "soft"]]);
+    // Frist um: der Server hat gestartet, das Fenster schliesst sich und beobachtet den Lauf.
+    api.ask(ask); status = {ask: null, job: {running: true, plan: "a"}};
+    for (let n = 0; n < 5; n++) await api.tick();
+    assert.ok(!open() && watched === 1);
+    same(notes, [["fb.ask_started:SSD", ""]]);
+  },
+
+  "Backup-Fortschritt: Dateien, Restzeit, Dauer und Rhythmus"() {
+    const api = load({LANG: "de", t: (k, v) => k + (v ? JSON.stringify(Object.values(v)) : ""), FB_STATUS: {plans: [{id: "a", last_secs: 360}]}},
+      "() => { [fbNum, fbSize, fbWeekday]; return {dur: fbDuration, sub: fbJobSub, text: fbJobText, rhythm: fbRhythm}; }");
+    same([5, 60, 560, 860, 3500, 3600, 5000, 7300].map(api.dur), ['fb.dur_minute', 'fb.dur_minute', 'fb.dur_minutes[9]', 'fb.dur_minutes[15]', 'fb.dur_hours["1"]',
+      'fb.dur_hours["1"]', 'fb.dur_hours_minutes["1",20]', 'fb.dur_hours["2"]']);
+    same(api.sub({kind: "backup", plan: "a", files: [2310, 5840], rest: 860}), 'fb.files["2.310","5.840"] · fb.rest["fb.dur_minutes[15]"]');
+    same(api.sub({kind: "backup", plan: "a", files: [1, 2], rest: null}), 'fb.files["1","2"]');
+    same([api.sub({kind: "backup", plan: "a", files: null, rest: null}), api.sub({kind: "once", plan: ""})], ['fb.last_took["fb.dur_minutes[6]"]', ""]);
+    assert.ok(api.text({phase: "tracktab", done: 7e8, total: 8e8}).includes("700 MB"));
+    same([{interval: "biweekly", weekday: 6, time: "20:00"}, {interval: "daily", weekday: -1, time: ""}].map(api.rhythm),
+      ['fb.rhythm_biweekly fb.on_day["Sonntag"] fb.from_time["20:00"]', "fb.rhythm_daily"]);
   },
 
   async "Rekordbox-Ordner duplizieren: Inhalt steht als Vorschau da und bekommt seine echten Kennungen"() {
@@ -1544,8 +1712,23 @@ const tests = {
     const [html, bad] = result({complete: false, parts: {music: {ok: false, code: "files", error: "x", failed: [{path: "/Users/x/kaputt.mp3", error: "e"}]}}});
     assert.ok(bad && html.includes("~/kaputt.mp3") && html.includes("fb.once_partial"));
   },
+  "Tags-Dialog: Online-Suche auf oder zu, linker Rand bleibt stehen"() {
+    const start = (w, stored) => load({w, stored}, "function () { return tagsLookupStart(w, stored); }");
+    same([[1280, null], [1279, null], [600, null], [1920, "0"], [1100, "1"]].map(a => start(...a)), [true, false, false, false, true]);
+    const key = w => load({w}, "function () { return tagsLookupKey(w); }");
+    assert.ok(key(1280) !== key(1279) && key(1279) === key(700));
+    // Fenster 1600: Rand bleibt bei 370. 1400: nur so weit nach links wie noetig. Zuklappen wieder ohne Sprung.
+    const shift = (left, rect, w) => load({left, rect, w}, "function () { return tagsLookupShift(left, rect, w); }");
+    same([shift(370, {left: 205, right: 1395}, 1600), shift(270, {left: 105, right: 1295}, 1400), shift(205, {left: 370, right: 1230}, 1600)], [165, 85, -165]);
+  },
+  "Jedes benutzte Symbol gibt es in ICONS"() {
+    const known = new Set([...declaration("ICONS").matchAll(/^  (\w+):/gm)].map(m => m[1]));
+    const used = [...SOURCE.matchAll(/(?<![\w.])ICONS\.(\w+)/g)].map(m => m[1]);
+    assert.ok(known.size > 50 && used.length > 50);
+    same([...new Set(used)].filter(k => !known.has(k)), []);
+  },
   "Keine Inline-Handler im Markup (report._script_policy)"() {
-    for (const f of ["index.html", "app.js", "dj.js", "generator.js", "replace.js", "backup.js"]) {
+    for (const f of ["index.html", "app.js", "dj.js", "generator.js", "replace.js", "backup.js", "rbsmart.js", "rating.js"]) {
       const m = /<[a-z][^<>`]*\son[a-z]+\s*=\s*["'$]/i.exec(read(f));
       assert.ok(!m, `${f}: ${m && m[0]}`);
     }

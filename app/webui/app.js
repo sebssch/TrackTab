@@ -129,6 +129,7 @@ document.addEventListener("DOMContentLoaded", () => {
       ["tagsCoverPickIcon", "image-up"], ["tagsCoverCopyIcon", "copy"], ["tagsCoverPasteIcon", "clipboard-paste"], ["tagsLookupIcon", "globe"]]) {
     document.getElementById(id).innerHTML = SVG(LUCIDE_ICONS[name]);
   }
+  document.getElementById("tagsLookupClose").innerHTML = ICONS.close;
   document.getElementById("tagsCoverCopyBtn").onclick = copyTagsCover;
   document.getElementById("tagsRenameIcon").innerHTML = ICONS.renameFile;
   document.getElementById("tagsCoverResetIcon").innerHTML = ICONS.fieldReset;
@@ -511,6 +512,8 @@ const OPTIONAL_COLUMNS = [
   {key: "tn", label: t("col.track_no"), numeric: true},
   {key: "aa", label: t("field.album_artist"), numeric: false},
   {key: "cp", label: t("field.composer"), numeric: false},
+  {key: "rx", label: t("field.remixer"), numeric: false},
+  {key: "lb", label: t("field.label"), numeric: false},
   {key: "ge", label: t("field.genre"), numeric: false},
   {key: "yr", label: t("field.year"), numeric: true},
   {key: "bp", label: t("field.bpm"), numeric: true},
@@ -520,6 +523,11 @@ const OPTIONAL_COLUMNS = [
   {key: "eg", label: t("col.energy"), numeric: true},
   {key: "mm", label: t("col.mood"), numeric: false},
   {key: "cm", label: t("field.comment"), numeric: false},
+  // Sterne und Plays: nur Datenbank, siehe rating.js.
+  {key: "rt", label: t("field.rating"), numeric: false},
+  {key: "pr", label: t("col.plays_rekordbox"), numeric: true},
+  {key: "pt", label: t("col.plays_tracktab"), numeric: true},
+  {key: "lh", label: t("col.last_played"), numeric: true},
   // Titel + Interpret in einer Zelle, darunter Format/Bitrate mit Pfad kopieren
   // und Finder (djMetaLine()). Feste Spalte der DJ-Ansicht, sonst waehlbar.
   {key: "ta", label: t("col.title_artist_meta"), numeric: false},
@@ -535,8 +543,10 @@ const OPTIONAL_COLUMNS = [
 // liesse sich die Spalte nicht anpassen (sie wuerde jede Aenderung sofort
 // wieder mit dem freien Platz ausgleichen).
 const DEFAULT_COL_WIDTHS = {po:50, v:105, co:90, kb:105, fm:70, sr:115, mk:75, cf:110, st:75, lu:90, tp:60, du:70, sz:115, rb:105,
-  im:85, da:115, mt:135, cv:80, al:160, tn:70, aa:150, cp:140, ge:125, yr:60, bp:62, ky:70, eg:110, mm:170, cm:180, ta:360, a:150, t:200, n:340,
+  im:85, da:115, mt:135, cv:80, al:160, tn:70, aa:150, cp:140, rx:140, lb:140, ge:125, yr:60, bp:62, ky:70, eg:110, mm:170, cm:180, rt:110, pr:155, pt:145, lh:155, ta:360, a:150, t:200, n:340,
   ti:280};
+
+const PLAY_COLUMNS = ["pr", "pt", "lh"];
 
 let state = {
   view: "all",
@@ -610,8 +620,8 @@ let state = {
 // diese drei Felder liest/schreibt (Spalten-Menue, Drag-Resize, Drag-Reorder,
 // render(), ...), unveraendert weiterfunktioniert.
 state.columnsByLayout = {
-  edit: {order: OPTIONAL_COLUMNS.map(c => c.key), hidden: ["ta", "mt"], widths: {}},
-  player: {order: OPTIONAL_COLUMNS.map(c => c.key), hidden: ["t", "a", "n", "mt"], widths: {}},
+  edit: {order: OPTIONAL_COLUMNS.map(c => c.key), hidden: ["ta", "mt", ...PLAY_COLUMNS], widths: {}},
+  player: {order: OPTIONAL_COLUMNS.map(c => c.key), hidden: ["t", "a", "n", "mt", ...PLAY_COLUMNS], widths: {}},
 };
 
 // Die DJ-Ansicht hat eine feste Liste: "#", Cover, "Titel - Interpret", Laenge,
@@ -649,7 +659,8 @@ const DJ_COLUMN_STORE = {
 // benannte Spaltenansicht zuweisen liesse. dropVisibleCols()/renderDrops()
 // lesen direkt aus diesem Objekt, kein Getter/Setter-Umweg noetig (nur ein
 // Topf, keine Zuordnung).
-state.dropColumns = {order: OPTIONAL_COLUMNS.map(c => c.key), hidden: [], widths: {}};
+// Bewertung und Plays gibt es nur fuer Tracks der Bibliothek.
+state.dropColumns = {order: OPTIONAL_COLUMNS.map(c => c.key), hidden: ["rt", ...PLAY_COLUMNS], widths: {}};
 
 // ── Gespeicherte Spaltenansichten ("Templates") ──────────────────────────
 // Eine Spaltenansicht ist ein benannter Satz aus Reihenfolge, Sichtbarkeit
@@ -759,7 +770,7 @@ const colHidden = k => state.hiddenCols.includes(k) && !requiredCols().includes(
 // (gleiche Darstellung wie die DJ-Ansicht). Ueberall sonst kommt sie
 // ausgeblendet dazu, damit gespeicherte Ansichten unveraendert aussehen.
 // Rueckgabe: true, wenn ta neu eingetragen wurde (Aufrufer speichert dann).
-const COLUMNS_HIDDEN_WHEN_NEW = new Set(["mt", "fm", "sr", "sz"]);
+const COLUMNS_HIDDEN_WHEN_NEW = new Set(["mt", "fm", "sr", "sz", "rx", "lb", "rt", ...PLAY_COLUMNS]);
 function normalizeColumnStore(store, opts = {}) {
   const known = new Set(OPTIONAL_COLUMNS.map(c => c.key));
   const order = (Array.isArray(store.order) ? store.order : []).filter(k => known.has(k));
@@ -1168,6 +1179,8 @@ function listenFinish() {
     fetch("/api/play", {method: "POST", headers: {"Content-Type": "application/json"},
       body, keepalive: true}).catch(() => {});
   }
+  const row = ROW_BY_PATH.get(s.path);
+  if (row) row.pt = (row.pt || 0) + 1;
 }
 window.addEventListener("pagehide", listenFinish);
 
@@ -1683,6 +1696,7 @@ const ICONS = {
   relink: SVG('<path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7"/>' +
               '<path d="M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7L12.2 19"/>'),
   update: SVG(LUCIDE_ICONS["rotate-cw"]),
+  star: SVG(LUCIDE_ICONS["star"]),         // Bewertung (rating.js)
   mytagCheck: SVG(LUCIDE_ICONS["tags"]),   // "Geaenderte My Tags pruefen" (Menue des Rekordbox-Asts)
   folder: SVG(LUCIDE_ICONS["folder-open"]),
   rename: SVG(LUCIDE_ICONS["file-type"]),
@@ -2368,7 +2382,7 @@ const hasAutoFixableTagIssues = r => rowIssues(r).some(i => isRowAutoFix(r, i));
 // Zeilen-Kurzschluessel -- nur fuer den Drop-Zweig ohne DB-Zeile gebraucht,
 // eine DB-Zeile kommt bereits kompakt vom Server (report.rows_to_payload()).
 const _TAG_FIELD_TO_COMPACT = {artist: "a", title: "t", album: "al",
-  album_artist: "aa", composer: "cp", genre: "ge", comment: "cm"};
+  album_artist: "aa", composer: "cp", remixer: "rx", label: "lb", genre: "ge", comment: "cm"};
 
 // Manuell korrigiert heißt: die Messung lag daneben, der Track ist korrekt.
 // Der gemessene Wert bleibt in r.v erhalten, damit sich die Markierung
@@ -3347,7 +3361,7 @@ function ensureExtRow(source, track) {
   const row = {
     i: DATA.length, p: track.path || "", ext: 1, gone: 1,
     a: track.artist || "", t: track.name || track.title || "",
-    al: "", aa: "", cp: "", ge: "", cm: "", yr: 0, bp: 0, ky: "", tn: 0, tt: 0, cv: 0,
+    al: "", aa: "", cp: "", rx: "", lb: "", ge: "", cm: "", yr: 0, bp: 0, ky: "", tn: 0, tt: 0, cv: 0,
     v: "UNKLAR", fam: "", cd: "", kb: 0, mk: 0, co: 0, st: 0, bw: 0, cf: 0,
     du: 0, sr: 0, mo: "", en: "", lp: 0, lu: 0, tp: 0, lra: 0, sz: 0, hs: "",
     ig: 0, f1: 0, f2: 0, f3: 0, mc: 0, rb: 0, im: 0, da: 0,
@@ -3507,6 +3521,8 @@ function smartFields() {
     {key: "al", type: SMART_TYPES.TEXT, label: FIELD_LABELS.al},
     {key: "aa", type: SMART_TYPES.TEXT, label: FIELD_LABELS.aa},
     {key: "cp", type: SMART_TYPES.TEXT, label: FIELD_LABELS.cp},
+    {key: "rx", type: SMART_TYPES.TEXT, label: FIELD_LABELS.rx},
+    {key: "lb", type: SMART_TYPES.TEXT, label: FIELD_LABELS.lb},
     {key: "ge", type: SMART_TYPES.TEXT, label: FIELD_LABELS.ge},
     {key: "cm", type: SMART_TYPES.TEXT, label: FIELD_LABELS.cm},
     {key: "p",  type: SMART_TYPES.TEXT, label: FIELD_LABELS.p},
@@ -3531,6 +3547,12 @@ function smartFields() {
     {key: "lu", type: SMART_TYPES.NUM,  label: t("col.loudness"), unit: "LUFS"},
     {key: "sz", type: SMART_TYPES.NUM,  label: t("smart.field_size"), unit: "MB", scale: 1048576},
     {key: "da", type: SMART_TYPES.DATE, label: FIELD_LABELS.da},
+    // Sterne und Plays (rating.js). Anders als bei der Energie ist 0 hier ein Wert.
+    {key: "rt", type: SMART_TYPES.LEVEL, label: FIELD_LABELS.rt, zero: true,
+     options: () => [5, 4, 3, 2, 1, 0].map(n => ({v: String(n), l: n ? ratingText(n) : t("rating.none")}))},
+    {key: "pr", type: SMART_TYPES.COUNT, label: FIELD_LABELS.pr},
+    {key: "pt", type: SMART_TYPES.COUNT, label: FIELD_LABELS.pt},
+    {key: "lh", type: SMART_TYPES.DATE, label: FIELD_LABELS.lh},
     {key: "mc", type: SMART_TYPES.BOOL, label: t("chip.manual_corrected")},
     {key: "ig", type: SMART_TYPES.BOOL, label: t("views.ignored")},
     {key: "im", type: SMART_TYPES.BOOL, label: t("smart.field_in_music")},
@@ -3650,7 +3672,7 @@ function evalSmartRule(r, rule) {
   if (field.type === SMART_TYPES.LEVEL && SMART_OPS[SMART_TYPES.LEVEL].includes(rule.op)) {
     // 0 = nicht analysiert: keine Stufe, trifft nur "ist nicht".
     const level = Math.round(Number(raw) || 0), want = Number(rule.value);
-    if (!level) return rule.op === "is_not";
+    if (!level && !(field.zero && ["is", "is_not"].includes(rule.op))) return rule.op === "is_not";
     if (rule.op === "at_least") return level >= want;
     if (rule.op === "at_most") return level <= want;
     return rule.op === "is_not" ? level !== want : level === want;
@@ -3889,6 +3911,7 @@ function openRulesDialog(node) {
   if (!rules.length) rules = [{field: "v", op: "is", value: "FAKE"}];
   const limit = {enabled: false, kind: "count", value: 25, by: "added", ...(spec.limit || {})};
 
+  document.getElementById("rulesTitle").textContent = t("smart.dialog_title");
   document.getElementById("rulesName").value = node.name || "";
   document.getElementById("rulesMatch").value = spec.match === "any" ? "any" : "all";
   document.getElementById("rulesLimitOn").checked = !!limit.enabled;
@@ -5312,10 +5335,14 @@ function extMenuItems(source) {
     if (MYTAG_GROUPS.length) sourceItems.push({icon: ICONS.mytagCheck,
       label: t("tree.mytag_changes", {count: num(MYTAG_GROUPS.length)}), title: t("scanopts.rb_mytags_help"),
       action: async () => { await refreshMytagChanges(); if (MYTAG_GROUPS.length) openMytagDialog(); }});
+    if (ratingGroups().length) sourceItems.push({icon: ICONS.star,
+      label: t("tree.rating_changes", {count: num(ratingGroups().length)}), title: t("rating.note"),
+      action: async () => { await refreshRatingChanges(); if (ratingGroups().length) openRatingDialog(); }});
   }
   return menuGroups([
     {head: t("tree.group_new"), items: [
       {icon: ICONS.listPlus, label: t("tree.dialog_new_playlist"), action: () => createExtNode(source, null, false)},
+      source === "rekordbox" && {icon: ICONS.listChecks, label: t("tree.dialog_new_smart"), action: () => openRbSmartDialog(null)},
       {icon: ICONS.folder, label: t("tree.dialog_new_folder"), action: () => createExtNode(source, null, true)},
     ]},
     {head: t("tree.group_source"), items: sourceItems},
@@ -5735,11 +5762,12 @@ function rbSetPlan(jobs) {
 function rbPlanApply(nodes, j) {
   const hit = nodes.find(n => String(n.id) === rbShownId(j.node_id));
   if (j.op === "create") {
-    extAddLocal(nodes, {id: rbShownId(j.tmp_id), parent: rbShownId(j.parent_id), kind: j.folder ? "folder" : "playlist",
-      count: 0, name: j.name, seq: 1e9});
+    extAddLocal(nodes, {id: rbShownId(j.tmp_id), parent: rbShownId(j.parent_id), 
+      kind: j.folder ? "folder" : j.rules ? "smart" : "playlist", count: j.rules ? null : 0, name: j.name, seq: 1e9});
   } else if (j.op === "duplicate" && hit) {
     extCopyLocal(nodes, hit, j.tmp_id, j.name);
   } else if (j.op === "rename" && hit) hit.name = j.name;
+  else if (j.op === "rules" && hit) hit.count = null;      // berechnet erst Rekordbox
   else if (j.op === "move") extMoveLocal(nodes, j.node_id, j.parent_id, j.before_id);
   else if (j.op === "add") extCountLocal(nodes, j.node_id, j.paths.length);
 }
@@ -6093,6 +6121,7 @@ function extNodeMenuItems(source, node) {
   return menuGroups([
     {head: t("tree.group_new"), items: [
       folder && {icon: ICONS.listPlus, label: t("tree.dialog_new_playlist"), action: () => createExtNode(source, node.id, false)},
+      folder && source === "rekordbox" && {icon: ICONS.listChecks, label: t("tree.dialog_new_smart"), action: () => openRbSmartDialog(null, node.id)},
       folder && {icon: ICONS.folder, label: t("tree.dialog_new_folder"), action: () => createExtNode(source, node.id, true)},
     ]},
     {head: t("bulk.group_rekordbox"), items: [
@@ -6101,6 +6130,7 @@ function extNodeMenuItems(source, node) {
     ]},
     {head: t("bulk.group_edit"), items: [
       {icon: ICONS.edit, label: t("tree.edit"), action: () => renameExtNode(source, node)},
+      source === "rekordbox" && node.kind === "smart" && {icon: ICONS.listChecks, label: t("smart.edit_rules"), action: () => openRbSmartDialog(node)},
       (node.kind === "playlist" || source === "rekordbox") &&
         {icon: ICONS.stickyNotes, label: t(folder ? "tree.duplicate_folder" : "tree.duplicate"), action: () => duplicateExtNode(source, node)},
       !tmp && columnViewMenuItem(`${EXT_SOURCES[source].prefix}${node.id}`, node.name),
@@ -6244,19 +6274,21 @@ async function renameExtNode(source, node) {
   setExtNodeStyle(source, node.id, icon, props.color);
   renderTree();
   if (state.view === `${EXT_SOURCES[source].prefix}${node.id}`) renderPlaylistHeader();
-  if (props.name === node.name) return;
+  if (props.name !== node.name) await renameExtJob(source, node, props.name);
+}
+async function renameExtJob(source, node, name) {
   await extWrite(source, {
-    node: node.id, label: t("rbqueue.job_rename", {name: props.name}),
+    node: node.id, label: t("rbqueue.job_rename", {name}),
     apply: nodes => {
       const hit = nodes.find(n => String(n.id) === rbShownId(node.id));
-      if (hit) hit.name = props.name;
+      if (hit) hit.name = name;
     },
-    plan: () => ({op: "rename", id: rbShownId(node.id), name: props.name, node_name: node.name}),
-    run: session => extNodeEdit(source, {op: "rename", id: rbRealId(node.id), name: props.name, session}),
+    plan: () => ({op: "rename", id: rbShownId(node.id), name, node_name: node.name}),
+    run: session => extNodeEdit(source, {op: "rename", id: rbRealId(node.id), name, session}),
     done: () => {
       const view = VIEWS.find(v => v.id === `${EXT_SOURCES[source].prefix}${rbShownId(node.id)}`);
       if (!view) return;
-      view.label = props.name;
+      view.label = name;
       if (state.view === view.id) renderPlaylistHeader();
     },
     failed: err => note(t("tree.rename_failed", {error: err.message}), true, !!err.sticky),
@@ -7016,8 +7048,9 @@ let DJ_MARKS_SEQ = 0;
 // Inhalt ohne diese Werte ginge sonst als Aenderung nach Music/Rekordbox.
 var djMarksReady;
 var DJ_MARKS_READY = new Promise(resolve => { djMarksReady = resolve; });
-function applyDjMarks(djb) {
+function applyDjMarks(djb, mark) {      // mark: ratingMark() von vor der Abfrage
   djMarksReady();
+  applyTrackStats(djb.stats, mark);
   const rbDiff = djb.rb_diff || {}, rbTagFields = djb.rb_tag_fields || {};
   // Anzahl Hot/Memory Cues nach der Regel der DJ-Ansicht (server._cue_counts()),
   // fuer /HotCues und die Smart-Regeln. Fehlt ein Pfad, hat er keine Cues.
@@ -7044,18 +7077,21 @@ async function syncMarks(opts) {
   refreshRekordboxPending();
   const djLater = !!(opts && opts.djLater);
   const seq = ++DJ_MARKS_SEQ;
+  let statsSeen = false;                      // djFetch war schneller als /api/track-stats
+  const mark = ratingMark();
   const djFetch = fetch("/api/dj-bpms", {cache: "no-store"}).then(r => r.json());
   if (djLater) {
     djFetch.then(djb => {
       if (seq !== DJ_MARKS_SEQ) return;       // ein neuerer Abgleich hat schon alles
-      applyDjMarks(djb);
+      statsSeen = true;
+      applyDjMarks(djb, mark);
       recomputeAllSmart();
       renderTree(); updateCards(); render();
     }).catch(err => note(t("toast.marks_load_failed", {error: err.message}), true));
   }
   try {
     const plMark = playlistReadMark();
-    const [ign, cor, ddm, rbx, mad, pls, mgd, djb, igi, utg, mde, acp] = await Promise.all([
+    const [ign, cor, ddm, rbx, mad, pls, mgd, djb, igi, utg, mde, acp, sta] = await Promise.all([
       fetch("/api/ignored", {cache: "no-store"}).then(r => r.json()),
       fetch("/api/corrected", {cache: "no-store"}).then(r => r.json()),
       fetch("/api/dup-dismissed", {cache: "no-store"}).then(r => r.json()),
@@ -7072,7 +7108,10 @@ async function syncMarks(opts) {
       fetch("/api/user-tags", {cache: "no-store"}).then(r => r.json()),
       fetch("/api/mood-edit", {cache: "no-store"}).then(r => r.json()),
       fetch("/api/autocue/proposals", {cache: "no-store"}).then(r => r.json()),
+      // Sterne und Plays aus der Datenbank sofort, der Abgleich mit Rekordbox folgt mit djb.
+      djLater ? fetch("/api/track-stats", {cache: "no-store"}).then(r => r.json()) : null,
     ]);
+    if (sta && seq === DJ_MARKS_SEQ && !statsSeen) applyTrackStats(sta, mark);
     adoptAutoCueProposals(acp);
     if (utg && utg.ok) adoptUserTags(utg.tags);
     if (mde && mde.ok) adoptMoodEdits(mde.edits);
@@ -7104,7 +7143,7 @@ async function syncMarks(opts) {
       r.im = Object.prototype.hasOwnProperty.call(musicAdded, r.p) ? 1 : 0;
       r.da = musicAdded[r.p] || 0;
     }
-    if (djb) applyDjMarks(djb);
+    if (djb) applyDjMarks(djb, mark);
     // Erst nach den Markierungen: die Regeln lesen rb/im/ig/hc der Zeilen.
     recomputeAllSmart();
     // Nicht darauf warten: die Liste ist ohne den Kommentar-Abgleich vollstaendig.
@@ -7884,6 +7923,12 @@ let SEARCH_HELP_ENTRIES = [
   [t("search.help.mood.token"), t("search.help.mood.desc"), t("search.help.mood.example")],
   [t("search.help.composer.token"), t("field.composer"), t("search.help.composer.example")],
   [t("search.help.album_artist.token"), t("field.album_artist"), t("search.help.album_artist.example")],
+  [t("search.help.remixer.token"), t("field.remixer"), t("search.help.remixer.example")],
+  [t("search.help.label.token"), t("field.label"), t("search.help.label.example")],
+  [t("search.help.rating.token"), t("search.help.rating.desc"), t("search.help.rating.example")],
+  [t("search.help.plays_rekordbox.token"), t("search.help.plays_rekordbox.desc"), t("search.help.plays_rekordbox.example")],
+  [t("search.help.plays_tracktab.token"), t("search.help.plays_tracktab.desc"), t("search.help.plays_tracktab.example")],
+  [t("search.help.last_played.token"), t("search.help.last_played.desc"), t("search.help.last_played.example")],
   [t("search.help.comment.token"), t("search.help.comment.desc"), t("search.help.comment.example")],
   [t("search.help.path.token"), t("search.help.path.desc"), t("search.help.path.example")],
   [t("search.help.duration.token"), t("search.help.duration.desc"), t("search.help.duration.example")],
@@ -9054,6 +9099,12 @@ const SEARCH_FIELD_ALIASES = {
   album: "al",
   albumkuenstler: "aa", albumartist: "aa",
   komponist: "cp", composer: "cp",
+  remixer: "rx", remix: "rx",
+  label: "lb",
+  bewertung: "rt", rating: "rt", sterne: "rt", stars: "rt",
+  // Plays in Rekordbox (im Set gespielt) und in TrackTab (ab 30 Sekunden gehoert) getrennt.
+  plays: "pr", playsrekordbox: "pr", playstracktab: "pt",
+  gespielt: "lh", lastplayed: "lh", played: "lh",
   genre: "ge",
   kommentar: "cm", comment: "cm",
   pfad: "p", path: "p",
@@ -9093,13 +9144,13 @@ const FLAG_ALIASES = new Map([
 // den Datei-Tags kommen -- als reiner Textvergleich waere "/Jahr >2020"
 // eine sinnlose Teilstringsuche. Beide sind in der DB ganzzahlig (0 =
 // kein Tag), ein exakter Zahlenvergleich geht also auf.
-const NUMERIC_OP_FIELDS = new Set(["du", "kb", "cf", "yr", "bp", "eg"]);
+const NUMERIC_OP_FIELDS = new Set(["du", "kb", "cf", "yr", "bp", "eg", "rt", "pr", "pt"]);
 // "/Status" braucht eine eigene Filterart: in der Zeile steht der interne
 // Schluessel ("OK"/"VERDAECHTIG"/...), getippt wird aber die uebersetzte
 // Beschriftung ("Korrekt"/"Verdaechtig"/...). Ein Freitextvergleich auf r.v
 // wuerde deshalb nie treffen.
 const VERDICT_OP_FIELDS = new Set(["v"]);
-const DATE_OP_FIELDS = new Set(["da"]);
+const DATE_OP_FIELDS = new Set(["da", "lh"]);
 // Geschriebener Parametername -> Schluessel der Alias-Tabellen: klein, Umlaute
 // ausgeschrieben ("/Länge" -> "laenge", "/Künstler" -> "kuenstler"). NFC zuerst:
 // macOS liefert getippte Umlaute teils zerlegt (a + Trema).
@@ -9112,7 +9163,9 @@ const ALIAS_LOOKUP = new Set([...Object.keys(SEARCH_FIELD_ALIASES), ...NEGATE_AL
 let FIELD_LABELS = {a:t("field.artist"), t:t("field.title"), al:t("field.album"), aa:t("field.album_artist"),
   cp:t("field.composer"), ge:t("field.genre"), cm:t("field.comment"), p:t("field.path"), yr:t("field.year"),
   bp:t("field.bpm"), ky:t("field.key"), du:t("field.duration"), kb:t("field.declared"),
-  cf:t("field.confidence"), da:t("field.added"), v:t("col.status"), eg:t("col.energy"), mm:t("col.mood")};
+  cf:t("field.confidence"), da:t("field.added"), v:t("col.status"), eg:t("col.energy"), mm:t("col.mood"),
+    rx:t("field.remixer"), lb:t("field.label"), rt:t("field.rating"), pr:t("col.plays_rekordbox"), pt:t("col.plays_tracktab"),
+    lh:t("col.last_played")};
 
 // Holt labels/FIELD_LABELS/SEARCH_HELP_ENTRIES/... nach, die oben als
 // Modul-Konstanten mit t() gebaut wurden, bevor initStorage() die Sprache
@@ -9133,6 +9186,12 @@ function refreshI18nCache() {
     [t("search.help.key.token"), t("search.help.key.desc"), t("search.help.key.example")],
     [t("search.help.composer.token"), t("field.composer"), t("search.help.composer.example")],
     [t("search.help.album_artist.token"), t("field.album_artist"), t("search.help.album_artist.example")],
+    [t("search.help.remixer.token"), t("field.remixer"), t("search.help.remixer.example")],
+    [t("search.help.label.token"), t("field.label"), t("search.help.label.example")],
+    [t("search.help.rating.token"), t("search.help.rating.desc"), t("search.help.rating.example")],
+    [t("search.help.plays_rekordbox.token"), t("search.help.plays_rekordbox.desc"), t("search.help.plays_rekordbox.example")],
+    [t("search.help.plays_tracktab.token"), t("search.help.plays_tracktab.desc"), t("search.help.plays_tracktab.example")],
+    [t("search.help.last_played.token"), t("search.help.last_played.desc"), t("search.help.last_played.example")],
     [t("search.help.comment.token"), t("search.help.comment.desc"), t("search.help.comment.example")],
     [t("search.help.path.token"), t("search.help.path.desc"), t("search.help.path.example")],
     [t("search.help.duration.token"), t("search.help.duration.desc"), t("search.help.duration.example")],
@@ -9155,7 +9214,9 @@ function refreshI18nCache() {
   FIELD_LABELS = {a:t("field.artist"), t:t("field.title"), al:t("field.album"), aa:t("field.album_artist"),
     cp:t("field.composer"), ge:t("field.genre"), cm:t("field.comment"), p:t("field.path"), yr:t("field.year"),
     bp:t("field.bpm"), ky:t("field.key"), du:t("field.duration"), kb:t("field.declared"),
-    cf:t("field.confidence"), da:t("field.added"), v:t("col.status"), eg:t("col.energy"), mm:t("col.mood")};
+    cf:t("field.confidence"), da:t("field.added"), v:t("col.status"), eg:t("col.energy"), mm:t("col.mood"),
+    rx:t("field.remixer"), lb:t("field.label"), rt:t("field.rating"), pr:t("col.plays_rekordbox"), pt:t("col.plays_tracktab"),
+    lh:t("col.last_played")};
   // Gleiche Schluessel wie beim urspruenglichen Aufbau von OPTIONAL_COLUMNS
   // oben (Zeile ~81) -- Objekte werden hier nur umbenannt, nicht ersetzt,
   // sonst wuerden gespeicherte Spaltenreihenfolge/-breiten ihre Referenz
@@ -9165,6 +9226,7 @@ function refreshI18nCache() {
     im:"col.in_music", da:"field.added", mt:"col.modified", cv:"col.cover", al:"field.album", tn:"col.track_no",
     aa:"field.album_artist", cp:"field.composer", ge:"field.genre", yr:"field.year", bp:"field.bpm", ky:"field.key",
     eg:"col.energy", mm:"col.mood",
+    rx:"field.remixer", lb:"field.label", rt:"field.rating", pr:"col.plays_rekordbox", pt:"col.plays_tracktab", lh:"col.last_played",
     cm:"field.comment", ta:"col.title_artist_meta", a:"field.artist", t:"field.title", n:"col.title_artist_path",
     ti:"col.tag_issues"};
   for (const col of OPTIONAL_COLUMNS) col.label = t(columnKeyToI18n[col.key]);
@@ -10080,7 +10142,13 @@ const ADV_FIELDS = [
   {key: "da", help: "added", label: "field.added", group: "mix"},
   {key: "aa", help: "album_artist", label: "field.album_artist", ac: "aa", group: "track"},
   {key: "cp", help: "composer", label: "field.composer", ac: "cp", group: "track"},
+  {key: "rx", help: "remixer", label: "field.remixer", ac: "rx", group: "track"},
+  {key: "lb", help: "label", label: "field.label", ac: "lb", group: "track"},
   {key: "cm", help: "comment", label: "field.comment", group: "track"},
+  {key: "rt", help: "rating", label: "field.rating", group: "mix"},
+  {key: "pr", help: "plays_rekordbox", label: "col.plays_rekordbox", group: "mix"},
+  {key: "pt", help: "plays_tracktab", label: "col.plays_tracktab", group: "mix"},
+  {key: "lh", help: "last_played", label: "col.last_played", group: "mix"},
   {key: "p", help: "path", label: "field.path", group: "file"},
   {key: "ext", help: "file", label: "field.file", ac: "__ext", group: "file"},
   {key: "v", help: "status", label: "col.status", ac: "v", group: "file"},
@@ -10455,7 +10523,7 @@ let dropsRedrawQueued = false;
 // Beste Kopie einer Duplikat-Gruppe zuerst (Muster aus openDJ dupes::rank):
 // vorhandene Datei vor fehlender, hoehere tatsaechliche Qualitaet (dupQuality()), vollstaendigere Tags, bereits in
 // Rekordbox/Music.app, groessere Datei (VBR-Tie-Breaker), zuletzt der Pfad.
-const dupCompleteness = r => [r.cv, r.ge, r.bp, r.ky, r.yr, r.al, r.aa, r.cp, r.tn, r.cm].filter(Boolean).length;
+const dupCompleteness = r => [r.cv, r.ge, r.bp, r.ky, r.yr, r.al, r.aa, r.cp, r.rx, r.lb, r.tn, r.cm].filter(Boolean).length;
 // Tatsaechliche Qualitaet statt der Angabe in der Datei: eine als Fake oder
 // verdaechtig erkannte Datei zaehlt mit ihrer gemessenen Bitrate-Klasse (mk),
 // eine "320er" aus 128er-Quelle steht also hinter einer echten 256er. Echt
@@ -10492,6 +10560,7 @@ const DUP_DIFF_SIG = {
   rb: r => r.rb ? 1 : 0, im: r => r.im ? 1 : 0, cv: r => r.cv ? 1 : 0,
   al: r => r.al || "", tn: r => r.tn || 0, aa: r => r.aa || "", cp: r => r.cp || "",
   ge: r => r.ge || "", yr: r => r.yr || 0, bp: r => r.bp || 0, ky: r => r.ky || "",
+  rx: r => r.rx || "", lb: r => r.lb || "", rt: r => r.rt || 0,
   eg: r => r.eg || 0, cm: r => r.cm || "", a: r => r.a || "", t: r => r.t || "", lu: r => r.lu || 0,
 };
 function buildDupGroupInfo() {
@@ -11131,7 +11200,7 @@ function sortTrackOrder(rows, view) {
       : k === "ta" ? (r => ((r.t || baseName(r.p || "")) + " " + (r.a || "")).toLowerCase())
       : k === "ky" ? (r => keyRank(r.ky, state.dir))
       : k === "cv" ? (r => r.ch || (r.cv ? "\u0001" : ""))
-      : k === "eg" ? (r => r.eg || 0)
+      : k === "eg" || k === "rt" || PLAY_COLUMNS.includes(k) ? (r => r[k] || 0)
       : k === "fm" ? formatLabel
       : k === "rb" ? rbSortKey(state.rbStage)
       : k === "ti" ? tiSortKey(state.tiStage)
@@ -11371,6 +11440,8 @@ const CELL_RENDERERS = {
   tn: r => `<td class="num">${r.tn ? (r.tt ? `${r.tn}/${r.tt}` : r.tn) : ""}</td>`,
   aa: r => `<td>${esc(r.aa || "")}</td>`,
   cp: r => `<td>${esc(r.cp || "")}</td>`,
+  rx: r => `<td>${esc(r.rx || "")}</td>`,
+  lb: r => `<td>${esc(r.lb || "")}</td>`,
   ge: r => `<td>${esc(r.ge || "")}</td>`,
   yr: r => `<td class="num">${r.yr || ""}</td>`,
   bp: r => `<td class="num bpmcell">${cellLayout() === "dj" ? bpmCellHtml(r.bp, r.gridTempo, r.rb && RB_COMPARE ? "rekordbox" : "tracktab", r.gridSeq, r.gridMain) : bpmCellHtml(r.bp)}</td>`,
@@ -11379,6 +11450,10 @@ const CELL_RENDERERS = {
   mm: r => `<td>${rowTags(r).map(tg =>
     `<span class="moodtag ${tg.cls}">${esc(tg.label)}</span>`).join("")}</td>`,
   cm: r => `<td>${esc(r.cm || "")}</td>`,
+  rt: r => `<td>${ratingCellHtml(r)}</td>`,
+  pr: r => `<td class="num">${r.pr || ""}</td>`,
+  pt: r => `<td class="num">${r.pt || ""}</td>`,
+  lh: r => `<td class="num">${fmtDate(r.lh)}</td>`,
   // Eigenstaendige Spalte neben dem Badge in der Namenszelle -- zeigt jede
   // gefundene Auffaelligkeit als Zeile plus zwei Aktionsknoepfe direkt in
   // der Tabelle, ohne erst das Popup (openTagIssuesPopup()) oeffnen zu
@@ -12966,9 +13041,9 @@ function bulkGroupsHtml(groups, handlers) {
 
 function mountBulkBar(bar, count, groups, clearId, onClear) {
   const handlers = [];
-  bar.innerHTML = `<span class="bulkcount">${esc(t("bulk.selected_count", {count: count.toLocaleString("de-DE")}))}</span>` +
-    bulkGroupsHtml(groups, handlers) +
-    `<button class="act small djbulkclear" id="${clearId}">${ICONS.close} ${esc(t("bulk.clear_selection"))}</button>`;
+  bar.innerHTML = `<div class="bulkrow"><span class="bulkcount">${esc(t("bulk.selected_count", {count: count.toLocaleString("de-DE")}))}</span>` +
+    `<div class="bulkgroups">${bulkGroupsHtml(groups, handlers)}</div>` +
+    `<button class="act small djbulkclear" id="${clearId}">${ICONS.close} ${esc(t("bulk.clear_selection"))}</button></div>`;
   bar.querySelectorAll("[data-bulkbtn]").forEach(b => b.onclick = () => handlers[+b.dataset.bulkbtn](b));
   bar.querySelectorAll("[data-bulkfl]").forEach(b => b.onclick = () => bulkApply(`fl:${b.dataset.bulkfl}`));
   document.getElementById(clearId).onclick = onClear;
@@ -14970,7 +15045,10 @@ function attachAutocomplete(el, key, {openOnFocus = true, extra = null} = {}) {
   // ueber allem, am Feld ausgerichtet, und klappt nach oben, wenn unten kein Platz
   // ist. Scrollt die Flaeche, schliesst sie.
   const scroller = el.closest(".tagsbody");
-  if (scroller) scroller.addEventListener("scroll", () => { if (list.style.display !== "none") close(); });
+  // capture: je nach Fensterbreite scrollt .tagsbody selbst oder die Spalte darin (.tagsform).
+  if (scroller) scroller.addEventListener("scroll", ev => {
+    if (ev.target !== list && list.style.display !== "none") close();
+  }, true);
   const placeFixed = () => {
     if (!scroller) return;
     const r = el.getBoundingClientRect();
@@ -15060,6 +15138,7 @@ function attachAutocomplete(el, key, {openOnFocus = true, extra = null} = {}) {
 const AUTOCOMPLETE_FIELDS = [
   {id: "tagsTitle", key: "t"}, {id: "tagsArtist", key: "a"}, {id: "tagsAlbum", key: "al"},
   {id: "tagsAlbumArtist", key: "aa"}, {id: "tagsComposer", key: "cp"}, {id: "tagsGenre", key: "ge"},
+  {id: "tagsRemixer", key: "rx"}, {id: "tagsLabel", key: "lb"},
   {id: "tagsComment", key: "cm"}, {id: "tagsKey", key: "ky"},
 ];
 
@@ -15323,10 +15402,11 @@ function refreshRbDiffSoon() {
   if (!apiMode || !REKORDBOX_NAME) return;
   clearTimeout(RB_DIFF_TIMER);
   RB_DIFF_TIMER = setTimeout(async () => {
+    const mark = ratingMark();
     try {
       const djb = await (await fetch("/api/dj-bpms", {cache: "no-store"})).json();
       ++DJ_MARKS_SEQ;                // ein aelterer, noch laufender Abgleich gilt nicht mehr
-      applyDjMarks(djb);
+      applyDjMarks(djb, mark);
       recomputeAllSmart();
       renderTree(); updateCards(); render();
     } catch (err) { /* naechster syncMarks()-Lauf gleicht ab */ }
@@ -15659,6 +15739,7 @@ function refreshTagsChanged() {
       renderMoodChips();
     } : null);
   }
+  syncTagsRatingChanged();
   // Cover: Vormerkung (Datei, Zwischenablage, Online, Loeschen).
   const coverPending = !!TAGS_COVER.pending();
   const zone = document.getElementById("tagsCoverZone");
@@ -15692,6 +15773,41 @@ const TAGS_PENDING = new Map();
 // Ergebnis der Schreibschutz-Pruefung je Track (gleicher Schluessel), damit
 // Zurueckblaettern nicht erst entsperrt zeigt und dann neu fragt.
 const TAGS_BLOCKED = new Map();
+// Online-Suche im Tags-Dialog (Nutzervorgabe): grosses Fenster aufgeklappt, sonst eingeklappt.
+// Die eigene Wahl gilt vor der Vorgabe, je fuer grosse und kleinere Fenster gemerkt. Unter
+// TAGS_LOOKUP_SIDE steht sie unter den Feldern (gleiche Grenze in app.css).
+const TAGS_LOOKUP_BIG = 1280, TAGS_LOOKUP_SIDE = 980;
+let TAGS_LOOKUP_OPEN = false;
+let TAGS_LOOKUP_RUN = 0;         // zaehlt je angezeigtem Track hoch, siehe runLookup()
+function tagsLookupKey(width) { return "tracktab.tagsLookup." + (width >= TAGS_LOOKUP_BIG ? "big" : "small"); }
+function tagsLookupStart(width, stored) { return stored === "1" || stored === "0" ? stored === "1" : width >= TAGS_LOOKUP_BIG; }
+function tagsLookupStored(width) { try { return localStorage.getItem(tagsLookupKey(width)); } catch (e) { return null; } }
+function setTagsLookupOpen(open) {
+  TAGS_LOOKUP_OPEN = open;
+  try { localStorage.setItem(tagsLookupKey(innerWidth), open ? "1" : "0"); } catch (e) { /* voll */ }
+  syncTagsLookup(true);
+}
+// allowed: false bei Mehrfachauswahl und geschuetzter Datei -- dann auch kein Knopf.
+// Bei offenem Dialog bleibt dessen linker Rand stehen, soweit das Fenster reicht.
+function syncTagsLookup(allowed) {
+  const box = document.querySelector("#tagsOverlay .tagsbox"), toggle = document.getElementById("tagsLookupToggle");
+  const visible = document.getElementById("tagsOverlay").style.display === "flex";
+  const left = visible ? box.getBoundingClientRect().left : 0;
+  toggle.hidden = !allowed;
+  toggle.setAttribute("aria-expanded", String(allowed && TAGS_LOOKUP_OPEN));
+  box.classList.toggle("lookup", allowed && TAGS_LOOKUP_OPEN);
+  box.style.left = "";
+  if (visible) box.style.left = tagsLookupShift(left, box.getBoundingClientRect(), innerWidth) + "px";
+}
+// Unter den Feldern: hinscrollen, auch noch einmal, wenn die Treffer da sind.
+function showTagsLookup() {
+  if (innerWidth < TAGS_LOOKUP_SIDE) document.getElementById("tagsLookup").scrollIntoView({block: "start"});
+}
+function tagsLookupShift(left, rect, width) {
+  return Math.round(Math.max(20 - rect.left, Math.min(left - rect.left, width - 20 - rect.right)));
+}
+window.addEventListener("resize", () => { document.querySelector("#tagsOverlay .tagsbox").style.left = ""; });
+
 let TAGS_ENTRY = null;           // Eintrag des angezeigten Tracks, null im Mehrfach-Modus
 
 function tagsEntryKey(r, isDrop) { return isDrop ? "d:" + r._id : "l:" + r.i; }
@@ -15699,7 +15815,7 @@ function tagsEntryKey(r, isDrop) { return isDrop ? "d:" + r._id : "l:" + r.i; }
 function tagsRowValues(r) {
   const v = {
     tagsTitle: r.t, tagsArtist: r.a, tagsAlbum: r.al, tagsTrackNo: r.tn, tagsTrackTotal: r.tt,
-    tagsAlbumArtist: r.aa, tagsComposer: r.cp, tagsGenre: r.ge, tagsYear: r.yr, tagsBpm: r.bp,
+    tagsAlbumArtist: r.aa, tagsComposer: r.cp, tagsRemixer: r.rx, tagsLabel: r.lb, tagsGenre: r.ge, tagsYear: r.yr, tagsBpm: r.bp,
     tagsKey: keyLabel(r.ky), tagsComment: r.cm, tagsCompilation: r.cl,
   };
   // Durch ein Eingabefeld geschickt: Zahlen werden zu Text, 0/leer zu "".
@@ -15715,6 +15831,7 @@ function newTagsEntry(r, isDrop) {
     objectUrl: null,             // Vorschau einer Datei-Vormerkung
     utInitial: tags.slice(), utDraft: tags.slice(),
     mdInitial: moodNames(r), mdDraft: moodNames(r), mdMeasured: measuredMoodNames(r),
+    rating: undefined,           // vorgemerkte Sterne, undefined = unveraendert
     // Kein Kuenstler-Tag in der Datei, das Feld zeigt nur den Albumkuenstler-
     // Ersatz aus probe.py: Speichern schreibt ihn mit (siehe saveTagsEntry()),
     // gilt aber nicht als Aenderung -- blosses Durchblaettern soll nichts vormerken.
@@ -15732,7 +15849,7 @@ function utDiffers(a, b) {
 }
 function tagsEntryChanged(e) {
   return Object.keys(e.values).length > 0 || !!e.cover || utDiffers(e.utDraft, e.utInitial)
-    || utDiffers(e.mdDraft, e.mdInitial);
+    || utDiffers(e.mdDraft, e.mdInitial) || e.rating !== undefined;
 }
 // Stand des angezeigten Tracks aus dem Dialog in seinen Eintrag uebernehmen
 // und vormerken (bzw. aus der Vormerkung nehmen, wenn nichts mehr abweicht).
@@ -15747,6 +15864,7 @@ function stashTagsEntry() {
   userTagChanges();              // getippten, noch nicht bestaetigten Tag uebernehmen
   e.utDraft = UT_DRAFT.slice();
   e.mdDraft = MD_DRAFT.slice();
+  e.rating = ratingChangePending() ? TAGS_RATING.value : undefined;
   if (tagsEntryChanged(e)) TAGS_PENDING.set(e.key, e);
   else { TAGS_PENDING.delete(e.key); releaseTagsEntry(e); }
 }
@@ -15756,7 +15874,7 @@ function tagsPendingTracks() {
   if (!e) return 0;
   let n = 0;
   for (const key of TAGS_PENDING.keys()) if (key !== e.key) n++;
-  if (tagsChangedCount() || e.cover || userTagChangesPending() || moodChangesPending()) n++;
+  if (tagsChangedCount() || e.cover || userTagChangesPending() || moodChangesPending() || ratingChangePending()) n++;
   return n;
 }
 function discardTagsPending() {
@@ -15870,6 +15988,11 @@ async function saveTagsEntry(e) {
   if (utDiffers(e.mdDraft, e.mdInitial)) {
     await saveMoodEdit({path: r.p, moods: e.mdDraft});
     e.mdInitial = e.mdDraft.slice();
+  }
+  // Sterne: nur Datenbank, gehen also auch bei geschuetzter Datei.
+  if (e.rating !== undefined) {
+    await saveRating([r.p], e.rating);
+    e.rating = undefined;
   }
 }
 function initTagsChangeTracking() {
@@ -16074,8 +16197,11 @@ function openTagsPopup(r, isDrop) {
 
   // Sichtbarkeit zuruecksetzen -- openTagsPopupBulk() blendet Prev/Next,
   // Online-Suche und den Cover-Platzhaltertext fuer den Mehrfach-Modus aus.
+  const reopened = ov.style.display === "flex";
+  if (!reopened) TAGS_LOOKUP_OPEN = tagsLookupStart(innerWidth, tagsLookupStored(innerWidth));
+  const lookupRun = ++TAGS_LOOKUP_RUN;
   document.getElementById("tagsNav").style.display = "";
-  document.querySelector(".tagslookup").style.display = "";
+  syncTagsLookup(true);
   document.getElementById("tagsCoverEmpty").innerHTML = t("tags.cover_empty");
   setupTagsClear([]);
   for (const [id] of TAGS_BULK_FIELD_MAP) document.getElementById(id).placeholder = "";
@@ -16109,11 +16235,11 @@ function openTagsPopup(r, isDrop) {
   const applyLock = () => {
     setTagsWriteLock(entry.blocked || "");
     renameBtn.style.display = entry.blocked || r.gone || r.ext || (isDrop && !r.nativePath) ? "none" : "";
-    document.querySelector(".tagslookup").style.display = entry.blocked ? "none" : "";
+    syncTagsLookup(!entry.blocked);
     syncTagsTempoBtn();
   };
   renameBtn.onclick = async () => {
-    if (tagsChangedCount() || entry.cover || userTagChangesPending() || moodChangesPending()) {
+    if (tagsChangedCount() || entry.cover || userTagChangesPending() || moodChangesPending() || ratingChangePending()) {
       note(t("tags.rename_save_first"), "soft");
       return;
     }
@@ -16204,6 +16330,7 @@ function openTagsPopup(r, isDrop) {
   // refreshTagsChanged() aus, das TAGS_ENTRY/TAGS_COVER schon braucht.
   setupUserTagEditor(entry.utDraft, entry.utInitial);
   setupMoodEditor(entry.mdDraft, entry.mdInitial, entry.mdMeasured);
+  setupTagsRating([r], entry.rating);
   setTagsChangeBase(entry.initial);
   applyLock();
   if (entry.blocked === undefined && apiMode && !r.gone) {
@@ -16313,7 +16440,10 @@ function openTagsPopup(r, isDrop) {
   // Fallback (freier Suchbegriff, siehe unten) -- liefert die Erstsuche
   // nichts, blendet sie das Suchfeld ein statt nur "nichts gefunden" zu
   // zeigen, ohne dass der Nutzer selbst noch etwas versuchen koennte.
+  let lookupSeq = 0;
   const runLookup = async body => {
+    // Antworten auf eine ueberholte Suche oder fuer den vorigen Track verwerfen.
+    const seq = ++lookupSeq, stale = () => seq !== lookupSeq || lookupRun !== TAGS_LOOKUP_RUN;
     lstatus.textContent = t("lookup.searching");
     results.innerHTML = "";
     try {
@@ -16321,6 +16451,7 @@ function openTagsPopup(r, isDrop) {
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body)});
       const data = await res.json();
+      if (stale()) return;
       if (!data.ok) throw new Error(data.error || t("error.unknown"));
       if (!data.results.length) {
         lstatus.textContent = t("lookup.no_results");
@@ -16332,7 +16463,7 @@ function openTagsPopup(r, isDrop) {
           ${c.cover ? `<img src="${esc(c.cover)}" alt="">` : `<div class="lookupcand-nocover"></div>`}
           <div class="lookupcand-info">
             <div><b>${esc(c.artist || "?")}</b> — ${esc(c.title || "?")}</div>
-            <div class="path">${esc(c.album || "")}${c.genre ? " · " + esc(c.genre) : ""}${c.year ? " · " + c.year : ""}${c.bpm ? " · " + c.bpm + " BPM" : ""}</div>
+            <div class="path">${esc(c.album || "")}${c.label ? " · " + esc(c.label) : ""}${c.genre ? " · " + esc(c.genre) : ""}${c.year ? " · " + c.year : ""}${c.bpm ? " · " + c.bpm + " BPM" : ""}</div>
             <div class="path">${esc(c.source)}</div>
           </div>
           ${c.cover ? `<button class="act small lookupcand-onlycover" data-onlycover="${i}"
@@ -16345,6 +16476,7 @@ function openTagsPopup(r, isDrop) {
         if (c.artist) document.getElementById("tagsArtist").value = c.artist;
         if (c.title) document.getElementById("tagsTitle").value = c.title;
         if (c.album) document.getElementById("tagsAlbum").value = c.album;
+        if (c.label) document.getElementById("tagsLabel").value = c.label;
         if (c.genre) document.getElementById("tagsGenre").value = c.genre;
         if (c.year) document.getElementById("tagsYear").value = c.year;
         if (c.bpm) document.getElementById("tagsBpm").value = c.bpm;
@@ -16358,8 +16490,9 @@ function openTagsPopup(r, isDrop) {
         const c = data.results[+btn.dataset.onlycover];
         stageCoverUrl(c.cover);
       });
+      showTagsLookup();
     } catch (err) {
-      lstatus.textContent = t("toast.search_failed", {error: err.message});
+      if (!stale()) lstatus.textContent = t("toast.search_failed", {error: err.message});
     }
   };
 
@@ -16375,6 +16508,18 @@ function openTagsPopup(r, isDrop) {
   };
   manualInput.onkeydown = ev => {
     if (ev.key === "Enter") { ev.preventDefault(); document.getElementById("tagsLookupBtn").click(); }
+  };
+  // Selbst aufgeklappt heisst: suchen. Stehen schon Treffer da, bleiben sie.
+  document.getElementById("tagsLookupToggle").onclick = () => {
+    setTagsLookupOpen(!TAGS_LOOKUP_OPEN);
+    if (!TAGS_LOOKUP_OPEN) return;
+    if (!lstatus.textContent) document.getElementById("tagsLookupBtn").click();
+    manualInput.focus({preventScroll: true});
+    showTagsLookup();
+  };
+  document.getElementById("tagsLookupClose").onclick = () => {
+    setTagsLookupOpen(false);
+    document.getElementById("tagsLookupToggle").focus();
   };
 
   // Speichern schreibt ALLE vorgemerkten Tracks nacheinander (je Track wie
@@ -16425,6 +16570,7 @@ function openTagsPopup(r, isDrop) {
       showCover();
       setupUserTagEditor(entry.utDraft, entry.utInitial);
       setupMoodEditor(entry.mdDraft, entry.mdInitial, entry.mdMeasured);
+      setupTagsRating([r]);
       setTagsChangeBase(entry.initial);
     } else {
       refreshTagsChanged();
@@ -16469,7 +16615,8 @@ const TAGS_BULK_FIELD_MAP = [
   ["tagsAlbum", "al", "album"],
   ["tagsTrackNo", "tn", "track_no"], ["tagsTrackTotal", "tt", "track_total"],
   ["tagsAlbumArtist", "aa", "album_artist"],
-  ["tagsComposer", "cp", "composer"], ["tagsGenre", "ge", "genre"],
+  ["tagsComposer", "cp", "composer"], ["tagsRemixer", "rx", "remixer"],
+  ["tagsLabel", "lb", "label"], ["tagsGenre", "ge", "genre"],
   ["tagsYear", "yr", "year"], ["tagsBpm", "bp", "bpm"],
   ["tagsKey", "ky", "key"],
   ["tagsComment", "cm", "comment"],
@@ -16510,6 +16657,8 @@ function openTagsPopupBulk(rows, isDrop) {
   setTagsHead(t("tags.selected_count_files", {count: rows.length}), "", "");
   document.getElementById("tagsCopyPath").style.display = "none";
   document.getElementById("tagsReveal").style.display = "none";
+  // Sein Klick gehoert dem zuletzt einzeln geoeffneten Track.
+  document.getElementById("tagsRename").style.display = "none";
 
   const initial = {};
   for (const [id, key] of TAGS_BULK_FIELD_MAP) {
@@ -16531,7 +16680,7 @@ function openTagsPopupBulk(rows, isDrop) {
   // Prev/Next und Online-Suche zielen auf genau einen Track -- im
   // Mehrfach-Modus ausblenden statt anzupassen.
   document.getElementById("tagsNav").style.display = "none";
-  document.querySelector(".tagslookup").style.display = "none";
+  syncTagsLookup(false);
   // Genre-Vorschlaege gelten je Track -- im Mehrfach-Modus gibt es keine.
   GENRE_AC_ROW = null;
   renderTagsSuggestions({});          // keine Bereinigungsvorschlaege im Mehrfach-Modus
@@ -16542,6 +16691,7 @@ function openTagsPopupBulk(rows, isDrop) {
   setupUserTagEditor(common);
   const moodSets = rows.map(x => new Set(moodNames(x)));
   setupMoodEditor(moodNames(rows[0]).filter(m => moodSets.every(set => set.has(m))));
+  setupTagsRating(rows);
   setTagsChangeBase(initial);
 
   const img = document.getElementById("tagsCoverImg");
@@ -16690,7 +16840,8 @@ function openTagsPopupBulk(rows, isDrop) {
     const utChanged = utChanges.add.length || utChanges.remove.length;
     const mdChanges = moodChanges();
     const mdChanged = mdChanges.add.length || mdChanges.remove.length;
-    if (!Object.keys(fields).length && !pendingCover && !utChanged && !mdChanged) {
+    const stars = ratingChangePending() ? TAGS_RATING.value : null;
+    if (!Object.keys(fields).length && !pendingCover && !utChanged && !mdChanged && stars === null) {
       status.textContent = t("tags.no_changes"); status.className = "";
       return;
     }
@@ -16714,6 +16865,13 @@ function openTagsPopupBulk(rows, isDrop) {
       try {
         await saveMoodEdit({paths: rows.map(x => x.p), add: mdChanges.add, remove: mdChanges.remove});
         MD_INITIAL = MD_DRAFT.slice();
+      } catch (err) { utError = utError || err.message; }
+    }
+    if (stars !== null) {
+      try {
+        await saveRating(rows.map(ratingRow).filter(Boolean).map(x => x.p), stars);
+        TAGS_RATING.initial = stars;
+        renderTagsRating();
       } catch (err) { utError = utError || err.message; }
     }
 
@@ -18097,7 +18255,7 @@ function keySyncHintHtml() {
   // .sethint ist bereits in der Warnfarbe (--susp) gehalten.
   if (!count) return "";
   const text = t("settings.key_sync_count", {count: count.toLocaleString("de-DE")});
-  return `<div class="sethint" id="keySyncHint"><span style="display:inline-flex;vertical-align:-3px;margin-right:6px">${ICONS.gone}</span>${esc(text)} <button type="button" class="linkbtn" data-keysync-show>${
+  return `<div class="sethint" id="keySyncHint"><span style="display:inline-flex;vertical-align:-3px;margin-right:6px">${TREE_ICONS.gone}</span>${esc(text)} <button type="button" class="linkbtn" data-keysync-show>${
     esc(t("settings.key_sync_show"))}</button></div>`;
 }
 
@@ -22773,6 +22931,7 @@ function renderPlayerBar() {
   titleBox.classList.remove("marqueeing");
   document.getElementById("pbarTitleInner").textContent = r ? (r.t || baseName(r.p)) : t("player.bar.no_track");
   document.getElementById("pbarArtist").textContent = r ? (r.a || "") : "";
+  document.getElementById("pbarRating").innerHTML = apiMode && ratingRow(r) ? ratingStarsHtml(ratingRow(r).rt, `data-rate="${esc(r.p)}"`, {tab: true}) : "";
   document.getElementById("pbarPlay").innerHTML = (r && !queueAudio.paused) ? ICONS.pause : ICONS.play;
   document.getElementById("pbarPlay").disabled = !r;
   document.getElementById("pbarPrev").disabled = !r;
@@ -23322,7 +23481,7 @@ function fromServerRow(row, file) {
   return {
     _id: ++dropIdSeq,
     p: row.path, a: row.artist || "", t: row.title || "",
-    al: row.album || "", aa: row.album_artist || "", cp: row.composer || "",
+    al: row.album || "", aa: row.album_artist || "", cp: row.composer || "", rx: row.remixer || "", lb: row.label || "",
     ge: row.genre || "", yr: row.year || 0, bp: row.bpm || 0, ky: row.key || "", kr: row.key_raw || "", cm: row.comment || "",
     tn: row.track_no || 0, tt: row.track_total || 0,
     v: row.verdict, fam: row.codec_family || "lossy_mp3", cd: row.codec || "",
@@ -24379,11 +24538,12 @@ function renderSourcesDot() {
 
 // Offene Rekordbox-Arbeit: Punkt am Rekordbox-Ast und Zahlen im "..."-Menue.
 function rekordboxAttention() {
-  return !!REKORDBOX_NAME && (RB_PENDING > 0 || MYTAG_GROUPS.length > 0);
+  return !!REKORDBOX_NAME && (RB_PENDING > 0 || MYTAG_GROUPS.length > 0 || ratingGroups().length > 0);
 }
 function rekordboxAttentionTitle() {
   return RB_PENDING > 0 ? t("tree.rb_attention_pending", {count: RB_PENDING.toLocaleString(LANG)})
-    : t("tree.rb_attention_mytags", {count: MYTAG_GROUPS.length.toLocaleString(LANG)});
+    : MYTAG_GROUPS.length ? t("tree.rb_attention_mytags", {count: MYTAG_GROUPS.length.toLocaleString(LANG)})
+    : t("tree.rb_attention_ratings", {count: ratingGroups().length.toLocaleString(LANG)});
 }
 function rekordboxDotHtml() {
   return rekordboxAttention()
@@ -24646,7 +24806,7 @@ function mytagTrackList(g) {
   return names.join("\n");
 }
 
-function openMytagDialog() {
+function openMytagDialog(after) {
   const ov = document.getElementById("mytagOverlay");
   const list = document.getElementById("mytagList");
   const choice = new Map();                     // id -> take | discard | later
@@ -24676,7 +24836,10 @@ function openMytagDialog() {
   document.getElementById("mytagAllTake").onclick = () => setAll("take");
   document.getElementById("mytagAllDiscard").onclick = () => setAll("discard");
   document.getElementById("mytagAllLater").onclick = () => setAll("later");
-  const close = () => { ov.style.display = "none"; document.onkeydown = null; list.innerHTML = ""; };
+  const close = () => {
+    ov.style.display = "none"; document.onkeydown = null; list.innerHTML = "";
+    if (after) after();
+  };
   document.getElementById("mytagClose").onclick = close;
   document.onkeydown = ev => { if (ev.key === "Escape") close(); };
   document.getElementById("mytagApply").onclick = async () => {
@@ -24718,6 +24881,7 @@ async function refreshRekordboxPending() {
   } catch { /* Zaehler bleibt auf dem letzten Stand */ }
   renderSourcesDot();
   refreshMytagChanges();
+  refreshRatingChanges();
 }
 
 function applyToolbarLabels() {
@@ -27419,8 +27583,8 @@ async function runRekordboxImport() {
     render();
     if (DJ && !DJ.closed) djLoad(DJ);
     pt.done(t("sync.rekordbox_import.done", {imported, changed}));
-    // Aenderungen an den My Tags in Rekordbox: gleich fragen.
-    if ((await refreshMytagChanges()).length) openMytagDialog();
+    // Aenderungen an den My Tags und Bewertungen in Rekordbox: gleich fragen.
+    await askRekordboxChanges();
     // Verknuepfungen, die auf ein geschlossenes Rekordbox gewartet haben.
     syncAllLinks(true);
   } catch (err) {

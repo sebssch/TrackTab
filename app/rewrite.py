@@ -19,6 +19,9 @@ import subprocess
 import uuid
 from pathlib import Path
 
+from mutagen.id3 import ID3, ID3NoHeaderError
+from mutagen.mp4 import MP4
+
 from . import analyzer
 from . import media
 from . import probe as probe_mod
@@ -66,7 +69,7 @@ def rewrite_bitrate(path: str, target_kbps: int, cfg: dict) -> dict:
     try:
         _encode(src, tmp, int(target_kbps), codec)
         if original_tags is not None:
-            if codec == "libmp3lame":
+            if isinstance(original_tags, ID3):
                 original_tags.save(str(tmp), v2_version=3)
             else:
                 original_tags.save(str(tmp))
@@ -88,20 +91,21 @@ def rewrite_bitrate(path: str, target_kbps: int, cfg: dict) -> dict:
 
 
 def _load_tags(src: Path):
-    suffix = src.suffix.lower()
+    """Tag-Objekt des Originals, None nur, wenn es wirklich keine Tags hat. Lassen sie
+    sich nicht lesen, bricht die Korrektur ab: die neue Datei stuende sonst ohne Tags
+    und Cue-Punkte da, waehrend das Original im Papierkorb liegt."""
     try:
-        if suffix in (".m4a", ".mp4", ".aac"):
-            from mutagen.mp4 import MP4
+        with open(src, "rb") as fh:
+            is_mp4 = fh.read(12)[4:8] == b"ftyp"
+        # Rohes AAC (ADTS) traegt hoechstens ID3, wie MP3.
+        if is_mp4 or src.suffix.lower() in (".m4a", ".mp4"):
             return MP4(str(src))
-        from mutagen.id3 import ID3, ID3NoHeaderError
-        try:
-            return ID3(str(src))
-        except ID3NoHeaderError:
-            return None
-    except ImportError:
+        return ID3(str(src))
+    except ID3NoHeaderError:
         return None
-    except Exception:                                  # noqa: BLE001
-        return None
+    except Exception as exc:                           # noqa: BLE001
+        raise RewriteError("Die Tags der Datei lassen sich nicht lesen, sie gingen bei der "
+                           f"Korrektur verloren ({exc}). Original wurde nicht angefasst.") from exc
 
 
 def _strip_junk_comment(tags_obj) -> None:
@@ -112,14 +116,12 @@ def _strip_junk_comment(tags_obj) -> None:
     if tags_obj is None:
         return
     try:
-        from mutagen.id3 import ID3
         if isinstance(tags_obj, ID3):
             # Benannte Felder (iTunNORM/iTunSMPB) gehoeren Music.app und bleiben.
             frame = tags_mod.comment_frame(tags_obj)
             if frame is not None and tags_mod.is_junk_comment(str(frame)):
                 tags_mod.drop_comment_frames(tags_obj)
             return
-        from mutagen.mp4 import MP4
         if isinstance(tags_obj, MP4) and tags_obj.tags is not None:
             cmt = tags_obj.tags.get("\xa9cmt")
             if cmt and any(tags_mod.is_junk_comment(str(v)) for v in cmt):

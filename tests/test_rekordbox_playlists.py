@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from app import rekordbox, server
+from app import rbsmart, rekordbox, server
 
 
 class SmartRules(unittest.TestCase):
@@ -101,6 +101,141 @@ class DuplicateFolder(unittest.TestCase):
                 rekordbox.duplicate_playlist("100", "Sets (Kopie)")
         self.db.session.rollback()
         self.assertEqual(self.tree("root"), before)
+
+
+    # ── Smart Playlists anlegen und aendern ──
+    RULES = {"match": "any", "conditions": [
+        {"prop": "genre", "op": rbsmart.HAS, "unit": "", "left": 'Drum & "Bass" />', "right": ""},
+        {"prop": "myTag", "op": rbsmart.HAS, "unit": "", "left": "3174392297", "right": ""}]}
+
+    def test_smart_anlegen(self):
+        out = rekordbox.create_smart_playlist("Neu", "100", self.RULES)
+        node = self.db.get_playlist(ID=out["id"])
+        self.assertEqual((node.Attribute, node.ParentID, node.Seq, out["kind"]), (4, "100", 4, "smart"))
+        self.assertIn(f'<NODE Id="{rbsmart.signed_id(out["id"])}" LogicalOperator="2" AutomaticUpdate="0">', node.SmartList)
+        self.assertIn('ValueLeft="-1120574999"', node.SmartList, "My Tag als int32 mit Vorzeichen")
+        self.assertEqual(rbsmart.parse(node.SmartList), self.RULES)
+
+    def test_regeln_aendern_nur_vom_bekannten_stand(self):
+        base = rbsmart.parse(SmartRules.XML)
+        rekordbox.set_smart_rules("121", self.RULES, base)
+        xml = self.db.get_playlist(ID="121").SmartList
+        self.assertEqual(rbsmart.parse(xml), self.RULES)
+        self.assertIn('Id="888169998"', xml, "uebrige Angaben bleiben")
+        rekordbox.set_smart_rules("121", self.RULES, base)       # schon geschrieben: kein Fehler
+        other = {"match": "all", "conditions": [{"prop": "year", "op": rbsmart.GT, "unit": "", "left": "2000", "right": ""}]}
+        with self.assertRaises(rekordbox.PlaylistChanged):
+            rekordbox.set_smart_rules("121", other, base)
+        self.assertEqual(self.db.get_playlist(ID="121").SmartList, xml)
+        with self.assertRaises(rekordbox.PlaylistNotFound):
+            rekordbox.set_smart_rules("110", other, base)
+
+    def test_datum_ist_und_zwischen_zaehlen_den_ganzen_tag(self):
+        from sqlalchemy import text
+        for cid, day in (("1", "2024-05-01"), ("2", "2024-05-31"), ("3", "2024-06-01")):
+            self.db.session.execute(text("UPDATE djmdContent SET StockDate = :d WHERE ID = :i"), {"d": day, "i": cid})
+
+        def hits(op, left, right="", match="all", extra=()):
+            rules = {"match": match, "conditions": [
+                {"prop": "stockDate", "op": op, "unit": "", "left": left, "right": right}, *extra]}
+            return sorted(c.ID for c in rekordbox._smart_query(self.db, rbsmart.build(rules, 1)))
+        self.assertEqual(hits(rbsmart.RANGE, "2024-05-01", "2024-05-31"), ["1", "2"])
+        self.assertEqual(hits(rbsmart.EQ, "2024-06-01"), ["3"])
+        self.assertEqual(hits(rbsmart.NE, "2024-06-01"), ["1", "2"])
+        self.assertEqual(hits(rbsmart.LT, "2024-05-31"), ["1"], "vor zaehlt den Tag selbst nicht")
+        self.assertEqual(hits(rbsmart.GT, "2024-05-31"), ["3"])
+        name = {"prop": "stockDate", "op": rbsmart.GT, "unit": "", "left": "2024-05-15", "right": ""}
+        self.assertEqual(hits(rbsmart.EQ, "2024-05-01", extra=[name]), [])
+        self.assertEqual(hits(rbsmart.EQ, "2024-05-01", match="any", extra=[name]), ["1", "2", "3"])
+
+    def test_ersetzen_behaelt_label_und_remixer_aus_tracktab(self):
+        from pyrekordbox.masterdb import models
+
+        def add(db, path, **kwargs):
+            now = datetime.datetime.now()
+            row = models.DjmdContent.create(ID=path, UUID=path, FolderPath=path, rb_local_deleted=0,
+                                            created_at=now, updated_at=now, **kwargs)
+            db.add(row)
+            return row
+        row = {**{f: "" for f in rekordbox.TAG_FIELDS}, "title": "T", "sample_rate": 44100, "declared_kbps": 256}
+        for old_id, own, label, remixer in (("1", {"label": "Neu", "remixer": "Neuer"}, "Neu", "Neuer"),
+                                            ("2", {}, None, "Alter Remixer")):
+            old = self.db.get_content(ID=old_id)
+            old.LabelID, old.RemixerID = "", rekordbox._get_or_create_artist(self.db, "Alter Remixer").ID
+            self.db.flush()
+            with mock.patch.object(rekordbox, "_prepare_new_track", return_value={}), \
+                    mock.patch.object(rekordbox, "_stash_analysis", return_value=(None, [])), \
+                    mock.patch.object(rekordbox, "_add_content_fresh", add):
+                out = rekordbox.replace_track(old_id, f"/m/{old_id}.m4a", {**row, **own}, None)
+            self.db.session.expire_all()
+            new = self.db.get_content(ID=out["content_id"])
+            self.assertEqual((new.Label and new.Label.Name, new.Remixer and new.Remixer.Name), (label, remixer))
+
+    def test_bpm_bewertung_und_farbe_zaehlen_auch_ungesetzt(self):
+        from sqlalchemy import text
+        for cid, bpm, stars, color in (("1", 12800, 5, "2"), ("2", 12799, 0, "0"), ("3", 12913, None, None)):
+            self.db.session.execute(text("UPDATE djmdContent SET BPM = :b, Rating = :r, ColorID = :c WHERE ID = :i"),
+                                    {"b": bpm, "r": stars, "c": color, "i": cid})
+
+        def hits(prop, op, left, right="", match="all"):
+            rules = rbsmart.clean({"match": match, "conditions": [
+                {"prop": prop, "op": op, "unit": "", "left": left, "right": right}]})
+            return sorted(c.ID for c in rekordbox._smart_query(self.db, rbsmart.build(rules, 1)))
+        self.assertEqual(hits("bpm", rbsmart.EQ, "12800"), ["1"])
+        self.assertEqual(hits("bpm", rbsmart.RANGE, "12750", "12849"), ["1", "2"])
+        self.assertEqual(hits("rating", rbsmart.EQ, "0"), ["2", "3"])
+        self.assertEqual(hits("rating", rbsmart.GT, "3"), ["1"])
+        self.assertEqual(hits("grouping", rbsmart.EQ, "0"), ["2", "3"])
+        self.assertEqual(hits("grouping", rbsmart.NE, "2"), ["2", "3"])
+
+
+class Rules(unittest.TestCase):
+    def one(self, prop, op, left, right="", unit="", keep=None):
+        return rbsmart.clean({"match": "all", "conditions": [
+            {"prop": prop, "op": op, "unit": unit, "left": left, "right": right}]}, keep)["conditions"][0]
+
+    def test_gueltige_regeln(self):
+        self.assertEqual(self.one("genre", rbsmart.HAS, " House ", "weg", "weg"),
+                         {"prop": "genre", "op": 8, "unit": "", "left": "House", "right": ""})
+        self.assertEqual(self.one("stockDate", rbsmart.LAST, "6", unit="month")["unit"], "month")
+        self.assertEqual(self.one("year", rbsmart.RANGE, "1990", "1999")["right"], "1999")
+
+    def test_ungueltige_regeln(self):
+        for args in (("genre", rbsmart.HAS, " "), ("genre", rbsmart.GT, "x"), ("year", rbsmart.EQ, "19x"),
+                     ("year", rbsmart.RANGE, "1999", "1990"), ("stockDate", rbsmart.GT, "2024-02-31"),
+                     ("stockDate", rbsmart.LAST, "6", "", "week"), ("stockDate", rbsmart.LAST, "0", "", "day"),
+                     ("myTag", rbsmart.HAS, "abc"), ("cutoff", rbsmart.EQ, "1"), ("genre", rbsmart.HAS, "a\x00")):
+            with self.subTest(args), self.assertRaises(ValueError):
+                self.one(*args)
+        with self.assertRaises(ValueError):
+            rbsmart.clean({"match": "all", "conditions": []})
+
+    def test_schreibweise_wie_in_rekordbox(self):
+        # Abgelesen an einer in Rekordbox 7 angelegten Liste (BPM 128,11, 5 Sterne, Farbe, Datum).
+        xml = ('<NODE Id="-1439795204" LogicalOperator="1" AutomaticUpdate="0">'
+               '<CONDITION PropertyName="bpm" Operator="1" ValueUnit="0" ValueLeft="12811" ValueRight="0"/>'
+               '<CONDITION PropertyName="bpm" Operator="3" ValueUnit="0" ValueLeft="12913" ValueRight="0"/>'
+               '<CONDITION PropertyName="rating" Operator="1" ValueUnit="" ValueLeft="5" ValueRight="0"/>'
+               '<CONDITION PropertyName="grouping" Operator="2" ValueUnit="" ValueLeft="5" ValueRight=""/>'
+               '<CONDITION PropertyName="dateReleased" Operator="1" ValueUnit="" ValueLeft="2026-12-13" ValueRight=""/>'
+               '<CONDITION PropertyName="myTag" Operator="8" ValueUnit="" ValueLeft="134264333" ValueRight=""/></NODE>')
+        rules = rbsmart.parse(xml)
+        bare = {"match": "all", "conditions": [{**c, "unit": "", "right": ""} for c in rules["conditions"]]}
+        self.assertEqual(rbsmart.build(rbsmart.clean(bare), 2855172092), xml)
+        for args in (("rating", rbsmart.EQ, "6"), ("grouping", rbsmart.GT, "1"), ("bpm", rbsmart.EQ, "128.1")):
+            with self.subTest(args), self.assertRaises(ValueError):
+                self.one(*args)
+
+    def test_unbelegtes_format_wird_nicht_geschrieben_aber_behalten(self):
+        # Werteformat an keiner echten Liste belegt (rbsmart.UNCONFIRMED).
+        for prop in rbsmart.UNCONFIRMED:
+            with self.assertRaises(ValueError):
+                self.one(prop, rbsmart.EQ, "1")
+        old = {"match": "all", "conditions": [{"prop": "mixName", "op": 8, "unit": "", "left": " 1", "right": "2"}]}
+        self.assertEqual(self.one("mixName", 8, " 1", "2", keep=old)["left"], " 1")
+        with self.assertRaises(ValueError):
+            self.one("mixName", 8, "1", "3", keep=old)
+        self.assertIsNone(rekordbox.smart_match_count(old), "keine geratene Trefferzahl")
 
 
 class DuplicateEndpoint(unittest.TestCase):

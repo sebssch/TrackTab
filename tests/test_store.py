@@ -254,6 +254,104 @@ class Store(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT title FROM files").fetchone()[0], "gesichert")
         self.assertEqual(audit_log.log_dir().parent, BASE)
 
+    def test_export_never_replaces_the_live_database(self):
+        add_track(self.conn, "/a", title="da")
+        live = config.resolve(self.cfg["db_path"])
+        link = BASE / "verweis.db"
+        link.symlink_to(live)
+        self.addCleanup(link.unlink)
+        for goal in (live, link, live.with_name(live.name.upper()), live.with_name(live.name + "-wal")):
+            with self.assertRaises(ValueError):
+                backup.create_backup(self.cfg, dest=goal)
+        self.assertEqual(self.conn.execute("SELECT title FROM files").fetchone()[0], "da")
+
+    def test_failed_export_keeps_the_file_that_was_there(self):
+        goal = BASE / "export.db"
+        goal.write_text("alter Export")
+        self.addCleanup(goal.unlink)
+        with mock.patch.object(backup, "_vacuum_into", side_effect=sqlite3.OperationalError("voll")), \
+                self.assertRaises(sqlite3.Error):
+            backup.create_backup(self.cfg, dest=goal)
+        self.assertEqual(goal.read_text(), "alter Export")
+        self.assertEqual(list(BASE.glob(".export.db*")), [])
+
+    def test_damage_outside_the_track_table_is_noticed(self):
+        add_track(self.conn, "/a", title="bleibt")
+        bad = BASE / "kaputt.db"
+        self.addCleanup(bad.unlink)
+        backup.create_backup(self.cfg, dest=bad)
+        conn = sqlite3.connect(bad)
+        page = conn.execute("SELECT rootpage FROM sqlite_master WHERE name = 'playlists'").fetchone()[0]
+        size = conn.execute("PRAGMA page_size").fetchone()[0]
+        conn.close()
+        raw = bytearray(bad.read_bytes())
+        raw[(page - 1) * size:page * size] = b"\xa5" * size
+        bad.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "beschädigt|malformed"):
+            backup.restore_backup(bad, self.cfg)
+        self.assertEqual(self.conn.execute("SELECT title FROM files").fetchone()[0], "bleibt")
+
+    def test_open_connection_survives_a_restore(self):
+        """Wer waehrend des Einspielens offen ist, sieht den neuen Stand und schreibt in ihn."""
+        add_track(self.conn, "/a", title="gesichert")
+        saved = backup.create_backup(self.cfg)
+        self.conn.execute("UPDATE files SET title = 'spaeter'")
+        self.conn.commit()
+        backup.restore_backup(saved, self.cfg)
+        self.assertEqual(self.conn.execute("SELECT title FROM files").fetchone()[0], "gesichert")
+        self.conn.execute("UPDATE files SET title = 'danach'")
+        self.conn.commit()
+        other = sqlite3.connect(config.resolve(self.cfg["db_path"]))
+        self.addCleanup(other.close)
+        self.assertEqual(other.execute("SELECT title FROM files").fetchone()[0], "danach")
+        self.assertEqual(other.execute("PRAGMA quick_check").fetchone()[0], "ok")
+
+    def test_broken_database_is_replaced_without_its_wal(self):
+        add_track(self.conn, "/a", title="gesichert")
+        saved = backup.create_backup(self.cfg)
+        self.conn.close()
+        live = config.resolve(self.cfg["db_path"])
+        wal = live.with_name(live.name + "-wal")
+        live.write_bytes(b"keine Datenbank" * 1000)
+        wal.write_bytes(b"alt")
+        seen = []
+        real = os.replace
+
+        def replace(src, dst):
+            if Path(dst) == live:
+                seen.append(wal.exists())
+            real(src, dst)
+        with mock.patch.object(backup.os, "replace", side_effect=replace):
+            backup.restore_backup(saved, self.cfg)
+        self.assertEqual(seen, [False], "das alte WAL ist vor dem Tausch weg")
+        self.conn = db.connect(self.cfg)
+        self.assertEqual(self.conn.execute("SELECT title FROM files").fetchone()[0], "gesichert")
+
+    def test_no_restore_while_another_process_uses_the_file(self):
+        add_track(self.conn, "/a", title="gesichert")
+        saved = backup.create_backup(self.cfg)
+        self.conn.execute("UPDATE files SET title = 'heute'")
+        self.conn.commit()
+        p = self.other_process("c = db.connect()\nprint('da', flush=True)\nsys.stdin.readline()")
+        self.assertEqual(p.stdout.readline(), "da\n")
+        with self.assertRaises(db.DatabaseInUse):
+            backup.restore_backup(saved, self.cfg)
+        self.assertEqual(self.conn.execute("SELECT title FROM files").fetchone()[0], "heute")
+        p.communicate("\n", timeout=20)
+        backup.restore_backup(saved, self.cfg)
+        self.assertEqual(self.conn.execute("SELECT title FROM files").fetchone()[0], "gesichert")
+
+    def test_restore_gives_up_on_a_writer_that_never_ends(self):
+        add_track(self.conn, "/a", title="gesichert")
+        saved = backup.create_backup(self.cfg)
+        writer = sqlite3.connect(config.resolve(self.cfg["db_path"]))
+        self.addCleanup(writer.close)
+        writer.execute("UPDATE files SET title = 'offen'")
+        with mock.patch.object(backup, "_SWAP_WAIT_S", 0.2), self.assertRaises(db.DatabaseInUse):
+            backup.restore_backup(saved, self.cfg)
+        writer.commit()
+        self.assertEqual(self.conn.execute("SELECT title FROM files").fetchone()[0], "offen")
+
     def test_backup_from_a_newer_version_is_refused(self):
         """Eine aeltere Version kennt neuere Felder nicht und wuerde sie verlieren."""
         add_track(self.conn, "/a", title="bleibt")

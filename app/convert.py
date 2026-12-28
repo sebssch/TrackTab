@@ -153,6 +153,8 @@ def convert_format(path: str, target: str, cfg: dict,
                 "Ziel wäre eine Qualitätsverbesserung (Upscaling) — abgelehnt.")
         raise ConvertSkip("already_target", "Datei liegt bereits im Zielformat.")
 
+    _require_readable_tags(src)
+
     orig_duration = orig_probe.duration_s
     target_suffix = _LOSSLESS[target][0] if target in _LOSSLESS else \
         {TARGET_MP3_320: ".mp3", TARGET_AAC_256: ".m4a"}[target]
@@ -334,7 +336,7 @@ def _run(cmd: list[str], dst: Path) -> None:
 _DB_FIELD_MAP = {
     "artist": "artist", "title": "title", "album": "album",
     "album_artist": "album_artist", "composer": "composer", "genre": "genre",
-    "comment": "comment",
+    "comment": "comment", "label": "label", "remixer": "remixer",
 }
 
 
@@ -397,6 +399,8 @@ def _transfer_tags(src: Path, dst: Path, orig_probe, db_fallback: dict | None,
         "album": pick("album", orig_probe.album),
         "album_artist": pick("album_artist"),
         "composer": pick("composer"),
+        "remixer": pick("remixer"),
+        "label": pick("label"),
         "genre": pick("genre"),
         "year": year,
         "bpm": bpm,
@@ -417,6 +421,28 @@ def _transfer_tags(src: Path, dst: Path, orig_probe, db_fallback: dict | None,
         tags_mod.write_cover(str(dst), data, mime)
 
 
+def _require_readable_tags(src: Path) -> None:
+    """Bricht ab, wenn sich die Tags von 'src' nicht lesen lassen. tags.read_extra() und
+    read_cover() melden dann nur "leer": die neue Datei stuende ohne Tags, Cover und
+    Cue-Punkte da, waehrend das Original im Papierkorb liegt. Gar keine Tags sind in Ordnung."""
+    from mutagen.flac import FLAC
+    from mutagen.id3 import ID3, ID3NoHeaderError
+    from mutagen.mp4 import MP4
+    suffix = src.suffix.lower()
+    reader = _id3_wrapper(src) or {".flac": FLAC, ".mp3": ID3, ".m4a": MP4, ".mp4": MP4}.get(suffix)
+    try:
+        if suffix == ".aac":            # MP4-Container oder rohes AAC (ADTS), das nur ID3 traegt
+            with open(src, "rb") as fh:
+                reader = MP4 if fh.read(12)[4:8] == b"ftyp" else ID3
+        if reader:
+            reader(str(src))
+    except ID3NoHeaderError:
+        pass
+    except Exception as exc:                           # noqa: BLE001
+        raise ConvertError("Die Tags der Datei lassen sich nicht lesen, sie gingen beim "
+                           f"Konvertieren verloren ({exc}). Original wurde nicht angefasst.") from exc
+
+
 def _id3_wrapper(path: Path):
     """mutagen-Klasse fuer ID3 im WAV-/AIFF-Container, sonst None."""
     from mutagen.aiff import AIFF
@@ -429,10 +455,7 @@ def _bridge_id3(src: Path, dst: Path) -> None:
     AIFF, damit GEOB/PRIV (Serato-/Rekordbox-Cuepunkte) erhalten bleiben --
     dieselbe "ganzes Objekt umladen"-Idee wie rewrite.py, nur ueber die
     Wrapper-Klassengrenze hinweg."""
-    try:
-        source_tags = _id3_wrapper(src)(str(src))
-    except Exception:                                  # noqa: BLE001
-        return
+    source_tags = _id3_wrapper(src)(str(src))
     if source_tags.tags is None or len(source_tags.tags) == 0:
         return
     audio = _id3_wrapper(dst)(str(dst))

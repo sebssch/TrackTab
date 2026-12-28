@@ -21,7 +21,7 @@ from . import db as db_mod
 from . import errlog
 from . import scanner
 from . import tags as tags_mod
-from .analyzer import SPECTRAL_SKIPPED_REASON, analyse_file, blank_row
+from .analyzer import REUSE_COLUMNS, SPECTRAL_SKIPPED_REASON, analyse_file, blank_row
 
 _BATCH = 200
 
@@ -258,9 +258,16 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
             conn, float(cfg["min_duration_s"]), SPECTRAL_SKIPPED_REASON)
         todo = []
         catchup = 0
+        changed = [p for p, s, m in all_files if not db_mod.is_current(cache, p, s, m)]
+        # Groesse/mtime anders, Ton vielleicht nicht (fremder Tag-Edit): die
+        # bisherige Zeile mitgeben, der Worker vergleicht die Audio-Kennung und
+        # uebernimmt dann die Messung. Mit force wird immer neu gemessen.
+        previous = {} if force else db_mod.measured_rows(conn, changed, REUSE_COLUMNS)
+        changed = set(changed)
         for p, s, m in all_files:
-            if not db_mod.is_current(cache, p, s, m):
-                todo.append((p, s, m, job_cfg))
+            if p in changed:
+                old = previous.get(p)
+                todo.append((p, s, m, {**job_cfg, "_previous": old} if old else job_cfg))
                 continue
             gap = gaps.get(p)
             if not gap:
@@ -277,7 +284,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
         total = len(todo)
         result = {"found": len(all_files), "todo": total, "done": 0,
                   "cancelled": False, "removed": 0, "renamed": len(renamed),
-                  "catchup": catchup, "relinked": relinked, "deferred_new": deferred}
+                  "catchup": catchup, "reused": 0, "relinked": relinked, "deferred_new": deferred}
         report(0, total, "analysieren")
         if not total:
             if prune and not limit and not paths:
@@ -288,6 +295,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
             _fill_covers(conn, cfg, result, only=scanned)
             _backfill_cover_hashes(conn, result)
             _backfill_compilations(conn)
+            backfill_labels(conn)
             _recheck_tag_issues(conn, cfg, result, enabled=recheck_tag_issues)
             _analyse_genremood(conn, cfg, result, genremood, report, cancelled, force,
                                on_tags_written, parts=genremood_parts)
@@ -322,6 +330,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
                     row["error"] = f"Worker: {exc}"
                     row["reasons"] = [row["error"]]
                     batch.append(row)
+                result["reused"] += bool(batch[-1].get("reused"))
                 done += 1
                 if len(batch) >= _BATCH:
                     replaced += len(db_mod.save(conn, batch, drop_replaced=True))
@@ -355,6 +364,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
         _fill_covers(conn, cfg, result, only=scanned)
         _backfill_cover_hashes(conn, result)
         _backfill_compilations(conn)
+        backfill_labels(conn)
         _recheck_tag_issues(conn, cfg, result, enabled=recheck_tag_issues)
         if not result["cancelled"]:
             _analyse_genremood(conn, cfg, result, genremood, report, cancelled, force,
@@ -458,6 +468,18 @@ def _backfill_compilations(conn) -> None:
     except Exception as exc:                                      # noqa: BLE001
         errlog.quiet("jobs.backfill_compilations", exc)
         return
+
+
+def backfill_labels(conn) -> int:
+    """Label und Remixer fuer Zeilen nachtragen, die vor diesem Feature gescannt
+    wurden -- reiner Tag-Read, kein --force. Auch der Serverstart ruft das einmal
+    (server._fill_labels()). Liefert die Zahl der Tracks mit Wert."""
+    try:
+        values = {p: tags_mod.read_label_remixer(p) for p in db_mod.paths_without_label(conn)}
+        return db_mod.fill_labels(conn, {p: v for p, v in values.items() if v is not None})
+    except Exception as exc:                                      # noqa: BLE001
+        errlog.quiet("jobs.backfill_labels", exc)
+        return 0
 
 
 def _fill_covers(conn, cfg: dict, result: dict, force: bool = False,
