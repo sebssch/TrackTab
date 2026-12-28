@@ -10,10 +10,31 @@ from pathlib import Path
 
 
 
+def _dir_key(path: str) -> str:
+    """Vergleichsform eines Ordnerpfads. NFC: Ordnerauswahl und Dateisystem
+    liefern Umlaute nicht zwingend gleich zerlegt."""
+    return unicodedata.normalize("NFC", path).rstrip("/").lower()
+
+
+def _exclusions(cfg: dict) -> tuple[set[str], set[str]]:
+    """cfg["exclude_dirs"] in (namen, pfade) teilen: ein Eintrag mit "/" meint
+    genau diesen Ordner, jeder andere alle Ordner dieses Namens."""
+    names: set[str] = set()
+    paths: set[str] = set()
+    for entry in cfg["exclude_dirs"] or []:
+        entry = str(entry)
+        if "/" not in entry:
+            names.add(entry.lower())
+            continue
+        full = os.path.expanduser(entry)
+        paths.update((_dir_key(full), _dir_key(os.path.realpath(full))))
+    return names, paths
+
+
 def iter_files(cfg: dict, roots: list[str] | None = None):
     """Liefert (pfad, groesse, mtime) fuer alle passenden Audiodateien."""
     exts = {e.lower() for e in cfg["extensions"]}
-    excluded = {d.lower() for d in cfg["exclude_dirs"]}
+    names, skip_paths = _exclusions(cfg)
     paths = roots if roots else cfg["library_paths"]
 
     seen: set[str] = set()
@@ -30,7 +51,8 @@ def iter_files(cfg: dict, roots: list[str] | None = None):
         for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
             dirnames[:] = [
                 d for d in dirnames
-                if d.lower() not in excluded and not d.startswith(".")
+                if d.lower() not in names and not d.startswith(".")
+                and not (skip_paths and _dir_key(os.path.join(dirpath, d)) in skip_paths)
             ]
             for name in filenames:
                 if name.startswith("._") or Path(name).suffix.lower() not in exts:
@@ -88,14 +110,17 @@ def is_library_file(cfg: dict, path: str) -> bool:
     if name.startswith("._") or Path(name).suffix.lower() not in {
             e.lower() for e in cfg["extensions"]}:
         return False
-    excluded = {d.lower() for d in cfg["exclude_dirs"]}
+    names, skip_paths = _exclusions(cfg)
     for root in cfg["library_paths"] or []:
         for base in {os.path.expanduser(str(root)).rstrip("/"),
                      os.path.realpath(os.path.expanduser(str(root))).rstrip("/")}:
             if not base or not path.startswith(base + "/"):
                 continue
             dirs = path[len(base) + 1:].split("/")[:-1]
-            if not any(d.startswith(".") or d.lower() in excluded for d in dirs):
+            if any(d.startswith(".") or d.lower() in names for d in dirs):
+                continue
+            if not any(_dir_key("/".join([base, *dirs[:i + 1]])) in skip_paths
+                       for i in range(len(dirs))):
                 return True
     return False
 

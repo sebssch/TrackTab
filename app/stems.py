@@ -462,11 +462,19 @@ def _shift(audio: np.ndarray, n: int) -> np.ndarray:
     return audio[:, -n:] if n < 0 else audio
 
 
+# Encoder-Vorlauf in AAC-Dateien (Samples): Apples Encoder bzw. ffmpegs "aac". ffmpeg
+# schneidet ihn beim Dekodieren ab, Rekordbox spielt ihn mit (anlzwrite.lead_samples()).
+_AAC_PRIMING = {"aac_at": 2112, "aac": 1024}
+# Kleinere Abweichung = Messungenauigkeit von playback_lead() (eine Wellenform-Spalte).
+_LEAD_TOLERANCE = 294
+
+
 def write_audio(audio: np.ndarray, dest: str, fmt: str, bitrate_kbps: int = 320,
-                lead: int = 0) -> None:
-    """(2, n) float32 -> Datei. fmt: 'aiff' (16 Bit PCM, big endian) oder 'mp3'.
-    Geschrieben wird in eine .part-Datei und dann umbenannt, damit nie eine
-    halbe Datei unter dem Zielnamen liegt.
+                lead: int = 0, depth: int = 16) -> None:
+    """(2, n) float32 -> Datei. fmt: 'mp3', 'aac' (.m4a) oder verlustfrei 'aiff',
+    'wav', 'flac', 'alac' (.m4a) mit 'depth' Bit. Geschrieben wird in eine
+    .part-Datei und dann umbenannt, damit nie eine halbe Datei unter dem
+    Zielnamen liegt.
 
     Ausgerichtet fuer Rekordbox, damit Beatgrid und Cues des Haupttracks 1:1
     passen (rekordbox.add_stems()): MP3 OHNE Xing/Info-Kopf -- den wertet
@@ -475,18 +483,45 @@ def write_audio(audio: np.ndarray, dest: str, fmt: str, bitrate_kbps: int = 320,
     Stem ab Sample 0 so liegt wie das dekodierte Original. `lead` (Samples,
     rekordbox.playback_lead()) setzt zusaetzlich so viel Stille voran, wie
     Rekordbox das ORIGINAL spaeter abspielt als ffmpeg. Gapless-Player hoeren
-    dadurch ein paar Millisekunden Stille mehr am Anfang."""
+    dadurch ein paar Millisekunden Stille mehr am Anfang.
+
+    AAC: Rekordbox spielt den Encoder-Vorlauf in Original UND Stem mit. Bei
+    gleichem Encoder liegt der Stem damit von selbst richtig; verschoben wird nur
+    um den Unterschied, wenn das Original messbar einen anderen Vorlauf hat."""
     sr = int(_meta()["samplerate"])
-    if fmt == "aiff":
-        codec = ["-c:a", "pcm_s16be", "-f", "aiff"]
-        audio = _shift(audio, lead)
-    elif fmt == "mp3":
+    if fmt == "aac":
+        _write_aac(audio, dest, bitrate_kbps, lead, sr)
+        return
+    if fmt == "mp3":
         codec = ["-c:a", "libmp3lame", "-b:a", f"{bitrate_kbps}k",
                  "-write_xing", "0", "-f", "mp3"]
         audio = _shift(audio, lead - _LAME_DELAY)
     else:
-        raise ValueError(f"unbekanntes Format: {fmt}")
+        codec = media.lossless_args(fmt, depth)
+        audio = _shift(audio, lead)
     part = dest + ".part"
+    _pipe(audio, part, codec, sr)
+    if fmt == "wav":
+        media.plain_wav_header(part)
+    Path(part).replace(dest)
+
+
+def _write_aac(audio: np.ndarray, dest: str, kbps: int, lead: int, sr: int) -> None:
+    """AAC ueber media.encode_aac() (Apples Encoder), das eine Datei als Quelle braucht."""
+    offset = lead - _AAC_PRIMING.get(media.resolved_aac_encoder(), 0) if lead else 0
+    raw, part = Path(dest + ".wav"), Path(dest).with_suffix(".part.m4a")
+    try:
+        _pipe(_shift(audio, offset if abs(offset) > _LEAD_TOLERANCE else 0), str(raw),
+              ["-c:a", "pcm_f32le", "-f", "wav"], sr)
+        media.encode_aac(raw, part, kbps)
+        part.replace(dest)
+    finally:
+        raw.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
+
+
+def _pipe(audio: np.ndarray, part: str, codec: list[str], sr: int) -> None:
+    """(2, n) float32 ueber die Pipe durch ffmpeg in die Datei 'part'."""
     raw = np.ascontiguousarray(np.clip(audio, -1.0, 1.0).T, dtype="<f4").tobytes()
     cmd = [media.ffmpeg_path(), "-v", "error", "-nostdin", "-y",
            "-f", "f32le", "-ar", str(sr), "-ac", "2", "-i", "-",
@@ -495,7 +530,6 @@ def write_audio(audio: np.ndarray, dest: str, fmt: str, bitrate_kbps: int = 320,
     if res.returncode != 0:
         Path(part).unlink(missing_ok=True)
         raise RuntimeError(res.stderr.decode("utf-8", "replace").strip()[:200])
-    Path(part).replace(dest)
 
 
 # --------------------------------------------------------------------------

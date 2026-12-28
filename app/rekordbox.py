@@ -16,8 +16,8 @@ geprueft, dass der Prozess nicht laeuft.
 """
 from __future__ import annotations
 
-import contextlib
 import os
+import re
 import shutil
 import struct
 import threading
@@ -32,21 +32,19 @@ from . import phrasefit
 from . import tags as tags_mod
 
 _BACKUP_PREFIX = "rekordbox-master-"
-# Je Sicherung ~110 MB, verschluesselt (packen bringt nichts). Frueher starr die
-# juengsten 10 -- an einem regen Tag lagen die alle innerhalb von 1,5 h, aeltere
-# Staende waren weg. Jetzt dieselbe Regel wie quality.db (backup._to_keep()):
-# die juengsten 3 plus je die letzte der juengsten 5 Tage mit Sicherung, also
-# hoechstens 7 statt 10 Dateien, und trotzdem ein Stand von vor ein paar Tagen.
-_BACKUP_KEEP = 3
-_BACKUP_KEEP_DAYS = 5
+# Je Sicherung ~120 MB, verschluesselt (packen bringt nichts). Wie viele bleiben,
+# steht in backup_keep/backup_keep_days, dieselben Zahlen wie bei quality.db
+# (Nutzervorgabe) und dieselbe Regel (backup._to_keep()), nur ohne die Zusammenfassung
+# je Stunde: hier entsteht die Sicherung VOR dem Schreiben, die erste einer Reihe ist
+# die wertvolle.
 # ANLZ-Kopien (vor dem Ueberschreiben bzw. aus "Von der Sammlung entfernen")
 # bleiben so viele Tage liegen; Ordnername = Zeitstempel JJJJMMTT-HHMMSS.
 _ANLZ_BACKUP_DAYS = 30
 # Sicherungen beim Neuoeffnen der Lese-Verbindung: eigener Praefix (sonst
-# verdraengen sie die vor einem Schreibzugriff), seltener, weniger behalten.
+# verdraengen sie die vor einem Schreibzugriff), nur an Tagen ohne andere
+# Sicherung (_backed_up_today()), es bleibt die juengste.
 _READ_BACKUP_PREFIX = "rekordbox-read-"
-_READ_BACKUP_KEEP = 3
-_READ_BACKUP_EVERY = 30 * 60
+_READ_BACKUP_KEEP = 1
 
 _HOT_CUE_LETTERS = "ABCDEFGH"
 
@@ -145,6 +143,10 @@ class SmartListUnsupported(Exception):
     Zeitregeln werden inzwischen selbst ausgewertet (_smart_contents()); die
     Ausnahme bleibt fuer alles, was auch dort nicht berechenbar ist.
     """
+
+
+class PlaylistChanged(RuntimeError):
+    """Die Playlist heisst in Rekordbox inzwischen anders als beim Vormerken."""
 
 
 class PlaylistNotFound(RuntimeError):
@@ -283,8 +285,7 @@ def _prune_anlz_backups(anlz_dir: Path, days: int = _ANLZ_BACKUP_DAYS) -> None:
 
 
 def _backup_master_db(src: Path, db=None, prefix: str = _BACKUP_PREFIX,
-                      keep: int = _BACKUP_KEEP,
-                      keep_days: int = _BACKUP_KEEP_DAYS) -> Path:
+                      keep: int | None = None, keep_days: int | None = None) -> Path:
     """
     Vollstaendige Sicherung der master.db samt dem, was nur im WAL steht. Mit
     offener Verbindung 'db' ueber VACUUM INTO (wie rbxport: eine eigenstaendige,
@@ -294,8 +295,12 @@ def _backup_master_db(src: Path, db=None, prefix: str = _BACKUP_PREFIX,
     (zusammen wieder lesbar; konsistent nur, solange niemand schreibt). Frueher
     wurde nur master.db kopiert -- der Sicherung fehlte dadurch alles seit dem
     letzten Checkpoint. Behaelt je Praefix die juengsten 'keep' Stueck und je
-    die letzte der juengsten 'keep_days' Tage (backup._to_keep()).
+    die letzte der juengsten 'keep_days' Tage (backup._to_keep()), ohne Angabe
+    nach backup_keep/backup_keep_days.
     """
+    cfg = cfgmod.load()
+    keep = int(cfg.get("backup_keep", 3)) if keep is None else keep
+    keep_days = int(cfg.get("backup_keep_days", 3)) if keep_days is None else keep_days
     dest_dir = cfgmod.resolve("backup") / "rekordbox"
     dest_dir.mkdir(parents=True, exist_ok=True)
     base = f"{prefix}{time.strftime('%Y%m%d-%H%M%S')}"
@@ -397,7 +402,35 @@ def _open(pyrekordbox_mod, backup: bool = True):
                 pass
             raise RekordboxUnavailable(f"Sicherung der Rekordbox-Datenbank fehlgeschlagen: {exc}") from exc
         _note_session(None)
+        # Die Sicherung dauert rund eine Sekunde: Rekordbox kann inzwischen gestartet sein.
+        try:
+            _check_writable()
+        except RekordboxRunning:
+            db.close()
+            raise
+    _guard_commit(db)
     return db
+
+
+def _guard_commit(db) -> None:
+    """pyrekordbox lehnt commit() bei laufendem Rekordbox selbst ab, aber mit einem
+    schlichten RuntimeError. Startet Rekordbox erst zwischen _check_writable() und dem
+    Speichern, muss auch das als RekordboxRunning ankommen: nur daran erkennen die
+    Aufrufer, dass die Aenderung vorgemerkt bleibt."""
+    plain = db.commit
+
+    def commit(*args, **kwargs):
+        _check_writable()
+        try:
+            return plain(*args, **kwargs)
+        except RuntimeError as exc:
+            if "rekordbox is running" not in str(exc).lower():
+                raise
+            raise RekordboxRunning(
+                "Rekordbox wurde gerade geöffnet, die Änderung ist nicht geschrieben. "
+                "Bitte Rekordbox beenden und es erneut versuchen.") from exc
+
+    db.commit = commit
 
 
 def _with_malformed_retry(pyrekordbox_mod, fn):
@@ -529,23 +562,20 @@ def collection_paths() -> set[str]:
     return set(collection_ids())
 
 
-def collection_ids(cached: bool = False) -> dict[str, str]:
-    """Pfad -> ID aller lebenden DjmdContent-Zeilen (read-only). cached=True liest
-    ueber _open_cached() (ohne Sicherung je Aufruf), sonst ueber eine frische
-    Verbindung wie bisher beim vollen Praesenz-Abgleich."""
+def collection_ids() -> dict[str, str]:
+    """Pfad -> ID aller lebenden DjmdContent-Zeilen (read-only). Wie jeder reine
+    Lesezugriff ueber _open_cached(): _open() ist fuer das Schreiben da und lehnt ein
+    laufendes Rekordbox ab, der Abgleich darf aber laufen, waehrend es offen ist."""
     pyrekordbox_mod = _import_pyrekordbox()
 
     def _query(db):
         return {c.FolderPath: str(c.ID) for c in db.get_content()
                 if c.FolderPath and _live(c)}
 
-    if cached:
-        return _query_cached(pyrekordbox_mod, _query)
-    return _with_malformed_retry(pyrekordbox_mod, _query)
+    return _query_cached(pyrekordbox_mod, _query)
 
 
 _cached_db = None            # (MasterDatabase, master_db_path, _db_stamp())
-_last_read_backup = 0.0
 _cache_lock = threading.Lock()
 # Die gecachte Verbindung ist EINE SQLAlchemy-Session -- nicht thread-sicher.
 # Der Server bedient Anfragen parallel (mehrere aufgeklappte Zeilen holen
@@ -555,26 +585,24 @@ _cache_lock = threading.Lock()
 _query_lock = threading.RLock()
 
 
-def _newest_read_backup() -> float:
-    """Zeitpunkt der juengsten Lese-Sicherung auf der Platte, 0.0 ohne eine."""
-    newest = 0.0
-    for p in (cfgmod.resolve("backup") / "rekordbox").glob(f"{_READ_BACKUP_PREFIX}*.db"):
-        with contextlib.suppress(OSError):
-            newest = max(newest, p.stat().st_mtime)
-    # Eine Zeit in der Zukunft (verstellte Uhr) wuerde jede weitere verhindern.
-    return newest if newest <= time.time() else 0.0
+def _backed_up_today() -> bool:
+    """Gibt es von heute schon eine Sicherung der master.db, gleich welcher Art?"""
+    dest_dir = cfgmod.resolve("backup") / "rekordbox"
+    day = time.strftime("%Y%m%d")
+    return any(any(dest_dir.glob(f"{prefix}{day}-*.db"))
+               for prefix in (_BACKUP_PREFIX, _READ_BACKUP_PREFIX))
 
 
 def _open_cached(pyrekordbox_mod):
     """
     Haelt eine einzelne MasterDatabase-Verbindung offen und erneuert sie
     nur, wenn sich master.db seitdem geaendert hat -- anders als _open()
-    (fuer seltene Vorgaenge wie Praesenz-Abgleich/Playlist-Schreibzugriff)
+    (nur fuer Schreibzugriffe)
     waere ein Voll-Backup+Neuoeffnen bei JEDER einzelnen Cue-/Waveform-
     Abfrage (potenziell eine pro im Player aufgeklappter Zeile) unnoetig
     teuer.
     """
-    global _cached_db, _last_read_backup
+    global _cached_db
     db_path = _resolve_master_db_path()
     # Schluessel mit WAL: Rekordbox schreibt laufend nur in master.db-wal, ein Blick
     # auf die Hauptdatei allein sah diese Aenderungen nie. Neu geoeffnet wird auch
@@ -590,17 +618,12 @@ def _open_cached(pyrekordbox_mod):
                 pass
         _stub_pyrekordbox_config(pyrekordbox_mod)
         db = pyrekordbox_mod.MasterDatabase(path=db_path)
-        # Lesend nur selten sichern und getrennt von den Sicherungen vor einem
-        # Schreibzugriff (die sonst von Lese-Sicherungen verdraengt wuerden).
-        # Der Zeitpunkt kommt nach einem Neustart aus den vorhandenen Dateien,
-        # sonst entstuende bei jedem Programmstart eine weitere (110 MB).
-        if not _last_read_backup:
-            _last_read_backup = _newest_read_backup()
-        if time.time() - _last_read_backup > _READ_BACKUP_EVERY:
+        # Lesend hoechstens einmal am Tag sichern und getrennt von den Sicherungen vor
+        # einem Schreibzugriff (die sonst von Lese-Sicherungen verdraengt wuerden).
+        if not _backed_up_today():
             try:
                 _backup_master_db(db_path, db, _READ_BACKUP_PREFIX,
                                   _READ_BACKUP_KEEP, keep_days=0)
-                _last_read_backup = time.time()
             except Exception as exc:                          # noqa: BLE001
                 _quiet("rekordbox.open_cached", exc)
         _cached_db = (db, db_path, stamp)
@@ -2105,6 +2128,19 @@ def agent_running() -> bool:
     return bool(get_rekordbox_agent_pid())
 
 
+def running_state() -> tuple[bool, bool]:
+    """(Rekordbox laeuft, rekordboxAgent laeuft) in EINEM Gang durch die Prozessliste --
+    fuer die laufende Anzeige der Oberflaeche. Vor dem Schreiben zaehlt _check_writable()."""
+    import psutil
+    names = set()
+    for proc in psutil.process_iter():
+        try:
+            names.add(proc.name())
+        except (psutil.AccessDenied, psutil.NoSuchProcess):
+            continue
+    return "rekordbox" in names, "rekordboxAgent" in names
+
+
 def _check_writable() -> None:
     """Gemeinsamer Vorspann JEDES Schreibzugriffs auf master.db."""
     if is_running():
@@ -2745,6 +2781,17 @@ _RB_PLAYLIST, _RB_FOLDER, _RB_SMART = 0, 1, 4
 _RB_KIND = {_RB_PLAYLIST: "playlist", _RB_FOLDER: "folder", _RB_SMART: "smart"}
 
 
+# Rekordbox' eigene "CUE-Analyse Wiedergabeliste": liegt wie eine normale Liste in
+# djmdPlaylist, erscheint aber nicht in Rekordbox' Baum. Der Name ist uebersetzt,
+# erkennbar ist sie an der festen ID (ab 200000, jede neu angelegte zaehlt weiter).
+_RB_CUE_ANALYSIS_IDS = range(200000, 201000)
+
+
+def _internal_list(node) -> bool:
+    text = str(node.ID)
+    return text.isdigit() and int(text) in _RB_CUE_ANALYSIS_IDS
+
+
 def playlists() -> list[dict]:
     """
     Playlisten-Baum aus Rekordbox -- nur lesend, nichts wird geschrieben.
@@ -2786,7 +2833,7 @@ def playlists() -> list[dict]:
             # neu angelegte "Analyse"-Playlist neben ihrer Vorgaengerin (0
             # Tracks, weil deren Songs ja ebenfalls als geloescht gelten) im
             # Baum auf, obwohl Rekordbox selbst nur die aktuelle zeigt.
-            if getattr(node, "rb_local_deleted", 0):
+            if getattr(node, "rb_local_deleted", 0) or _internal_list(node):
                 continue
             parent = node.ParentID
             out.append({
@@ -3341,8 +3388,9 @@ def create_playlist(name: str, parent_id: str | None = None, folder: bool = Fals
     return _with_malformed_retry(pyrekordbox_mod, _run)
 
 
-def rename_playlist(node_id: str, name: str) -> dict:
-    """Benennt eine Playlist, einen Ordner oder eine Smart Playlist um."""
+def rename_playlist(node_id: str, name: str, expect: str | None = None) -> dict:
+    """Benennt eine Playlist, einen Ordner oder eine Smart Playlist um. expect: Name, den sie
+    noch tragen muss (vorgemerktes Umbenennen), sonst PlaylistChanged."""
     name = str(name or "").strip()
     if not name:
         raise ValueError("Kein Name angegeben.")
@@ -3352,6 +3400,8 @@ def rename_playlist(node_id: str, name: str) -> dict:
     def _run(db):
         node = _node_by_id(db, node_id)
         old = node.Name or ""
+        if expect is not None and old not in (expect, name):
+            raise PlaylistChanged(f"Die Playlist heißt in Rekordbox inzwischen „{old}“.")
         db.rename_playlist(node, name)
         db.commit()
         return {"id": str(node.ID), "name": name, "old": old}
@@ -3396,6 +3446,87 @@ def move_playlist(node_id: str, parent_id: str | None = None, before_id: str | N
         db.commit()
         return {"id": str(node.ID), "name": node.Name or "",
                 "parent": None if new_pid == "root" else new_pid}
+
+    return _with_malformed_retry(pyrekordbox_mod, _run)
+
+
+def _smart_rules_for(xml: str, playlist_id) -> str:
+    """Regelwerk einer Smart Playlist unveraendert, nur auf eine andere Playlist-ID
+    umgeschrieben. Rekordbox fuehrt sie dort als int32 mit Vorzeichen (an echtem Material
+    abgelesen); pyrekordbox zieht immer 2**32 ab, bei den 28-Bit-IDs, die es selbst
+    vergibt, stets falsch."""
+    signed = (int(playlist_id) + 2**31) % 2**32 - 2**31
+    return re.sub(r'(<NODE\b[^>]*?\bId=")-?\d+', rf"\g<1>{signed}", xml, count=1)
+
+
+def _copy_node(db, src, name: str, parent, now, ids: dict[str, str]):
+    """Kopie eines Knotens am Ende der Ebene 'parent', bei einem Ordner samt allem darin.
+    Nur lebende Knoten und Eintraege. 'ids' bekommt je Knoten Original-ID -> ID der Kopie.
+    Liefert (Knoten, Anzahl kopierter Eintraege). Speichert nicht."""
+    if src.Attribute not in _RB_KIND:
+        raise ValueError(f"„{src.Name}“ hat eine unbekannte Art und lässt sich nicht duplizieren.")
+    # Vor dem Anlegen lesen.
+    children = _live_children(db, src.ID) if src.Attribute == _RB_FOLDER else []
+    count = 0
+    if src.Attribute == _RB_SMART:
+        from pyrekordbox.masterdb.smartlist import SmartList
+        rules = SmartList()
+        rules.parse(src.SmartList)
+        node = db.create_smart_playlist(name, rules, parent=parent)
+        node.SmartList = _smart_rules_for(src.SmartList, node.ID)
+    elif src.Attribute == _RB_FOLDER:
+        node = db.create_playlist_folder(name, parent=parent)
+    else:
+        node = db.create_playlist(name, parent=parent)
+    db.flush()
+    ids[str(src.ID)] = str(node.ID)
+    if src.Attribute == _RB_PLAYLIST:
+        for song in _live_songs(db, src.ID):
+            content = _live_by_id(db, song.ContentID)
+            if content is not None:
+                count += 1
+                db.add_to_playlist(node, content, None)
+        db.flush()
+        _renumber(db, _live_songs(db, node.ID), now)
+    for child in children:
+        count += _copy_node(db, child, child.Name or "", node, now, ids)[1]
+    if children:
+        _renumber_siblings(db, node.ID, now)
+    return node, count
+
+
+def duplicate_playlist(node_id: str, name: str) -> dict:
+    """Kopie einer Playlist, Smart Playlist oder eines Ordners, direkt hinter dem Original.
+    Die Art bleibt erhalten: eine normale bekommt alle lebenden Eintraege in derselben
+    Folge (auch doppelte), eine smarte dasselbe Regelwerk (nur mit eigener Id im XML), ein
+    Ordner alles, was darin liegt, in derselben Ordnung und mit denselben Namen. Alles in
+    EINER Transaktion: es entsteht die ganze Kopie oder keine. Die Tracks selbst werden
+    nicht angefasst.
+    Liefert {"id", "name", "kind", "parent", "tracks", "ids"}; "tracks" ist bei einer
+    smarten None, "ids" die Knoten im Ordner (Original -> Kopie), ohne den Ordner selbst."""
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("Kein Name angegeben.")
+    _check_writable()
+    pyrekordbox_mod = _import_pyrekordbox()
+
+    def _run(db):
+        import datetime
+        now = datetime.datetime.now()
+        src = _node_by_id(db, node_id)
+        pid = str(src.ParentID or "root")
+        parent = None if pid == "root" else _parent_folder(db, pid)
+        ids: dict[str, str] = {}
+        node, count = _copy_node(db, src, name, parent, now, ids)
+        ids.pop(str(src.ID))
+        order = [n for n in _live_children(db, pid) if str(n.ID) != str(node.ID)]
+        at = next(i for i, n in enumerate(order) if str(n.ID) == str(src.ID))
+        order.insert(at + 1, node)
+        _renumber_siblings(db, pid, now, order)
+        db.commit()
+        return {"id": str(node.ID), "name": node.Name or name, "kind": _RB_KIND[node.Attribute],
+                "parent": None if pid == "root" else pid,
+                "tracks": None if node.Attribute == _RB_SMART else count, "ids": ids}
 
     return _with_malformed_retry(pyrekordbox_mod, _run)
 
@@ -3765,7 +3896,88 @@ def content_lead(content_id, mix, sr: int = 44100) -> int | None:
     except Exception as exc:                                   # noqa: BLE001
         _quiet("rekordbox.content_lead", exc)
         return None
-    return _lead_from_heights(raw, mix, sr) if raw else None
+    return _wide_lead(raw, mix, sr) if raw else None
+
+
+# Schwellen von _wide_lead(), siehe dort.
+_WIDE_MIN = 0.75            # Mindest-Uebereinstimmung (normierte Korrelation)
+_WIDE_MIN_AGREED = 0.4      # dasselbe, wenn das enge Fenster dieselbe Lage nennt
+_WIDE_RATIO = 1.15          # Abstand zur zweitbesten Lage
+_WIDE_MAX_S = 5.0           # groesster Versatz
+_WIDE_PHASES = 6            # Abtastlagen je Wellenform-Spalte
+
+
+def _wide_curve(raw: bytes, mix, sr: int):
+    """Normierte Korrelation der Anstiege von PWV3 und eigener Huellkurve ueber ALLE
+    Lagen: (Werte, Index der Lage 0), _WIDE_PHASES Werte je Wellenform-Spalte. None =
+    zu kurz oder still. Die Zwischenlagen sind noetig: liegen die Spalten beider Seiten
+    um eine halbe versetzt, faellt die richtige Lage sonst unter einen Doppelgaenger."""
+    import numpy as np
+
+    rb = (np.frombuffer(raw, dtype=np.uint8) & 0x1F).astype(np.float64)
+    x = np.asarray(mix, dtype=np.float32)
+    if x.ndim == 2:
+        x = x.mean(axis=0)
+    x = np.abs(x)
+    hop = sr / _WAVE_COLS_PER_S
+    if min(int(len(x) / hop) - 1, len(rb)) < _WAVE_COLS_PER_S * 10:
+        return None
+    b = np.diff(rb, prepend=0.0).clip(0)
+    b -= b.mean()
+    size = 1 << (int(len(x) / hop) + len(rb)).bit_length()
+    spec = np.fft.rfft(b, size)
+    curve = np.zeros(size * _WIDE_PHASES)
+    for f in range(_WIDE_PHASES):
+        y = x[int(round(f * hop / _WIDE_PHASES)):]
+        edges = np.round(np.arange(int(len(y) / hop) + 1) * hop).astype(np.int64)
+        a = np.diff(np.maximum.reduceat(y[:edges[-1]], edges[:-1]).astype(np.float64), prepend=0.0).clip(0)
+        a -= a.mean()
+        norm = float(np.linalg.norm(a) * np.linalg.norm(b))
+        if norm <= 0:
+            return None
+        r = np.fft.irfft(spec * np.conj(np.fft.rfft(a, size)), size) / norm
+        # Anfang um f/PHASES Spalten spaeter: dieselbe Lage erscheint um so viel groesser.
+        curve[(np.arange(size) * _WIDE_PHASES - f) % len(curve)] = r
+    mid = len(curve) // 2
+    return np.roll(curve, mid), mid
+
+
+def _wide_lead(raw: bytes, mix, sr: int) -> int | None:
+    """Kern von content_lead(): Versatz in Samples gegen eine ANDERE Datei, None = nicht
+    eindeutig oder nicht derselbe Ton. Anders als _lead_from_heights() (Datei am eigenen
+    Pfad, Versatz technisch 0..53 ms) sucht das ueber den ganzen Track: eine andere
+    Pressung beginnt auch mal eine halbe Sekunde frueher, und bei Loops passt eine um
+    ganze Schlaege verschobene Lage im engen Fenster scheinbar eindeutig (an echtem
+    Material "Right Round": -12 statt +469 ms, die Cues laegen einen Schlag daneben)."""
+    try:
+        import numpy as np
+
+        found = _wide_curve(raw, mix, sr)
+        if found is None:
+            return None
+        curve, mid = found
+        best = int(curve.argmax())
+        per_s = _WAVE_COLS_PER_S * _WIDE_PHASES
+        # Sehr gleichfoermige Tracks haben Doppelgaenger um ganze Schlaege fast ohne
+        # Abstand. Fuehrt die Messung im engen Fenster eindeutig zur selben Lage wie die
+        # beste ueber den ganzen Track, bestaetigen sich beide (und ihr Wert gilt).
+        local = _lead_from_heights(raw, mix, sr)
+        if local is not None and curve[best] >= _WIDE_MIN_AGREED \
+                and abs(local / sr - (best - mid) / per_s) <= 0.003:
+            return local
+        if curve[best] < _WIDE_MIN or abs(best - mid) > _WIDE_MAX_S * per_s:
+            return None
+        near = int(0.05 * per_s)
+        rest = max(float(curve[:best - near].max()), float(curve[best + near + 1:].max()))
+        if curve[best] < _WIDE_RATIO * rest:
+            return None
+        y0, y1, y2 = curve[best - 1:best + 2]
+        den = y0 - 2 * y1 + y2
+        frac = float(np.clip(0.5 * (y0 - y2) / den, -0.5, 0.5)) if den else 0.0
+        return int(round((best - mid + frac) * sr / per_s))
+    except Exception as exc:                                   # noqa: BLE001
+        _quiet("rekordbox.wide_lead", exc)
+        return None
 
 
 def playback_lead(path: str, mix, sr: int = 44100) -> int:
@@ -3875,8 +4087,9 @@ def _stem_pvbr(anlz, stem_path: str) -> None:
     Rekordbox schreibt den Block fuer JEDES Format (AIFF: alles 0; MP3/AAC:
     Index 0 bei CBR, u2 = Zahl der Samples). Fehlt er, verwirft Rekordbox die
     DAT-Datei samt Beatgrid (an echtem Material: Cues aus der Datenbank da,
-    Grid erst nach einer neuen Analyse). Die Stems sind immer CBR-MP3 oder
-    AIFF, ein Index ist nie noetig."""
+    Grid erst nach einer neuen Analyse). Die Stems sind verlustfrei, CBR-MP3
+    oder CBR-AAC, ein Index ist nie noetig (bei AAC schreibt auch
+    _authored_analysis() lauter Nullen)."""
     import struct
     from pyrekordbox.anlz.tags import PVBRAnlzTag
 

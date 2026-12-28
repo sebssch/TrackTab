@@ -12,7 +12,6 @@ librosa.stft.
 """
 from __future__ import annotations
 
-import subprocess
 from dataclasses import dataclass
 
 import numpy as np
@@ -84,10 +83,7 @@ def _decode(path: str, max_seconds: float) -> np.ndarray:
     if max_seconds:
         cmd += ["-t", f"{max_seconds + 1:.3f}"]
     cmd += [*downmix, "-ar", str(ANALYSIS_SR), "-f", "f32le", "-"]
-    out = subprocess.run(cmd, capture_output=True, timeout=600)
-    if out.returncode != 0 and not out.stdout:
-        raise RuntimeError(out.stderr.decode("utf-8", "replace").strip()[:200] or "Dekodieren fehlgeschlagen")
-    y = np.frombuffer(out.stdout, dtype="<f4")
+    y = media.pipe_pcm(cmd, 600)
     if max_seconds and y.size > max_seconds * ANALYSIS_SR:
         raise TooLongError(path)
     return y

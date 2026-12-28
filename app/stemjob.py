@@ -34,7 +34,10 @@ _TITLE_DEFAULT = {stems.ACAPELLA: "(Acapella)", stems.INSTRUMENTAL: "(Instrument
 _GENRE_DEFAULT = {stems.ACAPELLA: "Acapella", stems.INSTRUMENTAL: "Instrumental"}
 
 _MP3_KBPS = 320
+_AAC_KBPS = 256
 _SR = 44100
+# Format (stems.write_audio()) -> Endung der Stem-Datei.
+_EXT = {"mp3": ".mp3", "aac": ".m4a", "alac": ".m4a", "aiff": ".aiff", "wav": ".wav", "flac": ".flac"}
 
 
 class JobError(RuntimeError):
@@ -51,22 +54,28 @@ def cleanup_all() -> None:
     shutil.rmtree(preview_root(), ignore_errors=True)
 
 
-def output_format(path: str) -> tuple[str, int]:
-    """(Format, kbps): verlustfreie Quelle -> AIFF, verlustbehaftete -> MP3.
-    Entschieden wird am Codec, nie an der Endung (ALAC liegt in .m4a)."""
+def output_format(path: str) -> tuple[str, int, int]:
+    """(Format, kbps, Bittiefe) des Stems = Format des Haupttracks (Nutzervorgabe), je
+    in der hoechsten Stufe: MP3 320, AAC 256, verlustfrei in der Bittiefe der Quelle.
+    Entschieden wird am Codec (ALAC und AAC liegen beide in .m4a), nur PCM an der
+    Endung. Was TrackTab nicht schreibt (Ogg, Opus, WMA), wird MP3."""
     res = probe_mod.probe(path)
-    if res.codec_family == "lossless":
-        return "aiff", 0
-    return "mp3", _MP3_KBPS
+    if res.codec_family == "lossy_aac":
+        return "aac", _AAC_KBPS, 0
+    if res.codec_family != "lossless":
+        return "mp3", _MP3_KBPS, 0
+    codec = (res.codec or "").lower()
+    fmt = codec if codec in ("flac", "alac") else \
+        "wav" if Path(path).suffix.lower() == ".wav" else "aiff"
+    return fmt, 0, probe_mod.source_bit_depth(path)
 
 
 def rekordbox_compatible(path: str) -> bool:
     """Ob ein Stem dieses Haupttracks in Rekordbox angelegt werden darf: nur
-    wenn Stem und Haupttrack dasselbe Format haben (MP3 -> MP3, verlustfrei
-    -> AIFF, siehe output_format()). Aus AAC & Co. entsteht ein MP3-Stem --
-    an echtem Material passte dessen kopiertes Beatgrid nicht (Nutzertest
-    m4a -> mp3; WAV -> AIFF dagegen schon)."""
-    return probe_mod.probe(path).codec_family in ("lossless", "lossy_mp3")
+    wenn Stem und Haupttrack dasselbe Format haben (siehe output_format()). Das
+    ist nur bei Ogg & Co. nicht so (MP3-Stem) -- ueber den Formatwechsel passte
+    das kopierte Beatgrid nicht (Nutzertest m4a -> mp3)."""
+    return probe_mod.probe(path).codec_family in ("lossless", "lossy_mp3", "lossy_aac")
 
 
 def _titled(title: str, suffix: str, fallback: str) -> str:
@@ -170,7 +179,7 @@ def render_previews(job: dict, progress=None, cancel=None) -> dict:
                              cancel=cancel, fast=job["fast"], mix=job["mix"])
     folder = Path(job["folder"])
     previews = {}
-    ext = ".aiff" if fmt == "aiff" else ".mp3"
+    ext = _EXT[fmt]
     # Die Acapella-Spur liegt ohnehin vor: Vocal-Leiste des Haupttracks gleich mitmessen.
     vocal = None
     if stems.ACAPELLA in results:
@@ -181,7 +190,7 @@ def render_previews(job: dict, progress=None, cancel=None) -> dict:
     for kind in list(results):
         audio = results.pop(kind)
         dest = str(folder / f"{kind}{ext}")
-        stems.write_audio(audio, dest, fmt, job["kbps"] or _MP3_KBPS, job["lead"])
+        stems.write_audio(audio, dest, fmt, job["kbps"] or _MP3_KBPS, job["lead"], job["depth"])
         previews[kind] = {"path": dest, "fmt": fmt, "peaks": _peaks(audio),
                           "duration": round(audio.shape[-1] / _SR, 2)}
     if vocal:
@@ -253,7 +262,7 @@ class StemJobs:
              fast: bool = False) -> None:
         try:
             max_s = float(cfg.get("stems_max_minutes") or 15) * 60.0
-            fmt, kbps = output_format(path)
+            fmt, kbps, depth = output_format(path)
             mix = stems.load(path, max_s)
             if self._cancel.is_set():
                 raise stems.Cancelled()
@@ -264,7 +273,7 @@ class StemJobs:
             folder = preview_root() / job_id
             folder.mkdir(parents=True, exist_ok=True)
             job = {"mix": mix, "kinds": kinds, "max_s": max_s, "fast": fast,
-                   "fmt": fmt, "kbps": kbps, "lead": lead, "folder": str(folder)}
+                   "fmt": fmt, "kbps": kbps, "depth": depth, "lead": lead, "folder": str(folder)}
             del mix
             # Getrennt wird in einem eigenen Prozess (stemproc.py), damit der
             # Speicher der Modell-Sitzungen nach Leerlauf wieder frei wird.

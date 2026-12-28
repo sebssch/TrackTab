@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -9,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from app import audit_log, backup, bpmkey, config, db, errlog, genremood, gridstore, report
+from app import __version__, audit_log, backup, bpmkey, config, db, errlog, genremood, gridstore, report, server
 from tests import BASE
 
 BEATS = [[i * 468.75, i % 4 + 1] for i in range(800)]
@@ -186,6 +187,53 @@ class Store(unittest.TestCase):
         self.assertEqual(policy.count("'sha256-"), 4)
         self.assertLess(html.index("Content-Security-Policy"), html.index("<script"))
 
+    # ── Playlisten ────────────────────────────────────────────────────────
+    def test_duplicate_folder_with_contents(self):
+        """Ordner samt Unterordnern: Inhalt und Reihenfolge gleich, Verweise zeigen auf die
+        Kopien, das Original bleibt unveraendert, Merkliste/Sperre/Verknuepfung nicht mit."""
+        tables = ("playlists", "playlist_items", "playlist_links")
+        for t in tables:
+            self.conn.execute(f"DELETE FROM {t}")
+            self.addCleanup(self.conn.execute, f"DELETE FROM {t}")
+        self.addCleanup(self.conn.commit)
+
+        def node(id, kind, parent=None, rules=None, **kw):
+            db.save_playlist(self.conn, {"id": id, "kind": kind, "name": id, "parent_id": parent,
+                                         "rules": json.dumps(rules) if rules else None, **kw})
+
+        node("top", "folder", seq=3, color="fl2")
+        node("sub", "folder", "top", locked=1)
+        node("liste", "playlist", "sub", fav_slot=1, icon="sym:disc")
+        node("draussen", "playlist")
+        node("smart", "smart", "top", {"match": "all", "rules": [
+            {"field": "pl", "op": "is", "value": "liste"}, {"field": "pl", "op": "is", "value": "draussen"},
+            {"field": "a", "op": "is", "value": "liste"}]})
+        node("gen", "generator", "top", {"slots": [], "filters": {"source": "liste"}})
+        db.set_playlist_items(self.conn, "liste", ["/b", "/a", "/c"])
+        db.set_playlist_link(self.conn, "liste", "music", "X1", "Extern")
+        before = db.playlists_all(self.conn)
+
+        h = server._Handler.__new__(server._Handler)
+        out = h._playlist_apply(self.conn, "duplicate", {"id": "top", "name": "top (Kopie)", "names": {"smart": "Neu"}})
+        ids, after = out["ids"], {n["id"]: n for n in db.playlists_all(self.conn)}
+        self.assertEqual(set(ids), {"top", "sub", "liste", "smart", "gen"})
+        self.assertEqual([n for n in after.values() if n["id"] not in ids.values()], before)
+        copy = {old: after[new] for old, new in ids.items()}
+        self.assertEqual((copy["top"]["name"], copy["top"]["seq"], copy["top"]["color"]), ("top (Kopie)", 3, "fl2"))
+        self.assertEqual([copy[k]["parent_id"] for k in ("top", "sub", "liste")], [None, ids["top"], ids["sub"]])
+        self.assertEqual((copy["liste"]["fav_slot"], copy["sub"]["locked"], copy["liste"]["icon"]), (None, 0, "sym:disc"))
+        self.assertEqual(copy["smart"]["name"], "Neu")
+        self.assertEqual([r["value"] for r in json.loads(copy["smart"]["rules"])["rules"]],
+                         [ids["liste"], "draussen", "liste"])
+        self.assertEqual(json.loads(copy["gen"]["rules"])["filters"]["source"], ids["liste"])
+        items = db.playlist_items_map(self.conn)
+        self.assertEqual(items[ids["liste"]], ["/b", "/a", "/c"])
+        self.assertEqual(items["liste"], ["/b", "/a", "/c"])
+        self.assertEqual([x["playlist_id"] for x in db.playlist_links(self.conn)], ["liste"])
+        for bad in ({"id": "liste", "name": "x"}, {"id": "sub", "name": "x"}, {"id": "top", "name": " "}):
+            with self.assertRaises(ValueError):
+                h._playlist_apply(self.conn, "duplicate", bad)
+
     # ── Protokoll und Backup ──────────────────────────────────────────────
     def test_quiet_errors_do_not_flood(self):
         with mock.patch.object(errlog, "_quiet_seen", {}), mock.patch.object(errlog, "log") as log:
@@ -205,3 +253,60 @@ class Store(unittest.TestCase):
         self.conn = db.connect(self.cfg)
         self.assertEqual(self.conn.execute("SELECT title FROM files").fetchone()[0], "gesichert")
         self.assertEqual(audit_log.log_dir().parent, BASE)
+
+    def test_backup_from_a_newer_version_is_refused(self):
+        """Eine aeltere Version kennt neuere Felder nicht und wuerde sie verlieren."""
+        add_track(self.conn, "/a", title="bleibt")
+        self.assertEqual(db.stored_version(self.conn), __version__)
+        saved = BASE / "neuer.db"
+
+        def stamped(sql):
+            backup.create_backup(self.cfg, dest=saved)
+            raw = sqlite3.connect(saved)
+            raw.execute(sql)
+            raw.commit()
+            raw.close()
+            return saved
+        self.addCleanup(lambda: saved.unlink(missing_ok=True))
+        newer = stamped("UPDATE app_info SET value = '99.0.0'")
+        before = backup.list_backups(self.cfg)
+        with self.assertRaises(backup.NewerBackup) as caught:
+            backup.restore_backup(newer, self.cfg)
+        self.assertIn("99.0.0", str(caught.exception))
+        self.assertEqual(backup.list_backups(self.cfg), before)
+        self.assertEqual(self.conn.execute("SELECT title FROM files").fetchone()[0], "bleibt")
+        # Staende von vor dem Vermerk und aeltere Versionen gehen weiter.
+        self.conn.close()
+        for sql in ("DROP TABLE app_info", "UPDATE app_info SET value = '2.0.0'"):
+            backup.restore_backup(stamped(sql), self.cfg)
+            self.conn = db.connect(self.cfg)
+            self.assertEqual(db.stored_version(self.conn), __version__)
+            self.conn.close()
+        self.conn = db.connect(self.cfg)
+
+    def test_backups_made_after_a_downgrade_can_be_restored(self):
+        """2.7 hat die Datenbank geoeffnet, danach laeuft wieder diese Version."""
+        self.conn.execute("INSERT OR REPLACE INTO app_info VALUES ('version', '99.0.0'), ('writer', '99.0.0')")
+        self.conn.commit()
+        from_newer, own = BASE / "von-neuer.db", BASE / "eigenes.db"
+        self.addCleanup(lambda: [p.unlink(missing_ok=True) for p in (from_newer, own)])
+        backup.create_backup(self.cfg, dest=from_newer)
+        self.conn.close()
+        db.forget_setup()
+        self.conn = db.connect(self.cfg)
+        self.assertEqual((db.stored_version(self.conn), db.writer_version(self.conn)), ("99.0.0", __version__))
+        backup.create_backup(self.cfg, dest=own)
+        self.conn.close()
+        with self.assertRaises(backup.NewerBackup):
+            backup.restore_backup(from_newer, self.cfg)
+        backup.restore_backup(own, self.cfg)
+        self.conn = db.connect(self.cfg)
+        self.conn.execute("DELETE FROM app_info")
+        db._stamp_version(self.conn)
+
+    def test_older_version_never_lowers_the_stamp(self):
+        self.conn.execute("UPDATE app_info SET value = '99.0.0'")
+        db._stamp_version(self.conn)
+        self.assertEqual(db.stored_version(self.conn), "99.0.0")
+        self.conn.execute("UPDATE app_info SET value = ?", (__version__,))
+        self.conn.commit()

@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import unicodedata
 from pathlib import Path
 
+from . import config as cfgmod
 from . import errlog
 from . import tags as tags_mod
 
@@ -29,7 +30,7 @@ from . import tags as tags_mod
 # (neuer Code, andere Schwelle): beim naechsten Start prueft der Server alle
 # bekannten Dateien einmal im Hintergrund neu (server._recheck_tags_if_new()).
 # Ersetzt den frueheren Schalter "Auffaelligkeiten neu pruefen" im Scan-Dialog.
-VERSION = 1
+VERSION = 3      # 3: Kommentar aus dem richtigen COMM-Feld (tags.comment_frame())
 
 # Dieselbe Endungs-Routing wie tags.py -- dort privat, hier dupliziert statt
 # auf die Unterstrich-Namen eines fremden Moduls zuzugreifen.
@@ -58,15 +59,14 @@ NFC_NFD_MISMATCH = "nfc_nfd_mismatch"
 EXT_CODEC_MISMATCH = "ext_codec_mismatch"
 # Titel-/Namens-Bereinigung (Schalter je Regel: tagclean_*/tagwatch_*, siehe _rules())
 WEB_JUNK = "web_junk"
-VIDEO_WORDS = "video_words"
-UNDERSCORE_SPACES = "underscore_spaces"
+MULTI_SPACES = "multi_spaces"
 TRACKNO_IN_TITLE = "trackno_in_title"
 ARTIST_IN_TITLE = "artist_in_title"
 REMIX_NOTATION = "remix_notation"
-# Frueher "feat_notation" (eingebaute Featuring-Pruefung) -- abgeloest durch
-# eigene Ersetzungsregeln (Suchen & Ersetzen, Nutzervorgabe). Alte Meldungen
+# Frueher eingebaut, jetzt Ersetzungsregeln (Nutzervorgabe): Featuring, unerwuenschte
+# Begriffe in Klammern und Unterstriche (config.standard_replace_rules()). Alte Meldungen
 # in der DB filtert enabled_issues() weg, bis die Datei neu geprueft wird.
-_RETIRED_CODES = {"feat_notation"}
+_RETIRED_CODES = {"feat_notation", "video_words", "underscore_spaces"}
 CASE_ALL = "case_all"
 TYPO_QUOTES = "typo_quotes"
 
@@ -77,7 +77,7 @@ TYPO_QUOTES = "typo_quotes"
 # (setall() ersetzt IMMER alle vorhandenen Frames eines Typs).
 AUTO_FIXABLE = {CONTROL_CHARS, LEADING_TRAILING_WS, ID3_V1_ONLY, ID3_V22,
                 UNRESOLVED_GENRE_CODE, DUPLICATE_FRAMES, NFC_NFD_MISMATCH,
-                OVERSIZED_COVER, WEB_JUNK, VIDEO_WORDS, UNDERSCORE_SPACES}
+                OVERSIZED_COVER, WEB_JUNK, MULTI_SPACES}
 # Erfordert menschliches Urteilsvermoegen -- nie automatisch schreiben,
 # nur anzeigen (ggf. mit 'suggestion') und in den Tags-Dialog verweisen.
 MANUAL_ONLY = {MOJIBAKE, UNBALANCED_BRACKETS, TAG_EQUALS_FILENAME,
@@ -157,11 +157,11 @@ _EXPECTED_SUFFIXES = {
 
 
 # ── Titel-/Namens-Bereinigung ────────────────────────────────────────────
-# Vorgabe je Regel (config.yaml/UI ueberschreiben): die drei sicheren laufen
+# Vorgabe je Regel (config.yaml/UI ueberschreiben): die zwei sicheren laufen
 # als Auto-Fix, der Rest meldet nur (MANUAL_ONLY) und gibt in 'suggestion'
 # den bereinigten Wert an.
 _RULE_DEFAULTS = {
-    "tagclean_web": True, "tagclean_video": True, "tagclean_spaces": True,
+    "tagclean_web": True, "tagclean_spaces": True,
     "tagwatch_trackno": True, "tagwatch_remix": True,
     "tagwatch_case": False, "tagwatch_quotes": False,
 }
@@ -177,7 +177,7 @@ def _cfg() -> dict:
 
 # Regel-Schalter -> Auffaelligkeit, die er steuert (siehe _RULE_DEFAULTS).
 _RULE_CODES = {
-    "tagclean_web": WEB_JUNK, "tagclean_video": VIDEO_WORDS, "tagclean_spaces": UNDERSCORE_SPACES,
+    "tagclean_web": WEB_JUNK, "tagclean_spaces": MULTI_SPACES,
     "tagwatch_trackno": TRACKNO_IN_TITLE, "tagwatch_remix": REMIX_NOTATION,
     "tagwatch_case": CASE_ALL, "tagwatch_quotes": TYPO_QUOTES,
 }
@@ -192,6 +192,12 @@ def stamp(cfg: dict) -> str:
     keys = sorted(set(_RULE_DEFAULTS) | set(_LIST_KEYS) | set(_CHOICES))
     blob = json.dumps({k: cfg.get(k) for k in keys}, sort_keys=True, default=str)
     return f"{VERSION}|{hashlib.sha1(blob.encode('utf-8')).hexdigest()[:12]}"
+
+
+def marker_path(cfg: dict) -> Path:
+    """Merker, mit welchem stamp() die Datenbank zuletzt geprueft wurde. Er gilt nur fuer
+    diese Datenbank: wer sie austauscht (backup.restore_backup()), loescht ihn."""
+    return cfgmod.resolve(cfg["db_path"]).parent / "tagcheck.json"
 
 
 def enabled_issues(issues: list[dict], cfg: dict) -> list[dict]:
@@ -215,18 +221,11 @@ def _rules() -> dict:
 # Wortlisten und Ziel-Schreibweisen (config.py/Einstellungen). Fehlt ein Wert
 # oder ist er leer/ungueltig, gilt die Vorgabe aus config.defaults().
 _CHOICES = {
-    "tagclean_underscore_single": ("space", "hyphen"),
-    "tagclean_underscore_double": ("dash", "endash", "pipe", "space"),
     "tagwatch_remix_style": ("round", "square", "dash"),
     "tagwatch_case_style": ("title", "sentence", "upper", "lower"),
     "tagwatch_quotes_style": ("straight", "typographic"),
 }
-_LIST_KEYS = ("tagclean_web_words", "tagclean_web_tlds", "tagclean_video_remove",
-              "tagwatch_remix_words")
-# Duerfen neben einem Listenwort in der Klammer stehen ("Free Download").
-_VIDEO_FILLER = {"free", "music", "out", "now"}
-_UNDERSCORE_SINGLE = {"space": " ", "hyphen": "-"}
-_UNDERSCORE_DOUBLE = {"dash": " - ", "endash": " \u2013 ", "pipe": " | ", "space": " "}
+_LIST_KEYS = ("tagclean_web_tlds", "tagwatch_remix_words")
 _RS_CACHE: list = [None, None]
 
 
@@ -259,20 +258,13 @@ def _ruleset() -> SimpleNamespace:
     if _RS_CACHE[0] == key:
         return _RS_CACHE[1]
 
-    web_alt = _alt(vals["tagclean_web_words"])
-    promo = (r"\s*[(\[]\s*(?:" + (web_alt + "|" if web_alt else "") +
-             r"downloaded\s+from[^)\]]*|download\s+from[^)\]]*|www[^)\]]*)\s*[)\]]")
     tlds = "|".join(re.escape(t.strip().lstrip(".").lower())
                     for t in vals["tagclean_web_tlds"] if t.strip())
     remix_alt = _alt(vals["tagwatch_remix_words"]) or "remix"
     inner = r"([^()\[\]]*?\b(?:" + remix_alt + r"))"
     rs = SimpleNamespace(
-        promo_re=re.compile(promo, re.I),
         domain_re=(re.compile(r"(?<![\w@])[\w-]+(?:\.[\w-]+)*\.(?:" + tlds + r")(?![\w.])", re.I)
                    if tlds else None),
-        video_remove={w.strip().lower() for w in vals["tagclean_video_remove"]},
-        us_single=_UNDERSCORE_SINGLE[vals["tagclean_underscore_single"]],
-        us_double=_UNDERSCORE_DOUBLE[vals["tagclean_underscore_double"]],
         remix_style=vals["tagwatch_remix_style"],
         remix_round=re.compile(r"\(" + inner + r"\)", re.I),
         remix_square=re.compile(r"\[" + inner + r"\]", re.I),
@@ -288,10 +280,8 @@ def _ruleset() -> SimpleNamespace:
 
 _URL_RE = re.compile(r"(?:https?://|www\.)[^\s)\]>]+", re.I)
 _DOWNLOADED_FROM_RE = re.compile(r"\b(?:downloaded|download)\s+(?:from|at|on)\s+\S+", re.I)
-_BRACKET_RE = re.compile(r"\s*[(\[]([^()\[\]]{1,40})[)\]]")
-_VIDEO_TRAILING_RE = re.compile(
-    r"\s*[-\u2013|]\s*(?:official\s+)?(?:music\s+)?(?:video|audio)\s*$"
-    r"|\s*[-\u2013|]\s*lyrics?(?:\s+video)?\s*$", re.I)
+_WEB_BRACKET_RE = re.compile(
+    r"\s*[(\[]\s*(?:download(?:ed)?\s+from[^)\]]*|www[^)\]]*)\s*[)\]]", re.I)
 
 _SEP_TIDY_RE = re.compile(r"^[\s\-\u2013|,;:_]+|[\s\-\u2013|,;:_]+$")
 _EMPTY_BRACKETS_RE = re.compile(r"\s*[(\[]\s*[)\]]")
@@ -306,7 +296,7 @@ def _tidy(s: str) -> str:
 
 def _strip_web(value: str) -> str:
     rs = _ruleset()
-    v = rs.promo_re.sub("", value)
+    v = _WEB_BRACKET_RE.sub("", value)
     v = _DOWNLOADED_FROM_RE.sub("", v)
     v = _URL_RE.sub("", v)
     if rs.domain_re:
@@ -314,35 +304,9 @@ def _strip_web(value: str) -> str:
     return _tidy(v) if v != value else value
 
 
-def _strip_video(value: str) -> str:
-    rs = _ruleset()
-
-    def repl(m: re.Match) -> str:
-        words = re.findall(r"[\w]+", m.group(1).lower())
-        if words and all(w in rs.video_remove or w in _VIDEO_FILLER for w in words) and (
-                any(w in rs.video_remove for w in words) or words == ["out", "now"]):
-            return ""
-        return m.group(0)
-    v = _BRACKET_RE.sub(repl, value)
-    v = _VIDEO_TRAILING_RE.sub("", v)
-    return _tidy(v) if v != value else value
-
-
-_EDGE_UNDERSCORE_RE = re.compile(r"^[\s_]+|[\s_]+$")
-
-
 def _fix_spaces(value: str, field: str) -> str:
-    """Unterstriche ersetzen (einzeln und doppelt getrennt einstellbar),
-    Mehrfach-Leerzeichen zu einem, Rand trimmen. Nicht im Kommentar."""
-    if field == "comment":
-        return value
-    rs = _ruleset()
-    v = _EDGE_UNDERSCORE_RE.sub("", value)
-    v = re.sub(r"_{2,}", rs.us_double, v)
-    v = v.replace("_", rs.us_single)
-    v = _MULTI_SPACE_RE.sub(" ", v)
-    v = v.strip()
-    return v if v != value else value
+    """Mehrfach-Leerzeichen zu einem, Rand trimmen. Nicht im Kommentar."""
+    return value if field == "comment" else _MULTI_SPACE_RE.sub(" ", value).strip()
 
 
 _TRACKNO_TITLE_RE = re.compile(
@@ -442,14 +406,10 @@ def _check_cleanup(artist: str, title: str, fields: dict) -> list[dict]:
             c = _strip_web(cur)
             if c != cur:
                 add(WEB_JUNK, c)
-        if rules["tagclean_video"] and field != "comment":
-            c = _strip_video(cur)
-            if c != cur:
-                add(VIDEO_WORDS, c)
         if rules["tagclean_spaces"]:
             c = _fix_spaces(cur, field)
             if c != cur and c.strip():
-                add(UNDERSCORE_SPACES, c)
+                add(MULTI_SPACES, c)
         if field == "title" and rules["tagwatch_trackno"]:
             c = _trackno_clean(cur)
             if c != cur and c:
@@ -524,6 +484,10 @@ def _detect_id3(path: str, suffix: str) -> list[dict]:
                         "TCON": "genre", "COMM": "comment"}
     for frame_id, field in _FRAME_TO_FIELD.items():
         frames = id3.getall(frame_id)
+        if frame_id == "COMM":
+            # Nur der sichtbare Kommentar, nie ein Technikfeld wie iTunPGAP.
+            frame = tags_mod.comment_frame(id3)
+            frames = [frame] if frame is not None else []
         # COMM ist im ID3-Standard ueber (Sprache, Beschreibung) geschluesselt
         # -- mehrere COMM-Frames (z.B. "" und "ID3v1 Comment") sind normales,
         # gueltiges Verhalten vieler Tagger, kein Fehler. An echtem Material
@@ -556,9 +520,12 @@ def _detect_id3(path: str, suffix: str) -> list[dict]:
     artist = str(id3.getall("TPE1")[0]) if id3.getall("TPE1") else ""
     issues.extend(_check_required(path, artist, title))
     issues.extend(_check_bracket_balance(title))
-    issues.extend(_check_cleanup(artist, title, {
-        fld: str(id3.getall(fid)[0]) for fid, fld in _FRAME_TO_FIELD.items()
-        if fld != "genre" and id3.getall(fid)}))
+    values = {fld: str(id3.getall(fid)[0]) for fid, fld in _FRAME_TO_FIELD.items()
+              if fld not in ("genre", "comment") and id3.getall(fid)}
+    comm = tags_mod.comment_frame(id3)
+    if comm is not None:
+        values["comment"] = str(comm)
+    issues.extend(_check_cleanup(artist, title, values))
 
     apic = id3.getall("APIC")
     issues.extend(_check_cover(apic[0].data if apic else None))
@@ -829,9 +796,7 @@ def plan_safe(path: str, codes=None, skip_fields=()) -> dict:
             cleaned = unicodedata.normalize("NFC", cleaned)
             if code == WEB_JUNK:
                 cleaned = _strip_web(cleaned)
-            elif code == VIDEO_WORDS:
-                cleaned = _strip_video(cleaned)
-            elif code == UNDERSCORE_SPACES:
+            elif code == MULTI_SPACES:
                 cleaned = _fix_spaces(cleaned, field)
             fields[field] = cleaned
             note(field, code, issue.get("value"))
@@ -876,13 +841,16 @@ def fix_safe(path: str, codes=None, skip_fields=()) -> tuple[list[str], dict]:
 
 def recheck_all(conn, cfg: dict) -> dict:
     """Liest bei jeder bekannten Datei die Tags frisch (mutagen, kein
-    ffprobe/Spektralanalyse) und aktualisiert nur tag_issues. Deutlich
+    ffprobe/Spektralanalyse) und aktualisiert tag_issues, dazu den Kommentar, wo
+    er anders gelesen wird als gespeichert (frueher kam bei mehreren COMM-Feldern
+    auch der Inhalt eines Technikfelds wie iTunPGAP in die DB). Deutlich
     billiger als 'scan --force' (mutagen-Open in der Groessenordnung
     ms/Datei statt Sekunden, vgl. tags.read_identity() laut CLAUDE.md
     "~1,3 ms je Datei"). Bewusst sequentiell -- I/O-gebunden, kein
     ffmpeg-Decode, ein ProcessPoolExecutor wuerde hier kaum etwas bringen."""
-    rows = list(conn.execute("SELECT path, codec_family FROM files"))
+    rows = list(conn.execute("SELECT path, codec_family, comment FROM files"))
     updates = []
+    comments = []
     per_code: dict[str, int] = {}
     with_issues = 0
     for row in rows:
@@ -892,6 +860,11 @@ def recheck_all(conn, cfg: dict) -> dict:
             for i in issues:
                 per_code[i["code"]] = per_code.get(i["code"], 0) + 1
         updates.append((json.dumps(issues, ensure_ascii=False), row["path"]))
+        comment = tags_mod.read_id3_comment(row["path"])
+        if comment is not None and comment != (row["comment"] or ""):
+            comments.append((comment, row["path"], row["comment"]))
     conn.executemany("UPDATE files SET tag_issues = ? WHERE path = ?", updates)
+    # Nur, wenn der Kommentar seit dem Lesen oben nicht bearbeitet wurde.
+    conn.executemany("UPDATE files SET comment = ? WHERE path = ? AND comment IS ?", comments)
     conn.commit()
     return {"total": len(rows), "with_issues": with_issues, "per_code": per_code}

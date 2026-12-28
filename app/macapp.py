@@ -22,6 +22,7 @@ import threading
 from pathlib import Path
 
 from . import access
+from . import fullbackup
 from . import media
 from . import server as server_mod
 
@@ -174,6 +175,16 @@ def _focus_or_open(url: str) -> None:
         access.open_browser(url, configured)
 
 
+def _blocked_text(blocker: dict) -> str:
+    """Erklaerung, warum Cmd+Q gerade nicht geht (fullbackup.quit_blocker())."""
+    if not blocker["cancellable"]:
+        return "TrackTab lässt sich gleich wieder beenden, dieser Schritt dauert nur kurz."
+    where = ("Einstellungen → Backup und Protokoll" if blocker["kind"] == "backup"
+             else "„Backup einlesen / Umzug“")
+    return ("TrackTab lässt sich erst beenden, wenn der Lauf fertig ist oder du ihn abbrichst. "
+            f"Abbrechen kannst du ihn in TrackTab unter {where}.")
+
+
 def available() -> bool:
     """Ob pyobjc vorhanden ist. Import statt Paketabfrage: nur ein
     tatsaechlich ladbares AppKit hilft uns hier weiter."""
@@ -225,6 +236,16 @@ def run(console, port: int, open_browser: bool = True) -> int:
         AppKit.NSApp().activateIgnoringOtherApps_(True)
         return alert.runModal() == AppKit.NSAlertFirstButtonReturn
 
+    def _show_quit_blocked(blocker: dict) -> None:
+        alert = AppKit.NSAlert.alloc().init()
+        alert.setMessageText_(server_mod.QUIT_BLOCKED[blocker["kind"]])
+        alert.setInformativeText_(_blocked_text(blocker))
+        alert.addButtonWithTitle_("OK")
+        alert.addButtonWithTitle_("TrackTab anzeigen")
+        AppKit.NSApp().activateIgnoringOtherApps_(True)
+        if alert.runModal() != AppKit.NSAlertFirstButtonReturn:
+            _focus_or_open(url)
+
     class AQCAppDelegate(AppKit.NSObject):
         def applicationDidFinishLaunching_(self, _note):
             # Erst wenn die App steht, sonst haengt ein Startfehler des
@@ -237,6 +258,11 @@ def run(console, port: int, open_browser: bool = True) -> int:
             thread = state["thread"]
             if thread is None or not thread.is_alive():
                 return AppKit.NSTerminateNow
+            # Nur bei laufendem Server: ist er schon aus, bliebe die App sonst ohne ihn stehen.
+            blocker = fullbackup.quit_blocker() if server_mod.is_running() else None
+            if blocker:
+                _show_quit_blocked(blocker)
+                return AppKit.NSTerminateCancel
             if server_mod.SCAN.is_running():
                 if not _confirm_scan_quit():
                     return AppKit.NSTerminateCancel

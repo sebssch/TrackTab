@@ -8,7 +8,7 @@ die Gesamtansicht liegt zusaetzlich in der DB (Tabelle 'waveform_color').
 """
 from __future__ import annotations
 
-import subprocess
+import contextlib
 import threading
 from collections import OrderedDict
 
@@ -40,14 +40,10 @@ _cache: OrderedDict = OrderedDict()
 
 
 def _decode(path: str) -> np.ndarray:
-    out = subprocess.run(
+    return media.pipe_pcm(
         [media.ffmpeg_path(), "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0",
          "-af", "aformat=sample_fmts=fltp:channel_layouts=stereo,pan=mono|c0=0.5*c0+0.5*c1",
-         "-ar", str(_SR), "-f", "f32le", "-"],
-        capture_output=True, timeout=300)
-    if out.returncode != 0 and not out.stdout:
-        raise RuntimeError(out.stderr.decode("utf-8", "replace").strip()[:200])
-    return np.frombuffer(out.stdout, dtype="<f4")
+         "-ar", str(_SR), "-f", "f32le", "-"], 300)
 
 
 def _styled(x: np.ndarray) -> dict:
@@ -56,17 +52,26 @@ def _styled(x: np.ndarray) -> dict:
     if n < 1:
         return {"rgb": b"", "3band": b""}
     frames = x[:n * _STYLED_HOP].reshape(n, _STYLED_HOP)
-    peak = np.abs(frames).max(axis=1)
-    rms = np.sqrt((frames ** 2).mean(axis=1))
+    peak, rms = np.empty(n, dtype=x.dtype), np.empty(n, dtype=x.dtype)
     hz = np.fft.rfftfreq(_STYLED_FRAME, 1.0 / _SR)
     low_b, high_b = np.searchsorted(hz, _STYLED_LOW_HZ), np.searchsorted(hz, _STYLED_HIGH_HZ)
     win = np.hanning(_STYLED_FRAME)
-    padded = np.concatenate([np.zeros(_STYLED_FRAME // 2, dtype=x.dtype), x, np.zeros(_STYLED_FRAME, dtype=x.dtype)])
+    half = _STYLED_FRAME // 2
     energy = np.zeros((n, 3))
+    # Abschnittsweise und ohne Kopie des ganzen Tracks: ein Mix von einer Stunde
+    # brauchte sonst rund 1,5 GB.
     for a in range(0, n, 4096):
         rows = np.arange(a, min(n, a + 4096))
-        idx = rows[:, None] * _STYLED_HOP + np.arange(_STYLED_FRAME)
-        power = np.abs(np.fft.rfft(padded[idx] * win, axis=1)) ** 2
+        block = frames[rows[0]:rows[-1] + 1]
+        peak[rows] = np.abs(block).max(axis=1)
+        rms[rows] = np.sqrt((block ** 2).mean(axis=1))
+        # Fenster mittig auf dem Spaltenanfang, ausserhalb des Tracks Stille.
+        start, end = a * _STYLED_HOP - half, int(rows[-1]) * _STYLED_HOP + half
+        part = np.zeros(end - start, dtype=x.dtype)
+        inside = x[max(0, start):end]
+        part[max(0, -start):max(0, -start) + len(inside)] = inside
+        idx = (rows - a)[:, None] * _STYLED_HOP + np.arange(_STYLED_FRAME)
+        power = np.abs(np.fft.rfft(part[idx] * win, axis=1)) ** 2
         energy[rows, 0] = np.sqrt(power[:, :low_b].sum(axis=1))
         energy[rows, 1] = np.sqrt(power[:, low_b:high_b].sum(axis=1))
         energy[rows, 2] = np.sqrt(power[:, high_b:].sum(axis=1))
@@ -119,13 +124,51 @@ def lead(path: str, mtime: float, lead_fn, stamp: str = "") -> float:
     return _entry(path, mtime, lead_fn, stamp)[0]
 
 
-def _entry(path: str, mtime: float, lead_fn, stamp: str = "") -> tuple:
-    key = (path, mtime, lead_fn is not None, stamp if lead_fn is not None else "")
+_busy: dict[str, list] = {}             # Pfad -> [Sperre, Anzahl Nutzer]
+
+
+@contextlib.contextmanager
+def _one_at_a_time(path: str):
+    """Der DJ-Editor fragt Wellenform und Trackdaten gleichzeitig an: der zweite wartet
+    auf das Ergebnis des ersten, statt denselben Track noch einmal zu dekodieren."""
+    with _lock:
+        slot = _busy.setdefault(path, [threading.Lock(), 0])
+        slot[1] += 1
+    try:
+        with slot[0]:
+            yield
+    finally:
+        with _lock:
+            slot[1] -= 1
+            if not slot[1]:
+                _busy.pop(path, None)
+
+
+def _cached(key: tuple) -> tuple | None:
     with _lock:
         hit = _cache.get(key)
         if hit is not None:
             _cache.move_to_end(key)
             return hit
+        if not key[2]:
+            # Ohne Versatz gefragt: die Wellenform aus einer Messung mit Versatz ist dieselbe.
+            for other, value in _cache.items():
+                if other[:2] == key[:2]:
+                    return 0.0, value[1]
+    return None
+
+
+def _entry(path: str, mtime: float, lead_fn, stamp: str = "") -> tuple:
+    key = (path, mtime, lead_fn is not None, stamp if lead_fn is not None else "")
+    hit = _cached(key)
+    if hit is not None:
+        return hit
+    with _one_at_a_time(path):
+        return _cached(key) or _measure(key, lead_fn)
+
+
+def _measure(key: tuple, lead_fn) -> tuple:
+    path, mtime, _with_lead, stamp = key
     x = _decode(path)
     offset = float(lead_fn(x, _SR)) / _SR if lead_fn is not None else 0.0
     result = (offset, _styled(x))

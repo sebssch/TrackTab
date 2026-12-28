@@ -31,8 +31,10 @@ try:                                    # ab Python 3.14
 except ImportError:                     # pragma: no cover - aeltere Laufzeit
     _zstd = None
 
+from . import __version__
 from . import config as cfgmod
 from . import db as db_mod
+from . import errlog
 
 _NAME_PREFIX = "quality-"
 _PACK_EXT = ".zst" if _zstd is not None else ".gz"
@@ -173,8 +175,8 @@ def _to_keep(backups: list[Path], keep: int, keep_days: int,
     vorhin. Eine Sicherung vor einer Wiederherstellung zaehlt fuer sich.
 
     Die zweite Stufe gibt es, weil bei JEDEM Beenden ein Backup entsteht:
-    nach zehn Sitzungen (an einem regen Tag schnell erreicht) waeren sonst
-    alle zehn Plaetze mit dem Stand von heute belegt. Faellt ein Schaden erst
+    nach ein paar Sitzungen (an einem regen Tag schnell erreicht) waeren sonst
+    alle Plaetze mit dem Stand von heute belegt. Faellt ein Schaden erst
     spaeter auf (versehentlich aufgeraeumt, falsches Backup eingespielt), gab
     es keinen aelteren Stand mehr. Gezaehlt werden Tage MIT Backup, nicht
     Kalendertage -- wer die App einen Monat nicht oeffnet, verliert dadurch
@@ -203,8 +205,8 @@ def prune_backups(cfg: dict | None = None) -> int:
     _to_keep())."""
     cfg = cfg or cfgmod.load()
     backups = list_backups(cfg)
-    kept = _to_keep(backups, int(cfg.get("backup_keep", 10)),
-                    int(cfg.get("backup_keep_days", 7)), hourly=True)
+    kept = _to_keep(backups, int(cfg.get("backup_keep", 3)),
+                    int(cfg.get("backup_keep_days", 3)), hourly=True)
     excess = [p for p in backups if p not in kept]
     for p in excess:
         p.unlink(missing_ok=True)
@@ -214,7 +216,7 @@ def prune_backups(cfg: dict | None = None) -> int:
 def maybe_auto_backup(cfg: dict | None = None) -> Path | None:
     """
     Hoechstens ein automatisches Backup pro Kalendertag -- sonst waeren die
-    10 Plaetze bei mehreren Starts am selben Tag im Nu weg und es gaebe kaum
+    Plaetze bei mehreren Starts am selben Tag im Nu weg und es gaebe kaum
     Historie ueber mehrere Tage. Wird beim Start jedes CLI-Befehls geprueft.
     """
     cfg = cfg or cfgmod.load()
@@ -246,17 +248,32 @@ def backup_on_close(cfg: dict | None = None) -> Path | None:
     return path
 
 
+class NewerBackup(ValueError):
+    """Der Stand stammt aus einer neueren TrackTab-Version als dieser."""
+
+    def __init__(self, version: str) -> None:
+        super().__init__(f"Das Backup stammt aus einer neueren TrackTab-Version ({version}). "
+                         "Bitte zuerst TrackTab aktualisieren.")
+        self.version = version
+
+
 def _validate(path: Path) -> None:
     """Kurzer Plausibilitaetscheck, bevor eine Datei als Datenbank eingespielt
-    wird -- ein klarer Fehler ist besser als eine kaputte quality.db."""
+    wird -- ein klarer Fehler ist besser als eine kaputte quality.db. Lehnt auch
+    Staende aus einer neueren Version ab: deren Felder kennt diese nicht und
+    wuerde sie beim naechsten Speichern verlieren. Es zaehlt, wer zuletzt damit
+    gearbeitet hat: eigene Sicherungen nach einem Downgrade gehen."""
     try:
         conn = sqlite3.connect(str(path))
         try:
             conn.execute("SELECT COUNT(*) FROM files")
+            version = db_mod.writer_version(conn)
         finally:
             conn.close()
     except sqlite3.Error as exc:
         raise ValueError(f"Keine gültige Datenbank: {exc}") from exc
+    if db_mod.version_key(version) > db_mod.version_key(__version__):
+        raise NewerBackup(version)
 
 
 def restore_backup(source: str | Path, cfg: dict | None = None) -> Path | None:
@@ -308,4 +325,11 @@ def restore_backup(source: str | Path, cfg: dict | None = None) -> Path | None:
     # Der eingespielte Stand kann ein aelteres Schema haben -- die einmalige
     # Einrichtung je Prozess muss ihn deshalb erneut sehen.
     db_mod.forget_setup(dest)
+    # Der Merker gehoert zur ersetzten Datenbank: bliebe er liegen, gaelte der
+    # eingespielte Stand als schon geprueft (server._recheck_tags_if_new()).
+    from . import taganomaly
+    try:
+        taganomaly.marker_path(cfg).unlink(missing_ok=True)
+    except OSError as exc:
+        errlog.quiet("Merker der Tag-Pruefung loeschen", exc)
     return safety

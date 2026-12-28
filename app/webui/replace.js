@@ -45,12 +45,12 @@ function replaceFieldsLabel(keys) {
 
 // Optionen einer Suche bzw. Regel. Eine weitere Option kommt hier dazu (und in
 // settings.validate_replace_rules() sowie ruleOpts()/replaceFold()); Dialog und
-// Einstellungen zeichnen die Leiste aus dieser Liste. Alle sind "beachten"-
-// Schalter und stehen standardmaessig aus.
+// Einstellungen zeichnen die Leiste aus dieser Liste. Alle stehen standardmaessig aus.
 function replaceOptionDefs() {
   return [
     {key: "case", short: "Aa", label: t("replace.opt_case"), tip: t("replace.opt_case_tip")},
     {key: "accents", short: "é", label: t("replace.opt_accents"), tip: t("replace.opt_accents_tip")},
+    {key: "bracket", short: "( )", label: t("replace.opt_bracket"), tip: t("replace.opt_bracket_tip")},
   ];
 }
 
@@ -115,20 +115,80 @@ function replaceFoldNeedle(s, opts) {
 }
 function isWordChar(ch) { return !!ch && /[\p{L}\p{N}]/u.test(ch); }
 
+// Option "Nur ganze Zusaetze" (opts.bracket): Treffer sind Klammern (…)/[…], deren
+// Inhalt lueckenlos aus Suchbegriffen besteht ("(Official Video)"), und am Ende ein
+// solcher Zusatz nach " - " bzw. " | " aus mindestens zwei Woertern (ein einzelnes
+// Wort dahinter ist oft der Titel: "Artist - Video"). -> [[s, e]], aufsteigend.
+function replaceBracketHits(value, terms, opts) {
+  if (!/[(\[]|[-–|]\s/.test(value)) return [];
+  const words = s => replaceFoldNeedle(s, opts).match(/[\p{L}\p{N}]+/gu) || [];
+  const list = terms.map(x => ({w: words(x.needle), mode: x.mode})).filter(x => x.w.length);
+  const fits = (tok, x, k) => {
+    const left = k === 0 && (x.mode === "suffix" || x.mode === "part");
+    const right = k === x.w.length - 1 && (x.mode === "prefix" || x.mode === "part");
+    return left && right ? tok.includes(x.w[k]) : left ? tok.endsWith(x.w[k])
+      : right ? tok.startsWith(x.w[k]) : tok === x.w[k];
+  };
+  // Zahl der Woerter, wenn sie sich ganz in Suchbegriffe zerlegen lassen, sonst 0.
+  const covered = text => {
+    const tok = words(text), ok = [true];
+    for (let i = 0; i < tok.length; i++) {
+      if (!ok[i]) continue;
+      for (const x of list) {
+        if (i + x.w.length <= tok.length && x.w.every((_, k) => fits(tok[i + k], x, k))) ok[i + x.w.length] = true;
+      }
+    }
+    return ok[tok.length] ? tok.length : 0;
+  };
+  const hits = [];
+  for (const m of value.matchAll(/[(\[]([^()\[\]]*)[)\]]/g)) {
+    if (covered(m[1])) hits.push([m.index, m.index + m[0].length]);
+  }
+  let end = value.length, n = hits.length;
+  while (n && !value.slice(hits[n - 1][1], end).trim()) end = hits[--n][0];
+  const tail = value.slice(0, end).match(/[-–|]\s+([^-–|()\[\]]+)$/);
+  if (tail && covered(tail[1]) > 1) hits.splice(n, 0, [tail.index, end]);
+  return hits;
+}
+// Faellt ein Zusatz am Rand ersatzlos weg, gehen haengende Trenner mit
+// ("Song - (HD)" -> "Song").
+function trimHitEdges(value, hits) {
+  const sep = /[\s\-–|,;:_]/;
+  let edge = value.length;
+  for (let i = hits.length - 1; i >= 0 && [...value.slice(hits[i][1], edge)].every(c => sep.test(c)); i--) {
+    hits[i][1] = edge;
+    edge = hits[i][0];
+    while (edge > (i ? hits[i - 1][1] : 0) && sep.test(value[edge - 1])) edge--;
+    hits[i][0] = edge;
+  }
+  edge = 0;
+  for (let i = 0; i < hits.length && [...value.slice(edge, hits[i][0])].every(c => sep.test(c)); i++) {
+    hits[i][0] = edge;
+    edge = hits[i][1];
+    while (edge < (i + 1 < hits.length ? hits[i + 1][0] : value.length) && sep.test(value[edge])) edge++;
+    hits[i][1] = edge;
+  }
+}
+
 // value -> {value, hits: [[s, e]] im Original, out: [[s, e]] im Ergebnis}.
 // Treffer ueberlappen sich nicht; bei gleichem Start gewinnt der laengste
 // Begriff ("ft." vor "ft"). Endet der Ersatz auf ein Satzzeichen, das direkt
 // hinter dem Treffer schon steht, wird es mitgenommen ("ft" -> "feat." in
 // "ft. X" ergibt "feat. X", nicht "feat.. X"). Ein leerer Ersatz entfernt den
 // Treffer samt EINEM angrenzenden Leerzeichen, wenn sonst zwei aufeinander
-// stuenden ("Song (Original Mix) X" -> "Song X").
+// stuenden ("Song (Original Mix) X" -> "Song X"). Leerzeichen am Rand des Ersatzes
+// verdoppeln vorhandene nicht, und ein Trenner (Leerzeichen auf beiden Seiten,
+// " - ") entfaellt am Anfang und Ende des Werts ("__Song" -> "Song").
 function replaceInValue(value, terms, repl, opts) {
   value = String(value || "");
   if (!value || !terms.length) return {value, hits: [], out: []};
   opts = opts || {};
-  const hay = replaceFold(value, opts);
-  const found = [];
-  for (const term of terms) {
+  const found = opts.bracket ? replaceBracketHits(value, terms, opts) : [];
+  if (opts.bracket && found.length && !repl) trimHitEdges(value, found);
+  // Reine Zeichen-Begriffe ("_") ohne Vorkommen: gar nicht erst falten.
+  const plain = !opts.bracket && terms.some(x => /[\p{L}\p{N}]/u.test(x.needle) || value.includes(x.needle));
+  const hay = plain ? replaceFold(value, opts) : null;
+  for (const term of plain ? terms : []) {
     const needle = replaceFoldNeedle(term.needle, opts);
     if (!needle) continue;
     const startWord = isWordChar(term.needle[0]), endWord = isWordChar(term.needle[term.needle.length - 1]);
@@ -151,6 +211,7 @@ function replaceInValue(value, terms, repl, opts) {
   let last = -1;
   for (const h of found) if (h[0] >= last) { hits.push(h); last = h[1]; }
   const tail = repl.slice(-1);
+  const padL = /^\s/.test(repl), padR = /\s$/.test(repl);
   let res = "", pos = 0;
   const out = [];
   for (const h of hits) {
@@ -158,8 +219,12 @@ function replaceInValue(value, terms, repl, opts) {
     if (tail && !isWordChar(tail) && tail.trim() && value[e] === tail) e++;
     res += value.slice(pos, h[0]);
     if (!repl && /\s/.test(value[e] || "") && (!res || /\s$/.test(res))) e++;
-    out.push([res.length, res.length + repl.length]);
-    res += repl;
+    let ins = repl;
+    if (padL && padR && repl.trim() && (!res.trim() || !value.slice(e).trim())) ins = "";
+    if (padL && (!res || /\s$/.test(res))) ins = ins.replace(/^\s+/, "");
+    if (padR) while (/\s/.test(value[e] || "")) e++;
+    out.push([res.length, res.length + ins.length]);
+    res += ins;
     pos = e;
     h[1] = e;
   }
@@ -172,11 +237,22 @@ function replaceInValue(value, terms, repl, opts) {
 function normalizeRule(r) {
   let fields = Array.isArray(r.fields) ? r.fields : null;
   if (!fields) fields = !r.field || r.field === "all" ? replaceTextKeys() : [r.field];
-  return {id: r.id || "", on: r.on !== false, terms: r.terms || "", fields,
-          replace: r.replace || "", case: !!r.case, accents: !!r.accents};
+  return {id: r.id || "", name: r.name || "", on: r.on !== false, terms: r.terms || "", fields,
+          replace: r.replace || "", ...ruleOptionValues(r)};
 }
+// {case, accents, bracket} einer Regel bzw. der Dialog-Auswahl.
+function ruleOptionValues(r) { return Object.fromEntries(replaceOptionDefs().map(o => [o.key, !!r[o.key]])); }
+function sameRuleOptions(a, b) { return replaceOptionDefs().every(o => !!a[o.key] === !!b[o.key]); }
+// Anzeigename einer mitgelieferten Regel (config.standard_replace_rules()), sonst "".
+function standardRuleName(rule) {
+  const key = "rule." + rule.id;
+  return String(rule.id || "").startsWith("std_") && key in STRINGS ? t(key) : "";
+}
+// Titel einer Regel: der eigene, sonst der mitgelieferte, sonst "" (dann stehen
+// ueberall die Suchbegriffe).
+function ruleTitle(rule) { return String(rule.name || "").trim() || standardRuleName(rule); }
 function replaceRules() { return Array.isArray(REPLACE_RULES) ? REPLACE_RULES : []; }
-function ruleOpts(rule) { return {caseSensitive: !!rule.case, accentSensitive: !!rule.accents}; }
+function ruleOpts(rule) { return {caseSensitive: !!rule.case, accentSensitive: !!rule.accents, bracket: !!rule.bracket}; }
 function compiledRules() {
   const active = replaceRules().filter(r => r.on && r.terms && r.fields.length);
   const sig = JSON.stringify(active);
@@ -186,7 +262,8 @@ function compiledRules() {
   return RULE_COMPILED;
 }
 function ruleLabel(rule) {
-  return `${rule.terms} → ${rule.replace || t("replace.remove_label")} (${replaceFieldsLabel(rule.fields)})`;
+  return ruleTitle(rule) ||
+    `${rule.terms} → ${rule.replace || t("replace.remove_label")} (${replaceFieldsLabel(rule.fields)})`;
 }
 
 // Auffaelligkeit je Regel: Code "rule:<id>", eigene Kategorie in der Liste
@@ -197,7 +274,7 @@ function isAutoFixCode(code) { return AUTO_FIXABLE_TAG_ISSUE_CODES.has(code) || 
 function issueLabel(code) {
   if (!isRuleCode(code)) return t("tagissue." + code);
   const rule = replaceRules().find(r => r.id === code.slice(5));
-  return rule ? t("tagissue.rule", {rule: `${rule.terms} → ${rule.replace || t("replace.remove_label")}`})
+  return rule ? t("tagissue.rule", {rule: ruleTitle(rule) || `${rule.terms} → ${rule.replace || t("replace.remove_label")}`})
               : t("tagissue.rule_unknown");
 }
 
@@ -445,6 +522,7 @@ function renderReplaceScope() {
     ? (RP.codes && RP.codes.size === 1 ? t("fixprev.scope_code", {count: n, issue: issueLabel([...RP.codes][0])})
        : t(RP.isDrop ? "fixprev.scope_drops" : "fixprev.scope", {count: n}))
     : t(state.selected.size ? "replace.scope_selection" : "replace.scope_list", {count: n});
+  if (RP.total > RP.rows.length) text += " · " + t("fixprev.scope_part", {total: RP.total.toLocaleString("de-DE")});
   if (RP.skippedRows) text += " · " + t("fixprev.scope_skipped", {count: RP.skippedRows.toLocaleString("de-DE")});
   if (RP.skippedIgnored) text += " · " + t("replace.scope_ignored", {count: RP.skippedIgnored.toLocaleString("de-DE")});
   document.getElementById("replaceScope").textContent = text;
@@ -453,7 +531,7 @@ function showReplaceDialog() {
   const ov = document.getElementById("replaceOverlay");
   const fix = RP.mode === "fix", drops = fix && RP.isDrop;
   document.getElementById("replaceTitleIcon").innerHTML = drops ? ICONS.replaceAll : fix ? ICONS.sparkles : ICONS.replaceAll;
-  document.getElementById("replaceTitle").textContent = t(drops ? "fixprev.title_drops" : fix ? "fixprev.title" : "replace.title");
+  document.getElementById("replaceTitle").textContent = t(drops ? "fixprev.title_drops" : RP.library ? "fixprev.title_comment" : fix ? "fixprev.title" : "replace.title");
   document.getElementById("replaceInputs").hidden = RP.mode !== "search";
   document.getElementById("replaceRuleTools").hidden = RP.mode !== "search";
   // Einzelpruefungen: danach umbenennen (wie frueher beim Anwenden der Regeln).
@@ -497,7 +575,7 @@ function showReplaceDialog() {
     document.getElementById("replaceFind").value = rule.terms;
     document.getElementById("replaceWith").value = rule.replace || "";
     RP.fields = rule.fields.slice();
-    RP.options = {case: !!rule.case, accents: !!rule.accents};
+    RP.options = ruleOptionValues(rule);
     rememberReplaceChoice();
     renderReplaceChips(); computeReplace();
   };
@@ -536,7 +614,7 @@ function dialogSearchSpec() {
     text: document.getElementById("replaceFind").value.trim(),
     repl: document.getElementById("replaceWith").value,
     fields: RP.fields,
-    opts: {caseSensitive: !!RP.options.case, accentSensitive: !!RP.options.accents},
+    opts: ruleOpts(RP.options),
   };
 }
 // Entspricht die Suche im Dialog einer gespeicherten Regel (Suchen, Ersetzen, Felder, Optionen),
@@ -545,7 +623,7 @@ function matchingSavedRule(spec) {
   if (!spec.text) return null;
   return replaceRules().find(r => r.terms.trim() === spec.text && (r.replace || "") === spec.repl &&
     r.fields.join() === replaceFieldKeys().filter(k => spec.fields.includes(k)).join() &&
-    !!r.case === !!RP.options.case && !!r.accents === !!RP.options.accents) || null;
+    sameRuleOptions(r, RP.options)) || null;
 }
 // Je Track eine Gruppe mit einem Eintrag je geaendertem Feld (bei eigenen Tags je geaendertem Tag):
 // {key, row, status, items: [{key, field, old, new, hits, out, status}]}.
@@ -714,7 +792,7 @@ function renderReplaceSummary() {
   });
   const go = document.getElementById("replaceGo");
   go.disabled = !sel.length;
-  go.textContent = t(RP.mode === "fix" ? "fixprev.go" : "replace.go",
+  go.textContent = t(RP.library ? "fixprev.go_write" : RP.mode === "fix" ? "fixprev.go" : "replace.go",
     {count: tracks.toLocaleString("de-DE")});
 }
 
@@ -724,7 +802,7 @@ async function saveRuleFromDialog() {
   if (!terms) { note(t("replace.rule_needs_terms"), "soft"); return; }
   if (!RP.fields.length) { note(t("replace.empty_fields"), "soft"); return; }
   const rule = {id: "", on: true, terms, fields: replaceFieldKeys().filter(k => RP.fields.includes(k)), replace: spec.repl,
-                case: !!RP.options.case, accents: !!RP.options.accents};
+                ...ruleOptionValues(RP.options)};
   const same = matchingSavedRule(spec);
   if (same) { note(t("replace.rule_exists"), "soft"); return; }
   try {
@@ -749,7 +827,7 @@ function replaceGroups(items) {
 }
 
 async function runReplace() {
-  if (RP && RP.mode === "fix") { await runQuickFixPreview(); return; }
+  if (RP && RP.mode === "fix" && !RP.library) { await runQuickFixPreview(); return; }
   const items = selectedReplaceItems();
   if (!items.length) return;
   const groups = replaceGroups(items);
@@ -771,7 +849,7 @@ async function runReplace() {
     {count: groups.length.toLocaleString("de-DE"), fields}), tagsLine, musicLine, rbLine,
     t("replace.confirm_final")].filter(Boolean).join(" ");
   const yes = await askConfirmSimple(t("replace.confirm_title"), noteText,
-    t("replace.go", {count: groups.length.toLocaleString("de-DE")}));
+    t(RP.library ? "fixprev.go_write" : "replace.go", {count: groups.length.toLocaleString("de-DE")}));
   if (!RP) return;
   document.onkeydown = replaceKeys;
   if (!yes) return;
@@ -839,13 +917,16 @@ async function runReplaceLibrary(groups) {
 // (app.js), der Datei-Teil kommt als Trockenlauf aus /api/fix-tag-issues-preview
 // (taganomaly.plan_safe()) -- dieselbe Rechnung wie beim Schreiben. Die
 // Vorschau ersetzt die fruehere Rueckfrage, geschrieben wird erst mit dem Knopf.
-// opts: codes (Set, nur diese Auffaelligkeiten), isDrop, skipped (Zeilen ohne
+// opts: library (nur Textfelder: gesammelt ueber runReplaceLibrary() mit Rueckfrage schreiben),
+// total (Zahl aller Treffer, wenn rows nur ein Teil ist), uncheckRow (Zeile -> nicht vorauswaehlen),
+// codes (Set, nur diese Auffaelligkeiten), unchecked (nichts vorauswaehlen), isDrop, skipped (Zeilen ohne
 // Quick Fix, nur Anzeige), onDone (nach dem Schreiben).
 function openQuickFixPreview(rows, opts = {}) {
   if (!apiMode) return;
   RP = {mode: "fix", rows, isDrop: !!opts.isDrop, codes: opts.codes || null, onDone: opts.onDone || null,
         groups: [], unchecked: new Set(), blocked: {}, skippedIgnored: 0, skippedRows: opts.skipped || 0,
-        plans: null, fields: [], options: {}};
+        plans: null, fields: [], options: {}, startUnchecked: !!opts.unchecked,
+        library: !!opts.library, total: opts.total || 0, uncheckRow: opts.uncheckRow || null};
   const token = RP;
   showReplaceDialog();
   Promise.all([fetchWriteBlockers(rows.filter(r => !r.gone).map(r => r.p)), fetchQuickFixPlans(rows, token)])
@@ -909,6 +990,15 @@ function computeQuickFix() {
     groups.push({key: String(idx), row: r, status, items});
   });
   RP.groups = groups;
+  // Codes "von Hand" (opts.unchecked): nichts vorausgewaehlt, einmal nach dem ersten Rechnen.
+  if (RP.startUnchecked && RP.plans) {
+    for (const g of groups) for (const it of g.items) RP.unchecked.add(it.key);
+    RP.startUnchecked = false;
+  }
+  if (RP.uncheckRow && RP.plans) {
+    for (const g of groups) if (RP.uncheckRow(g.row)) for (const it of g.items) RP.unchecked.add(it.key);
+    RP.uncheckRow = null;
+  }
   renderReplaceScope();
   renderReplaceList();
 }
@@ -965,16 +1055,17 @@ var rrOpen;               // Index der geoeffneten Regel in rrDraft oder null
 var rrView;               // {q, filter, sort}
 var RR_HITS;              // Map Signatur -> {count, examples}
 var rrHitTimer;
+var RR_TERMS_MAX = 5;
 
 function rrSig(r) {
-  return JSON.stringify([String(r.terms || "").trim(), r.replace || "", r.fields, !!r.case, !!r.accents]);
+  return JSON.stringify([String(r.terms || "").trim(), r.replace || "", r.fields, ruleOptionValues(r)]);
 }
 // Kurzname eines Felds fuer die Zeile (voller Name im Tooltip).
 function rrFieldShort(key) { return t("settings.rr_short_" + key); }
 // Doppelte: gleiche Begriffe (Reihenfolge, Gross/Klein egal), gleicher Ersatz, gleiche Optionen.
 function rrDupKey(r) {
   const terms = parseReplaceTerms(r.terms).map(x => x.mode + ":" + (r.case ? x.needle : x.needle.toLowerCase())).sort();
-  return terms.length ? JSON.stringify([terms, r.replace || "", !!r.case, !!r.accents]) : null;
+  return terms.length ? JSON.stringify([terms, r.replace || "", ruleOptionValues(r)]) : null;
 }
 function rrDupGroups() {
   const m = new Map();
@@ -1044,9 +1135,9 @@ function renderReplaceRulesBlock() {
   if (!rrView) rrView = {q: "", filter: "all", sort: "order"};
   RR_HITS = new Map();   // Bibliothek kann sich seit dem letzten Oeffnen geaendert haben
   return `<div class="setgroup" data-sg="replacerules">
-    <div class="sethead"><div class="sethead-top"><b>${esc(t("settings.replace_rules_title"))}</b></div></div>
+    <div class="sethead"><div class="sethead-top"><b>${esc(t("settings.replace_rules_title"))}</b>${
+      settingHelpBtn(t("settings.replace_rules_note"), t("settings.replace_rules_title"))}</div></div>
     <div class="setbody">
-      <div class="sethint">${esc(t("settings.replace_rules_note"))}</div>
       <div class="setpad">
         <div class="rrtools">
           <input type="search" id="rrSearch" placeholder="${esc(t("settings.rr_search"))}" value="${esc(rrView.q)}">
@@ -1064,6 +1155,7 @@ function renderReplaceRulesBlock() {
         </div>
         <div class="setactions">
           <button class="act" id="btnSaveRules"><span class="btnicon">${ICONS.save}</span> ${esc(t("settings.rr_save"))}</button>
+          <button class="act" id="btnStdRules" title="${esc(t("settings.rr_std_tip"))}">${esc(t("settings.rr_std"))}</button>
           <span id="rrStatus"></span>
         </div>
       </div>
@@ -1072,7 +1164,7 @@ function renderReplaceRulesBlock() {
 }
 function rrMatchesView(r, i, dupIdx) {
   const q = rrView.q.trim().toLowerCase();
-  if (q && !`${r.terms} ${r.replace}`.toLowerCase().includes(q)) return false;
+  if (q && !`${ruleTitle(r)} ${standardRuleName(r)} ${r.terms} ${r.replace}`.toLowerCase().includes(q)) return false;
   const f = rrView.filter, h = rrHitsOf(r);
   if (f === "on") return r.on;
   if (f === "off") return !r.on;
@@ -1109,8 +1201,11 @@ function rrRenderTabs() {
 function rrTermsHtml(r) {
   const terms = parseReplaceTerms(r.terms);
   if (!terms.length) return `<span class="rrempty">${esc(t("settings.rr_empty_terms"))}</span>`;
-  return terms.map(x => `<span class="rrterm">${esc(x.mode === "part" ? `*${x.needle}*` : x.mode === "prefix" ? `${x.needle}*`
-    : x.mode === "suffix" ? `*${x.needle}` : x.needle)}</span>`).join("");
+  // Bei langen Listen reichen die ersten Begriffe, alle stehen im Editor.
+  const max = terms.length > RR_TERMS_MAX + 1 ? RR_TERMS_MAX : terms.length;
+  const rest = terms.length - max;
+  return terms.slice(0, max).map(x => `<span class="rrterm">${esc(x.mode === "part" ? `*${x.needle}*` : x.mode === "prefix" ? `${x.needle}*`
+    : x.mode === "suffix" ? `*${x.needle}` : x.needle)}</span>`).join("") + (rest ? `<span class="rrmore">+${rest}</span>` : "");
 }
 function rrHitCellHtml(r) {
   const h = rrHitsOf(r);
@@ -1129,8 +1224,8 @@ function rrSummaryHtml(r, i, dup) {
   const open = rrOpen === i;
   return `<div class="rrrow${r.on ? "" : " off"}${open ? " open" : ""}" data-rrrow="${i}">
     <input type="checkbox" data-rron${r.on ? " checked" : ""} title="${esc(t("settings.rr_on"))}">
-    <div class="rrsum">${rrTermsHtml(r)}<span class="rrarrow">→</span>${r.replace
-      ? `<b class="rrrepl">${esc(r.replace)}</b>` : `<span class="rrremove">${esc(t("replace.remove_label"))}</span>`}${dup
+    <div class="rrsum">${ruleTitle(r) ? `<b class="rrname">${esc(ruleTitle(r))}</b>` : ""}${rrTermsHtml(r)}<span class="rrarrow">→</span>${r.replace
+      ? `<b class="rrrepl">${esc(r.replace.trim() ? r.replace : t("settings.rr_space"))}</b>` : `<span class="rrremove">${esc(t("replace.remove_label"))}</span>`}${dup
       ? ` <span class="rrdupmark" title="${esc(t("settings.rr_dup_tip"))}">${SVG(LUCIDE_ICONS["copy"])}</span>` : ""}</div>
     <div class="rrfields" title="${esc(replaceFieldsLabel(r.fields))}">${r.fields.length ? fields : `<span class="rrempty">${esc(t("settings.rr_no_fields"))}</span>`}</div>
     <div class="rropts">${opts}</div>
@@ -1148,6 +1243,8 @@ function rrExamplesHtml(r) {
 }
 function rrEditorHtml(r, i) {
   return `<div class="rreditor" data-rred="${i}">
+    <input type="text" class="rrtitle" data-rf="name" maxlength="80" value="${esc(r.name || "")}" placeholder="${
+      esc(standardRuleName(r) || t("settings.rr_name_placeholder"))}" aria-label="${esc(t("settings.rr_name"))}">
     <div class="rrline">
       <input type="text" data-rf="terms" value="${esc(r.terms || "")}" placeholder="${esc(t("replace.find_placeholder"))}">
       <span class="rrarrow">→</span>
@@ -1172,7 +1269,7 @@ function redrawReplaceRules() {
     const n = i => { const h = rrHitsOf(rrDraft[i]); return h ? h.count : -1; };
     idx.sort((a, b) => n(b) - n(a) || a - b);
   } else if (rrView.sort === "az") {
-    idx.sort((a, b) => cmpText(rrDraft[a].terms.trim(), rrDraft[b].terms.trim()) || a - b);
+    idx.sort((a, b) => cmpText(ruleTitle(rrDraft[a]) || rrDraft[a].terms.trim(), ruleTitle(rrDraft[b]) || rrDraft[b].terms.trim()) || a - b);
   }
   host.innerHTML = idx.length
     ? idx.map(i => rrSummaryHtml(rrDraft[i], i, dupIdx.has(i)) + (rrOpen === i ? rrEditorHtml(rrDraft[i], i) : "")).join("")
@@ -1227,6 +1324,7 @@ function rrMergeDups() {
     for (const i of g.slice(1)) {
       rrDraft[i].fields.forEach(k => fields.add(k));
       keep.on = keep.on || rrDraft[i].on;
+      keep.name = keep.name || rrDraft[i].name;
       drop.add(i);
     }
     keep.fields = replaceFieldKeys().filter(k => fields.has(k));
@@ -1237,6 +1335,17 @@ function rrMergeDups() {
   redrawReplaceRules();
   const st = document.getElementById("rrStatus");
   st.textContent = t("settings.rr_merged", {count: drop.size}); st.className = "";
+}
+// Mitgelieferte Regeln auf ihren Auslieferungszustand: vorhandene an ihrem Platz,
+// geloeschte vorn (die Reihenfolge der Kette zaehlt). Erst Speichern uebernimmt es.
+function rrRestoreStandard() {
+  const std = (schema.standard_rules || []).map(normalizeRule);
+  const missing = std.filter(s => !rrDraft.some(r => r.id === s.id));
+  rrDraft = [...missing, ...rrDraft.map(r => std.find(s => s.id === r.id) || r)];
+  rrOpen = null;
+  redrawReplaceRules();
+  const st = document.getElementById("rrStatus");
+  st.textContent = t("settings.rr_std_done"); st.className = "";
 }
 function rrShowIssues(id) {
   document.getElementById("btnCloseSettings").click();
@@ -1249,7 +1358,7 @@ function wireReplaceRulesBlock() {
   const add = document.getElementById("btnAddRule");
   if (!add) return;
   add.onclick = () => {
-    rrDraft.push({id: "", on: true, terms: "", fields: replaceFieldKeys(), replace: "", case: false, accents: false});
+    rrDraft.push({id: "", name: "", on: true, terms: "", fields: replaceFieldKeys(), replace: "", ...ruleOptionValues({})});
     rrOpen = rrDraft.length - 1;
     rrView.q = ""; rrView.filter = "all";
     document.getElementById("rrSearch").value = "";
@@ -1283,12 +1392,13 @@ function wireReplaceRulesBlock() {
     redrawReplaceRules();
   };
   document.getElementById("btnSaveRules").onclick = saveReplaceRulesFromSettings;
+  document.getElementById("btnStdRules").onclick = rrRestoreStandard;
   redrawReplaceRules();
 }
 function replaceRulesDirty() {
   if (!rrDraft || !document.getElementById("rrRows")) return false;
   const norm = list => JSON.stringify(list.filter(r => String(r.terms || "").trim())
-    .map(r => [r.on !== false, String(r.terms).trim(), r.fields.join(), r.replace || "", !!r.case, !!r.accents]));
+    .map(r => [String(r.name || "").trim(), r.on !== false, String(r.terms).trim(), r.fields.join(), r.replace || "", ruleOptionValues(r)]));
   return norm(rrDraft) !== norm(replaceRules());
 }
 async function saveReplaceRulesFromSettings() {

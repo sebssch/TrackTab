@@ -46,8 +46,12 @@ from . import access as access_mod
 from . import anlzwrite as anlzwrite_mod
 from . import audit_log
 from . import backup as backup_mod
+from . import fullbackup
+from . import migrate
+from .backupapi import BackupApi
 from . import beatgrid as beatgrid_mod
 from . import bpmkey as bpmkey_mod
+from . import commentfield as commentfield_mod
 from . import genremood as genremood_mod
 from . import gridstore
 from . import vocals as vocals_mod
@@ -75,6 +79,7 @@ from . import newfiles as newfiles_mod
 from . import lookup as lookup_mod
 from . import media
 from . import pwa as pwa_mod
+from . import rbjobs as rbjobs_mod
 from . import rekordbox as rekordbox_mod
 from . import report as report_mod
 from . import rewrite as rewrite_mod
@@ -137,7 +142,7 @@ def _recheck_tags_if_new(cfg: dict, delay: float = 20) -> None:
     Ersetzt den frueheren Schalter "Auffaelligkeiten neu pruefen" im
     Scan-Dialog; die CLI behaelt recheck-tags."""
     from . import taganomaly
-    marker = cfgmod.resolve(cfg["db_path"]).parent / "tagcheck.json"
+    marker = taganomaly.marker_path(cfg)
 
     def done() -> str | None:
         try:
@@ -190,6 +195,11 @@ _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 # Unter diesen Pfaden liegt die Seite selbst. Nur sie darf von einer fremden
 # Seite aus per Link geoeffnet werden (siehe _Handler._fetch_site_ok()).
 _PAGE_ROUTES = ("/", "/tracktab.html", "/index.html")
+
+# Was waehrend eines Umzugs (migrate.active()) noch geht: der Umzug selbst, Beenden und
+# Wege, die nur etwas anzeigen. Bewusst eine Positivliste: ein neuer Endpunkt ruht mit.
+_MOVE_ROUTES = ("/api/migrate/", "/api/fullbackup/", "/api/quit", "/api/access-request",
+                "/api/log-folder", "/api/backup-folder", "/api/reveal")
 
 
 def _split_hostport(raw: str | None, default_port: int) -> tuple[str, int]:
@@ -1624,6 +1634,8 @@ class _NewFilesRelinker:
         self._thread: threading.Thread | None = None
         self._results: list[tuple[int, dict]] = []
         self._seq = 0
+        # Nach dem Umzug neu gemessen (_after_move()), siehe _get_new_files().
+        self.remeasured: tuple[str, ...] = ()
 
     def kick(self) -> None:
         self._event.set()
@@ -1640,7 +1652,7 @@ class _NewFilesRelinker:
                 out["relinked"] = [r for s, r in self._results if s > seq]
             return out
 
-    def _publish(self, moved: list[dict]) -> None:
+    def publish(self, moved: list[dict]) -> None:
         with self._lock:
             for m in moved:
                 self._seq += 1
@@ -1689,7 +1701,7 @@ class _NewFilesRelinker:
 
     def _pass(self, waited: bool) -> bool:
         """Ein Durchgang. True = alles Fertige geprueft."""
-        if SCAN.is_running():
+        if SCAN.is_running() or migrate.active():
             return False
         ready, unchecked, waiting = NEW_FILES.relink_pool()
         if waiting and not waited:
@@ -1702,7 +1714,7 @@ class _NewFilesRelinker:
         moved = helper._ingest_relink(cfg, pool)
         NEW_FILES.mark_checked(unchecked)
         if moved:
-            self._publish(moved)
+            self.publish(moved)
         return not waiting
 
 
@@ -2155,6 +2167,11 @@ def _waveform_shared(path: str, mtime: float) -> list:
         # Kurz stehen lassen, damit die Wartenden es noch abholen -- danach
         # ist der DB-Cache zustaendig.
         threading.Timer(5.0, lambda: _wave_result.pop(path, None)).start()
+
+
+# Warum das Beenden gerade nicht geht (fullbackup.quit_blocker()), fuer Terminal und App-Huelle.
+QUIT_BLOCKED = {"backup": "Es läuft noch ein Backup.",
+                "restore": "Es läuft noch eine Wiederherstellung."}
 
 
 def request_stop(delay: float = 0.0) -> bool:
@@ -2739,6 +2756,16 @@ def _tag_rows(cfg: dict, path: str | None = None, paths: list[str] | None = None
     return rows
 
 
+def _only_parts(cfg: dict, payload: dict, keys: tuple[str, ...]) -> dict:
+    """Konfiguration fuer eine Teilanalyse: "parts" (z. B. ["key"]) schaltet die uebrigen
+    measure_*-Teile fuer diesen Aufruf ab. Ohne "parts" gilt cfg, wie es ist; ein in den
+    Einstellungen abgeschalteter Teil bleibt immer aus."""
+    parts = payload.get("parts")
+    if not isinstance(parts, list):
+        return cfg
+    return {**cfg, **{f"measure_{k}": bool(cfg.get(f"measure_{k}", True)) and k in parts for k in keys}}
+
+
 def _rekordbox_push_tags(cfg: dict, paths: list[str], rekordbox_lock, action: str,
                          on_chunk=None, chunk_size: int = 50) -> dict:
     """Metadaten (Tags + My Tags) aus TrackTabs DB nach Rekordbox schreiben, in
@@ -3033,7 +3060,13 @@ def _clean_dj_cues(cues) -> list | None:
     return out
 
 
-class _Handler(BaseHTTPRequestHandler):
+class _Server(ThreadingHTTPServer):
+    # Vorgabe 5: kommen mehr Verbindungen auf einmal (mehrere Fenster, viele Cover),
+    # weist macOS sie ab, und im Browser fehlt das Bild.
+    request_queue_size = 128
+
+
+class _Handler(BackupApi, BaseHTTPRequestHandler):
     report_path: Path
     lock = threading.Lock()
     # Nur fuer Schreibzugriffe auf Rekordbox' master.db. Frueher uebernahm das
@@ -3049,6 +3082,7 @@ class _Handler(BaseHTTPRequestHandler):
     # deshalb nacheinander, nicht ineinander (siehe
     # _post_rekordbox_add_playlist).
     _rekordbox_lock = threading.Lock()
+    _rekordbox_jobs_lock = threading.Lock()
     protocol_version = "HTTP/1.1"
     # Pfade aus /api/open-file-pick -- landen bewusst nicht in der DB (siehe
     # dort), duerfen aber trotzdem editiert werden (siehe _authorize_path).
@@ -3621,6 +3655,8 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._access_ok(route):
             return
 
+        if self._backup_route(self._GET, route):
+            return
         if route in _PAGE_ROUTES:
             self._serve_report()
         elif route == "/manifest.json":
@@ -3663,6 +3699,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._get_rekordbox()
         elif route == "/api/rekordbox-status":
             self._get_rekordbox_status()
+        elif route == "/api/rekordbox-jobs":
+            self._get_rekordbox_jobs()
         elif route == "/api/rekordbox-pending":
             self._get_rekordbox_pending()
         elif route == "/api/rekordbox-sync-counts":
@@ -4336,6 +4374,48 @@ class _Handler(BaseHTTPRequestHandler):
                 conn.close()
         self._json({"ok": True, "flag": flag, "count": len(items)})
 
+    def _post_comment_plan(self) -> None:
+        """Kommentar-Feld nach Muster (commentfield.plan_map()): je Track, dessen Kommentar
+        nicht passt, der neue. {paths} grenzt ein. Mit {draft: {comment_*: Wert}} die
+        Vorschau der Einstellungsseite fuer noch nicht gespeicherte Werte: nur Zahlen und
+        Beispiele. Liest nur, geschrieben wird ueber /api/tag-replace."""
+        try:
+            payload = json.loads(self._body(2_000_000).decode("utf-8") or "{}")
+            paths = payload.get("paths")
+            paths = None if paths is None else [str(p) for p in paths]
+            draft = payload.get("draft")
+            cfg = dict(cfgmod.load())
+            if draft is not None:
+                clean = settings_mod.validate({k: v for k, v in draft.items() if k.startswith("comment_")})
+                cfg.update(clean)
+        except (ValueError, TypeError, AttributeError) as exc:
+            self._fail(str(exc))
+            return
+        # Liest Dateien, wenn das Muster {energy_mik} enthaelt -- deshalb ohne self.lock.
+        conn = db_mod.connect(cfg)
+        try:
+            commentfield_mod.fill_mik_energy(conn, cfg, paths)
+        finally:
+            conn.close()
+        counts: dict[str, int] = {}
+        with self.lock:
+            conn = db_mod.connect(cfg)
+            try:
+                plans = commentfield_mod.plan_map(conn, cfg, paths, counts)
+                ignored = {p for p, codes in db_mod.ignored_issues_map(conn).items()
+                           if commentfield_mod.CODE in codes}
+            finally:
+                conn.close()
+        on = commentfield_mod.pattern_of(cfg) is not None
+        if draft is None:
+            self._json({"ok": True, "on": on, "plans": plans})
+            return
+        change = [p for p, x in plans.items() if p not in ignored and not x.get("mark")]
+        self._json({"ok": True, "on": on, "change": len(change), "ignored": len(ignored),
+                    "same": counts.get("same", 0), "text": counts.get("text", 0),
+                    "skipped": counts.get("marker", 0) + counts.get("genre", 0),
+                    "examples": commentfield_mod.examples({p: plans[p] for p in change})})
+
     def _get_rekordbox(self) -> None:
         conn = db_mod.connect(cfgmod.load())
         try:
@@ -4404,15 +4484,140 @@ class _Handler(BaseHTTPRequestHandler):
         Endpunkt ist nur die schnellere, klarere Rueckmeldung davor.
         """
         try:
-            running = rekordbox_mod.is_running()
             # Der Cloud-Sync-Dienst schreibt ebenfalls in master.db -- fuer
             # die Oberflaeche zaehlt er wie ein geoeffnetes Rekordbox, nur
             # mit eigener Meldung ("agent").
-            agent = not running and rekordbox_mod.agent_running()
+            running, agent = rekordbox_mod.running_state()
         except Exception as exc:                     # noqa: BLE001
             self._fail(str(exc), 500)
             return
-        self._json({"ok": True, "running": running or agent, "agent": agent})
+        conn = db_mod.connect(cfgmod.load())
+        try:
+            jobs, rev = db_mod.rekordbox_job_count(conn), db_mod.rekordbox_jobs_rev(conn)
+        finally:
+            conn.close()
+        # jobs: warten Auftraege, reiht der Client weitere dahinter ein (Reihenfolge).
+        # rev: hat ein anderes Fenster etwas daran geaendert, laedt er sie neu.
+        self._json({"ok": True, "running": running or agent, "agent": agent and not running,
+                    "jobs": jobs, "rev": rev})
+
+    def _rekordbox_jobs(self, fn=None, *args):
+        """Wartende Auftraege (rbjobs.py); fn(conn, *args) laeuft vorher im selben Lock."""
+        with self.lock:
+            conn = db_mod.connect(cfgmod.load())
+            try:
+                if fn is not None:
+                    fn(conn, *args)
+                return db_mod.rekordbox_jobs(conn)
+            finally:
+                conn.close()
+
+    def _get_rekordbox_jobs(self) -> None:
+        self._json({"ok": True, "jobs": self._rekordbox_jobs()})
+
+    def _post_rekordbox_jobs(self) -> None:
+        """Aenderung am Rekordbox-Baum vormerken: {op, id, parent_id, before_id, name,
+        node_name, folder, tmp_id, paths} (rbjobs.clean()). Schreibt nichts nach Rekordbox."""
+        payload = self._json_payload()
+        if payload is None:
+            return
+        skipped: list[str] = []
+        try:
+            jobs = self._rekordbox_jobs()
+            job = rbjobs_mod.clean(payload, jobs)
+            if job["op"] == "add":
+                paths = list(dict.fromkeys(str(p) for p in (payload.get("paths") or []) if p))
+                if not paths:
+                    raise ValueError("Keine Datei angegeben.")
+                for p in paths:
+                    if self._known_file(p) is None:
+                        self._reject_missing(p)
+                        return
+                try:
+                    skipped = rbjobs_mod.already_there(job["node_id"], paths, jobs)
+                except Exception as exc:              # noqa: BLE001
+                    # Nicht lesbar: vormerken, beim Uebertragen wird ohnehin geprueft.
+                    errlog.quiet("server.rekordbox_jobs", exc)
+                job["paths"] = [p for p in paths if p not in set(skipped)]
+            if job["op"] != "add" or job["paths"]:
+                with self.lock:
+                    conn = db_mod.connect(cfgmod.load())
+                    try:
+                        # Unter dem Lock noch einmal: ein anderes Fenster kann inzwischen uebertragen haben.
+                        rbjobs_mod.clean(payload, db_mod.rekordbox_jobs(conn))
+                        job["id"] = db_mod.rekordbox_job_add(conn, job)
+                    finally:
+                        conn.close()
+        except ValueError as exc:
+            self._fail(str(exc))
+            return
+        self._json({"ok": True, "id": job.get("id"), "queued": job["paths"], "skipped": skipped,
+                    "jobs": self._rekordbox_jobs()})
+
+    def _post_rekordbox_jobs_discard(self) -> None:
+        """Vorgemerktes verwerfen: {ids: [...]} (samt allem, was darauf aufbaut) oder
+        {id, paths: [...]} = einzelne Tracks eines "add"."""
+        payload = self._json_payload()
+        if payload is None:
+            return
+        # Waehrend ein Schritt laeuft, kann genau dieser Auftrag gerade nach Rekordbox gehen:
+        # verworfen hiesse dann "steht nirgends", obwohl er dort landet.
+        if not self._rekordbox_jobs_lock.acquire(blocking=False):
+            self._fail("Die Änderungen werden gerade übertragen. Bitte danach noch einmal versuchen.", 409)
+            return
+        try:
+            if payload.get("paths") is not None:
+                jobs = self._rekordbox_jobs(db_mod.rekordbox_job_drop_paths, int(payload["id"]),
+                                            [str(p) for p in payload["paths"]])
+            else:
+                jobs = self._rekordbox_jobs(db_mod.rekordbox_jobs_discard, [int(i) for i in payload["ids"]])
+        except (KeyError, TypeError, ValueError) as exc:
+            self._fail(f"Ungültige Anfrage: {exc}")
+            return
+        finally:
+            self._rekordbox_jobs_lock.release()
+        self._json({"ok": True, "jobs": jobs})
+
+    def _post_rekordbox_jobs_step(self) -> None:
+        """Uebertraegt den naechsten wartenden Auftrag (rbjobs.step()). Der Client ruft so
+        lange auf, bis nichts mehr wartet: jeder Schritt steht danach fest, und startet
+        Rekordbox zwischendurch, bleibt der Rest vorgemerkt."""
+        payload = self._json_payload()
+        if payload is None:
+            return
+        cfg = cfgmod.load()
+        session = str(payload.get("session") or "")
+        # Auftraege, die in diesem Lauf schon gescheitert sind (rbjobs.held()).
+        skip = {i for i in (payload.get("skip") or []) if isinstance(i, int)}
+
+        def write(fn):
+            with rekordbox_mod.backup_session(session), self._rekordbox_lock:
+                return fn()
+
+        # Zwei Fenster duerfen denselben Auftrag nicht gleichzeitig uebertragen. Kurz warten:
+        # auch das Verwerfen haelt die Sperre, aber nur fuer Millisekunden.
+        if not self._rekordbox_jobs_lock.acquire(timeout=0.5):
+            self._json({"ok": False, "error": "Die Änderungen werden gerade schon übertragen."}, 409)
+            return
+        try:
+            out = rbjobs_mod.step(
+                lambda: db_mod.connect(cfg), self.lock,
+                lambda paths, rows, pid: self._rekordbox_push(paths, rows, pid, session, cfg),
+                write, self._known_file, skip)
+        except rekordbox_mod.RekordboxRunning as exc:
+            self._json({"ok": False, "error": str(exc), "sticky": True}, 500)
+            return
+        except Exception as exc:                     # noqa: BLE001
+            errlog.quiet("server.rekordbox_jobs_step", exc)
+            self._fail(str(exc), 500)
+            return
+        finally:
+            self._rekordbox_jobs_lock.release()
+        job = out["job"]
+        if job and job["op"] != "add" and not out.get("failed"):
+            audit_log.log("rekordbox", "", f"Playlist {job['op']} (vorgemerkt): „{job['name'] or job['node_name']}\""
+                          + (f" entfallen: {out['dropped']}" if out.get("dropped") else ""))
+        self._json({"ok": True, **out, "jobs": self._rekordbox_jobs()})
 
     def _get_merge_dismissed(self) -> None:
         """Dauerhaft ausgeblendete Zusammenfuehrungs-Vorschlaege aller drei
@@ -4474,6 +4679,41 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"available": False, "retry": True})
             return
         self._json({"available": True, **extras})
+
+    # Anschluesse fuer BackupApi (backupapi.py).
+    def _scan_busy(self) -> bool:
+        # followup: die Nacharbeit (_after_scan()) schreibt noch in die Datenbank.
+        return SCAN.is_running() or bool(SCAN.state.get("followup"))
+
+    def _after_move(self, cfg: dict, remeasure: list[str]) -> None:
+        """Nach dem Umzug: bestaetigte andere Aufnahmen neu messen (migrate.build()), neue
+        Ordner beobachten, Liegengebliebenes pruefen, Auffaelligkeiten neu bewerten (das
+        Backup kann von einer aelteren Fassung stammen)."""
+        with self.lock:
+            self._rebuild(cfg)
+        helper = _Handler.__new__(_Handler)              # der Lauf ueberlebt die Anfrage
+
+        def resume() -> None:
+            if remeasure:
+                try:
+                    jobs.run_scan(cfg, paths=remeasure, force=True)
+                    with helper.lock:
+                        conn = db_mod.connect(cfg)
+                        try:
+                            rows = helper._compact_rows(conn, cfg, remeasure)
+                        finally:
+                            conn.close()
+                        helper._rebuild(cfg)
+                    NEW_FILES_RELINK.remeasured = tuple(remeasure)
+                    NEW_FILES_RELINK.publish([{"old": p, "new": p, "row": r}
+                                              for p, r in zip(remeasure, rows) if r])
+                except Exception as exc:                 # noqa: BLE001
+                    errlog.log("Umzug: andere Aufnahme neu messen", exc)
+            FSWATCH.refresh()
+            NEW_FILES.reconcile()
+            NEW_FILES_RELINK.kick()
+            _recheck_tags_if_new(cfg, 0)
+        threading.Thread(target=resume, name="fswatch-refresh", daemon=True).start()
 
     def _get_backups(self) -> None:
         cfg = cfgmod.load()
@@ -4987,6 +5227,16 @@ class _Handler(BaseHTTPRequestHandler):
         route = urlparse(self.path).path
         if not self._access_ok(route):
             return
+        if not route.startswith(_MOVE_ROUTES) and migrate.active():
+            # Umzugsmodus (migrate.py): nichts, was Pfade, Dateien, Music.app oder
+            # Rekordbox anfasst, solange die Datenbank noch zugeordnet wird.
+            self.close_connection = True        # Koerper ungelesen, siehe _guarded()
+            self._json({"ok": False, "moving": True, "error":
+                        "Es läuft gerade ein Umzug. Bitte ihn zuerst abschließen oder abbrechen "
+                        "(Einstellungen → Backup und Protokoll)."}, 409)
+            return
+        if self._backup_route(self._POST, route):
+            return
         if route == "/api/access-request":
             self._post_access_request()
         elif route == "/api/ignore":
@@ -5001,6 +5251,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._post_dup_dismiss_bulk()
         elif route == "/api/ignore-issues":
             self._post_ignore_issues()
+        elif route == "/api/comment-plan":
+            self._post_comment_plan()
         elif route == "/api/reveal":
             self._post_reveal()
         elif route == "/api/analyse":
@@ -5123,6 +5375,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._post_rekordbox_membership()
         elif route == "/api/rekordbox-sync":
             self._post_rekordbox_sync()
+        elif route == "/api/rekordbox-jobs":
+            self._post_rekordbox_jobs()
+        elif route == "/api/rekordbox-jobs-discard":
+            self._post_rekordbox_jobs_discard()
+        elif route == "/api/rekordbox-jobs-step":
+            self._post_rekordbox_jobs_step()
         elif route == "/api/rekordbox-pending-apply":
             self._post_rekordbox_pending_apply()
         elif route == "/api/rekordbox-tags-sync":
@@ -6018,7 +6276,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(404, str(exc).encode("utf-8"), "text/plain; charset=utf-8")
             return
         try:
-            mime = "audio/aiff" if path.lower().endswith(".aiff") else "audio/mpeg"
+            mime = _AUDIO_TYPES.get(Path(path).suffix.lower(), "application/octet-stream")
             # Name kommt aus Tags (freier Text): ASCII-Ersatz fuer alte
             # Browser plus RFC-5987-Form, ohne Zeichen fuer Header-Injection.
             safe = "".join(c for c in name if c not in ('\r', '\n', '"', "/", "\\"))
@@ -6119,7 +6377,9 @@ class _Handler(BaseHTTPRequestHandler):
         # Music.app: best effort -- scheitert nur dieser Teil, bleibt der Stem
         # trotzdem gespeichert (siehe _require_music zu diesem Muster).
         music = None
-        if cfg.get("external_music"):
+        if cfg.get("external_music") and not media.music_supports(final):
+            music = "unsupported"
+        elif cfg.get("external_music"):
             try:
                 loc = media.add_to_music_library([final])
                 MUSIC_INDEX.invalidate()  # Pfade in Music.app geaendert -> Index veraltet (_music_dates_checked())
@@ -6458,7 +6718,9 @@ class _Handler(BaseHTTPRequestHandler):
             src, ext_id = link["source"], link["ext_id"]
             try:
                 if src == "rekordbox":
-                    if rekordbox_mod.is_running() or rekordbox_mod.agent_running():
+                    # Wartet eine Kopie der Playlist, darf sie sich bis dahin nicht aendern.
+                    if (rekordbox_mod.is_running() or rekordbox_mod.agent_running()
+                            or rbjobs_mod.copy_waits(ext_id, self._rekordbox_jobs())):
                         status[src] = "pending"
                         continue
                     reads[src] = playlistsync.read_rekordbox(ext_id, resolve)
@@ -6562,19 +6824,34 @@ class _Handler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
 
-    def _rekordbox_write(self, fn) -> dict | None:
+    def _rekordbox_write(self, fn, session: str = "") -> dict | None:
         """Gemeinsamer Rahmen der Rekordbox-Bearbeitungen: eigener Lock (nicht
         self.lock, siehe Reihenfolge-Regel bei _rekordbox_lock), laufendes
         Rekordbox/Agent als bleibender Hinweis, alles andere als Fehler.
+        session: Token des Warteschlangen-Laufs im Client (rbEnqueue()), eine Sicherung
+        je Lauf statt je Auftrag (rekordbox.backup_session()).
         Liefert das Ergebnis oder None (Antwort ist dann schon gesendet)."""
         try:
-            with self._rekordbox_lock:
+            with rekordbox_mod.backup_session(session), self._rekordbox_lock:
                 return fn()
         except rekordbox_mod.RekordboxRunning as exc:
             self._json({"ok": False, "error": str(exc), "sticky": True}, 500)
         except Exception as exc:                     # noqa: BLE001
             self._fail(str(exc), 500)
         return None
+
+    def _rekordbox_write_list(self, pid: str, fn, session: str = "") -> dict | None:
+        """Wie _rekordbox_write() fuer den Inhalt einer Playlist (Entfernen, Umsortieren,
+        Wiederherstellen). Das laesst sich nicht vormerken und wird deshalb abgelehnt,
+        solange eine Kopie der Playlist wartet (rbjobs.copy_waits())."""
+        jobs = self._rekordbox_jobs()
+
+        def write():
+            if rbjobs_mod.copy_waits(pid, jobs):
+                raise ValueError("Eine Kopie dieser Playlist wartet noch auf die Übertragung. "
+                                 "Zuerst die vorgemerkten Änderungen übertragen oder verwerfen.")
+            return fn()
+        return self._rekordbox_write(write, session)
 
     def _json_payload(self) -> dict | None:
         try:
@@ -6599,8 +6876,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not pid or not entry_ids:
             self._fail("Keine Playlist oder keine Einträge angegeben")
             return
-        result = self._rekordbox_write(
-            lambda: rekordbox_mod.remove_entries_from_playlist(pid, entry_ids))
+        result = self._rekordbox_write_list(
+            pid, lambda: rekordbox_mod.remove_entries_from_playlist(pid, entry_ids),
+            str(payload.get("session") or ""))
         if result is None:
             return
         audit_log.log("rekordbox", "", f"{len(result['removed'])} aus „{result['playlist']}\" entfernt")
@@ -6618,8 +6896,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not pid or not ids:
             self._fail("Keine Playlist oder keine Einträge angegeben")
             return
-        result = self._rekordbox_write(
-            lambda: rekordbox_mod.restore_playlist_entries(pid, ids))
+        result = self._rekordbox_write_list(
+            pid, lambda: rekordbox_mod.restore_playlist_entries(pid, ids),
+            str(payload.get("session") or ""))
         if result is None:
             return
         audit_log.log("rekordbox", "", f"{len(result['restored'])} in „{result['playlist']}\" wiederhergestellt")
@@ -6627,7 +6906,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _post_rekordbox_playlist_edit(self) -> None:
         """Playlisten-Baum in Rekordbox bearbeiten: op "create" (name, parent_id,
-        folder), "rename" (id, name), "delete" (id, weich wie Rekordbox selbst, siehe
+        folder), "rename" (id, name), "duplicate" (id, name), "move" (id, parent_id,
+        before_id), "delete" (id, weich wie Rekordbox selbst, siehe
         rekordbox.delete_playlist()). Rekordbox muss geschlossen sein."""
         payload = self._json_payload()
         if payload is None:
@@ -6641,6 +6921,8 @@ class _Handler(BaseHTTPRequestHandler):
             fn = lambda: rekordbox_mod.create_playlist(name, parent, folder)   # noqa: E731
         elif op == "rename" and node_id:
             fn = lambda: rekordbox_mod.rename_playlist(node_id, name)          # noqa: E731
+        elif op == "duplicate" and node_id:
+            fn = lambda: rekordbox_mod.duplicate_playlist(node_id, name)       # noqa: E731
         elif op == "delete" and node_id:
             fn = lambda: rekordbox_mod.delete_playlist(node_id)                # noqa: E731
         elif op == "move" and node_id:
@@ -6650,10 +6932,10 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._fail("Ungültige Anfrage")
             return
-        if op in ("create", "rename") and not name:
+        if op in ("create", "rename", "duplicate") and not name:
             self._fail("Kein Name angegeben")
             return
-        result = self._rekordbox_write(fn)
+        result = self._rekordbox_write(fn, str(payload.get("session") or ""))
         if result is None:
             return
         audit_log.log("rekordbox", "", f"Playlist {op}: „{result.get('name') or name}\"")
@@ -6670,14 +6952,15 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _post_music_playlist_edit(self) -> None:
         """Playlisten-Baum in Music.app bearbeiten: op "create" (name, parent_id,
-        folder), "rename" (id, name), "delete" (id)."""
+        folder), "rename" (id, name), "duplicate" (id, name), "move" (id, parent_id),
+        "delete" (id)."""
         payload = self._json_payload()
         if payload is None or not self._require_music(cfgmod.load()):
             return
         op = str(payload.get("op") or "")
         node_id = str(payload.get("id") or "")
         name = str(payload.get("name") or "").strip()
-        if op in ("create", "rename") and not name:
+        if op in ("create", "rename", "duplicate") and not name:
             self._fail("Kein Name angegeben")
             return
         if op == "create":
@@ -6687,6 +6970,9 @@ class _Handler(BaseHTTPRequestHandler):
         elif op == "rename" and node_id:
             ok, _ = self._music_call(media.music_rename_playlist, node_id, name)
             result = {"id": node_id, "name": name}
+        elif op == "duplicate" and node_id:
+            ok, new_id = self._music_call(media.music_duplicate_playlist, node_id, name)
+            result = {"id": new_id, "name": name}
         elif op == "delete" and node_id:
             ok, _ = self._music_call(media.music_delete_playlist, node_id)
             result = {"id": node_id}
@@ -6758,7 +7044,8 @@ class _Handler(BaseHTTPRequestHandler):
         if not pid or not entry_ids:
             self._fail("Keine Playlist oder keine Einträge angegeben")
             return
-        result = self._rekordbox_write(lambda: rekordbox_mod.reorder_playlist(pid, entry_ids))
+        result = self._rekordbox_write_list(pid, lambda: rekordbox_mod.reorder_playlist(pid, entry_ids),
+                                            str(payload.get("session") or ""))
         if result is None:
             return
         audit_log.log("rekordbox", "", f"„{result['playlist']}\" umsortiert")
@@ -6823,7 +7110,13 @@ class _Handler(BaseHTTPRequestHandler):
     def _post_rekordbox_sync(self) -> None:
         """Voller Abgleich gegen Rekordbox' Sammlung -- ein Fehlschlag darf
         die bestehenden Haken nicht loeschen, der letzte bekannte Stand
-        bleibt stehen."""
+        bleibt stehen. "kept" = IDs, die ein Massenverlust stehen liess;
+        "confirmed_loss" = genau diese Zahl hat der Nutzer bestaetigt."""
+        try:
+            confirmed = int(json.loads(self._body(1_000) or b"{}").get("confirmed_loss") or 0)
+        except (ValueError, TypeError, AttributeError) as exc:
+            self._fail(f"Ungültige Anfrage: {exc}")
+            return
         try:
             present = rekordbox_mod.collection_ids()
         except Exception as exc:                     # noqa: BLE001
@@ -6832,11 +7125,12 @@ class _Handler(BaseHTTPRequestHandler):
         with self.lock:
             conn = db_mod.connect(cfgmod.load())
             try:
-                matched = db_mod.sync_rekordbox_presence(conn, present)
+                matched = db_mod.sync_rekordbox_presence(conn, present, confirmed)
+                kept = db_mod.rekordbox_kept_ids(conn, present)
                 total = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
             finally:
                 conn.close()
-        self._json({"ok": True, "matched": matched, "checked": total})
+        self._json({"ok": True, "matched": matched, "checked": total, "kept": kept})
 
     def _post_rekordbox_import(self) -> None:
         """Rekordbox' Beatgrid, Phrasen und Cues festhalten, gestueckelt (der Client ruft
@@ -7072,7 +7366,7 @@ class _Handler(BaseHTTPRequestHandler):
         Rekordbox Dutzende fehlende Dateien meldete."""
         try:
             stale = rekordbox_mod.stale_content_entries()
-            live = rekordbox_mod.collection_ids(cached=True) if stale else {}
+            live = rekordbox_mod.collection_ids() if stale else {}
         except Exception as exc:                     # noqa: BLE001
             self._fail(str(exc), 500)
             return
@@ -7594,7 +7888,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "cancelled": True})
             return
         try:
-            with self.lock:
+            with fullbackup.no_quit("backup"), self.lock:
                 path = backup_mod.create_backup(cfg, dest=dest)
         except Exception as exc:                     # noqa: BLE001
             self._fail(str(exc), 500)
@@ -7617,7 +7911,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "cancelled": True})
             return
         try:
-            with self.lock:
+            with fullbackup.no_quit("restore"), self.lock:
                 safety = backup_mod.restore_backup(chosen, cfg)
                 self._rebuild(cfg)
         except (FileNotFoundError, ValueError) as exc:
@@ -7817,8 +8111,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _post_convert(self) -> None:
         """
-        Wandelt Dateien in eines von zwei Zielformaten (MP3 320 kbit/s CBR
-        oder AIFF, siehe app/convert.py) -- der Knopf "Konverter" bei
+        Wandelt Dateien in ein Zielformat aus convert.TARGETS (MP3 320, AAC 256,
+        AIFF, WAV, FLAC, ALAC, siehe app/convert.py) -- der Knopf "Konverter" bei
         Mehrfachauswahl. Anders als /api/rewrite bleibt der Pfad NICHT
         gleich: die neue Datei traegt eine andere Endung, landet also unter
         einem neuen, kollisionsfreien Pfad.
@@ -7847,9 +8141,10 @@ class _Handler(BaseHTTPRequestHandler):
         Original dort bereits gefuehrt wurde -- bei 'ersetzen' wird ein
         vorher dort bekannter Track zusaetzlich entfernt (sonst bliebe eine
         Karteileiche auf die jetzt im Papierkorb liegende Datei zurueck),
-        bei 'behalten' ist es ein reiner Zusatz-Import. Einzige Ausnahme
-        davon wiederum: die Einzelpruefung (kein DB-Row, siehe unten) ruehrt
-        Music.app nie an.
+        bei 'behalten' ist es ein reiner Zusatz-Import. Ausnahmen davon
+        wiederum: die Einzelpruefung (kein DB-Row, siehe unten) ruehrt
+        Music.app nie an, und FLAC kennt Music.app nicht (media.music_supports())
+        -- dort wird nur der Eintrag des ersetzten Originals entfernt.
 
         Ein Track ohne DB-Zeile (Einzelpruefung) bekommt so oder so keine
         Datenbankbehandlung und keine Music.app-/Rekordbox-Anbindung -- nur
@@ -7979,7 +8274,8 @@ class _Handler(BaseHTTPRequestHandler):
                     if old_pids:
                         MUSIC_TAGS.forget(path)
                         _music_delete_keeping(old_pids, new_path)
-                    locations = media.add_to_music_library([new_path])
+                    in_music = media.music_supports(new_path)
+                    locations = media.add_to_music_library([new_path]) if in_music else []
                     MUSIC_INDEX.invalidate()  # Pfade in Music.app geaendert -> Index veraltet (_music_dates_checked())
                     final_path = locations[0] if locations and locations[0] else new_path
                     if final_path != new_path and os.path.isfile(final_path):
@@ -7994,13 +8290,17 @@ class _Handler(BaseHTTPRequestHandler):
                     with self.lock:
                         conn = db_mod.connect(cfg)
                         try:
-                            db_mod.mark_music_added(conn, [new_path])
+                            if in_music:
+                                db_mod.mark_music_added(conn, [new_path])
+                            else:
+                                # move_path() hat die Markierung des Originals mitgezogen.
+                                db_mod.set_music_added(conn, new_path, None)
                             # Zeile erst NACH mark_music_added() bauen: rows_to_payload()
                             # liest daraus im/da, nach da sortiert der Client.
                             entry["row"] = self._compact_row(conn, cfg, new_path)
                         finally:
                             conn.close()
-                    entry["music_relinked"] = True
+                    entry["music_relinked"] = in_music
                 except Exception as exc:                     # noqa: BLE001
                     entry["music_error"] = str(exc)
                 if music_find_error:
@@ -8379,6 +8679,8 @@ class _Handler(BaseHTTPRequestHandler):
             with self.lock:
                 conn = db_mod.connect(cfg)
                 try:
+                    commentfield_mod.remember_written(
+                        conn, cfg, {p: f["comment"] for p, f, _r, _i in written if "comment" in f})
                     for path, fields, _row, issues in written:
                         db_mod.update_tags(conn, path, fields)
                         db_mod.update_tag_issues(conn, path, issues)
@@ -8476,7 +8778,7 @@ class _Handler(BaseHTTPRequestHandler):
         (bpmkey_*) in die Datei schreiben -- fuer EINEN Pfad (der Client ruft je
         Datei einmal auf, nur so gibt es "x von y"). Wie _post_tags(): DB-Zeile
         optional, Einzelpruefungen haben keine (dann row=None, der Client baut
-        seine Zeile aus 'fields').
+        seine Zeile aus 'fields'). "parts": nur diese Teile ("bpm", "key").
 
         Messen (ffmpeg + libsonare, rund 2-4 s) laeuft AUSSERHALB von self.lock,
         der Lock umschliesst nur das DB-Update (siehe CLAUDE.md, Lock-Regel)."""
@@ -8494,7 +8796,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._reject_missing(path)
             return
 
-        cfg = cfgmod.load()
+        cfg = _only_parts(cfgmod.load(), payload, ("bpm", "key"))
         # Tempowechsel/Rampe im Beatgrid: ins BPM-Feld gehoert das am laengsten
         # vorkommende Tempo (Nutzervorgabe), nicht libsonares Messung ueber den
         # ganzen Track. Es kommt aus dem Grid und gilt deshalb auch bei Grid-Sperre.
@@ -8531,15 +8833,16 @@ class _Handler(BaseHTTPRequestHandler):
             errlog.log(f"BPM/Tonart {path}", exc)
             self._fail(f"Analyse fehlgeschlagen: {exc}", 500)
             return
-        # Energie der Genre-/Stimmungs-Analyse fuer den gemeinsamen Kommentar-
-        # Eintrag ("8A - 128 - E7") -- kurz unter Lock gelesen, wie jede DB-Arbeit.
+        existing = tags_mod.read_extra(path)
+        fields = bpmkey_mod.plan_fields(cfg, result, existing)
+        # Kommentar nach dem Muster, mit der Energie der Genre-/Stimmungs-Analyse.
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
-                energy = db_mod.genremood_energy(conn, path)
+                entry = commentfield_mod.after_analysis(conn, cfg, path, existing, fields,
+                                                        result["camelot"], result["bpm"])
             finally:
                 conn.close()
-        fields = bpmkey_mod.plan_fields(cfg, result, tags_mod.read_extra(path), energy)
         base = {"ok": True, "bpm": result["bpm"],
                 "key": tags_mod.key_file_value(result["camelot"], cfg),
                 "confidence": round(result["confidence"], 2)}
@@ -8571,6 +8874,8 @@ class _Handler(BaseHTTPRequestHandler):
                 db_mod.update_tags(conn, path, db_fields)
                 db_mod.update_tag_issues(conn, path, new_issues)
                 db_mod.refresh_stat(conn, path)
+                if "comment" in fields:
+                    commentfield_mod.remember(conn, path, entry)
                 compact = self._compact_rows(conn, cfg, [path])[0]
             finally:
                 conn.close()
@@ -8995,6 +9300,7 @@ class _Handler(BaseHTTPRequestHandler):
             bpms, tempo = db_mod.dj_edited_bpms(conn), db_mod.grid_tempo_map(conn)
             tempo_seq = db_mod.grid_tempo_seq_map(conn)
             tempo_main = db_mod.grid_tempo_main_map(conn)
+            grid_bpm = gridstore.fixed_tempos(conn, str(cfg.get("beatgrid_source") or "fallback"))
             rb_changed = db_mod.rb_snapshot_changed_map(conn)
             edited = db_mod.dj_track_edits(conn)
             rb_present = db_mod.rekordbox_paths(conn)
@@ -9045,7 +9351,7 @@ class _Handler(BaseHTTPRequestHandler):
             rb_diff[p] = [*rb_diff.get(p, []), *extra]
             if _tag_update_needed(fields):
                 rb_tag_fields[p] = [f for f in fields if f != "bpm_half"]
-        self._json({"bpms": bpms, "tempo": tempo, "tempo_seq": tempo_seq, "tempo_main": tempo_main,
+        self._json({"bpms": bpms, "tempo": tempo, "tempo_seq": tempo_seq, "tempo_main": tempo_main, "grid_bpm": grid_bpm,
                     "rb_diff": rb_diff, "rb_tag_fields": rb_tag_fields, "cue_counts": {p: list(n) for p, n in _cue_counts(cfg).items()},
                     "rb_compare": str(cfg.get("beatgrid_source") or "fallback") != "tracktab"})
 
@@ -9425,16 +9731,23 @@ class _Handler(BaseHTTPRequestHandler):
             return
         cfg = cfgmod.load()
         names = list(db_mod.DJ_TRACK_FIELDS)
-        items, skipped, errors = [], [], {}
+        # unchanged: Teil von skipped, in Rekordbox vorhanden, aber ohne etwas Eigenes in
+        # TrackTab. Der Client nennt damit den Grund statt nur "uebersprungen".
+        items, skipped, unchanged, errors = [], [], [], {}
         for p in paths:
             row = self._known_file(p)
             if row is None:
                 errors[p] = "Datei unbekannt oder nicht mehr vorhanden"
                 continue
             state = rekordbox_mod.track_state(p)
+            if not state.get("available"):
+                errors[p] = f"Rekordbox nicht lesbar: {state.get('error') or 'unbekannter Grund'}"[:300]
+                continue
             fields = self._dj_update_fields(p, names, state, cfg) if state.get("present") else []
             if not fields:
                 skipped.append(p)
+                if state.get("present"):
+                    unchanged.append(p)
                 continue
             try:
                 prep = self._dj_rb_prepare(p, "update", fields, row, cfg)
@@ -9467,7 +9780,7 @@ class _Handler(BaseHTTPRequestHandler):
         # Geschrieben, aber ohne Grid/Phrasen (kein bekannter Versatz, siehe _dj_rb_prepare()).
         partial = {p: res["skipped"] for p, res in result["results"].items()
                    if res.get("written") and res.get("skipped")}
-        self._json({"ok": True, "done": done, "skipped": skipped, "partial": partial,
+        self._json({"ok": True, "done": done, "skipped": skipped, "unchanged": unchanged, "partial": partial,
                     "errors": {**errors, **result["errors"]}, "stopped": result["stopped"]})
 
     def _dj_rb_prepare(self, path: str, action: str, names: list, row, cfg: dict,
@@ -9884,7 +10197,9 @@ class _Handler(BaseHTTPRequestHandler):
         immer in die Tabelle 'genremood' (sofern es eine DB-Zeile gibt), in
         die Datei nur nach den Einstellungen genremood_write_*. Einzel-
         pruefungen ohne DB-Zeile bekommen row=None und bauen ihre Zeile aus
-        'result'/'fields'.
+        'result'/'fields'. "parts": nur diese Teile ("genre", "mood") uebernehmen
+        und in die Datei schreiben; die Tabelle bekommt trotzdem alles Gemessene
+        (ein Modelllauf), sonst gaelte der Rest spaeter als schon analysiert.
 
         Messen (ffmpeg + onnxruntime, mehrere Sekunden) laeuft AUSSERHALB von
         self.lock, wie _post_bpmkey()."""
@@ -9906,7 +10221,7 @@ class _Handler(BaseHTTPRequestHandler):
         # Gemeinsames Laengenlimit beider Analysen.
         minutes = int(cfg.get("bpmkey_max_minutes") or 10)
         try:
-            result = genremood_mod.restrict(
+            measured = genremood_mod.restrict(
                 genremood_mod.analyse(path, minutes * 60), cfg)
         except genremood_mod.TooLongError:
             self._json({"ok": True, "status": "skipped", "reason": "too_long",
@@ -9917,6 +10232,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._fail(f"Analyse fehlgeschlagen: {exc}", 500)
             return
 
+        cfg = _only_parts(cfg, payload, ("genre", "mood"))
+        result = genremood_mod.restrict(measured, cfg)
         file_mood = tags_mod.read_mood(path)
         # Fremde Woerter im Mood-Feld werden vorher eigene Tags -- die Analyse
         # ueberschreibt sie so nie (db.adopt_mood_field_tags()).
@@ -9926,10 +10243,16 @@ class _Handler(BaseHTTPRequestHandler):
                 edited = db_mod.mood_edit(conn, path)
                 own_tags = (db_mod.adopt_mood_field_tags(conn, path, file_mood)
                             if genremood_mod.write_mode(cfg) != "no" else db_mod.user_tags_of(conn, path))
+                existing = tags_mod.read_extra(path)
+                # Ohne gemessene Stimmung bleibt das Mood-Feld, wie es ist: plan_fields() schriebe
+                # sonst nur die eigenen Tags und verwuerfe die Stimmungen daneben.
+                fields = {} if not cfg.get("measure_mood", True) else genremood_mod.plan_fields(
+                    cfg, result, existing, file_mood, edited, own_tags)
+                entry = commentfield_mod.after_analysis(conn, cfg, path, existing, fields,
+                                                        energy=result["energy"],
+                                                        moods=result["moods"] if cfg.get("measure_mood", True) else None)
             finally:
                 conn.close()
-        fields = genremood_mod.plan_fields(cfg, result, tags_mod.read_extra(path),
-                                           file_mood, edited, own_tags)
         new_issues = None
         if fields:
             try:
@@ -9949,8 +10272,8 @@ class _Handler(BaseHTTPRequestHandler):
                 # Auch ohne 'files'-Zeile (Einzelpruefung) ablegen: wird die
                 # Datei spaeter in die Bibliothek uebernommen, ist das
                 # Ergebnis dann schon da, ohne erneut zu messen.
-                db_mod.save_genremood(conn, path, result["genres"], result["moods"],
-                                      result["energy"], result["model"])
+                db_mod.save_genremood(conn, path, measured["genres"], measured["moods"],
+                                      measured["energy"], measured["model"])
                 compact = None
                 if row is not None:
                     if fields:
@@ -9959,6 +10282,8 @@ class _Handler(BaseHTTPRequestHandler):
                         db_mod.update_tags(conn, path, fields)
                         db_mod.update_tag_issues(conn, path, new_issues)
                         db_mod.refresh_stat(conn, path)
+                        if "comment" in fields:
+                            commentfield_mod.remember(conn, path, entry)
                     compact = self._compact_rows(conn, cfg, [path])[0]
             finally:
                 conn.close()
@@ -11131,8 +11456,23 @@ class _Handler(BaseHTTPRequestHandler):
         """
         Entfernt Datenbankeintraege zu geloeschten Dateien. Loescht selbst
         nichts auf der Platte — die Dateien sind bereits weg.
+
+        Sieht es nach einer nicht angeschlossenen Platte oder einem falschen Ordner
+        aus (jobs.prune_risk()), kommt erst eine Rueckfrage: 409 mit "confirm",
+        der Client wiederholt den Aufruf mit {"force": true}.
         """
         cfg = cfgmod.load()
+        if not self._args(1_000).get("force"):
+            conn = db_mod.connect(cfg)
+            try:
+                risk = jobs.prune_risk(conn, cfg)
+            finally:
+                conn.close()
+            if risk["risky"]:
+                self._json({"ok": False, "confirm": True, "count": len(risk["gone"]),
+                            "total": risk["total"], "offline": risk["offline"],
+                            "error": f"{len(risk['gone'])} von {risk['total']} Dateien fehlen."}, 409)
+                return
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
@@ -11219,8 +11559,19 @@ class _Handler(BaseHTTPRequestHandler):
             since_n = int(since) if since is not None else None
         except ValueError:
             since_n = None
+        relink = NEW_FILES_RELINK.since(since_n)
+        if since_n is None and NEW_FILES_RELINK.remeasured:
+            # Die Seite kann geladen worden sein, bevor diese Dateien gemessen waren.
+            # Zeilen frisch lesen: seither kann sich dort etwas geaendert haben.
+            paths = list(NEW_FILES_RELINK.remeasured)
+            conn = db_mod.connect(cfg)
+            try:
+                rows = self._compact_rows(conn, cfg, paths)
+            finally:
+                conn.close()
+            relink["relinked"] = [{"old": p, "new": p, "row": r} for p, r in zip(paths, rows) if r]
         self._json({"ok": True, "enabled": on, "watcher": FSWATCH.status(),
-                    **NEW_FILES.snapshot(), **NEW_FILES_RELINK.since(since_n)})
+                    **NEW_FILES.snapshot(), **relink})
 
     def _ingest_relink(self, cfg: dict, pool: list[str]) -> list[dict]:
         """Neue Dateien, die in Wahrheit verschoben/umbenannt sind (eine Zeile
@@ -11579,7 +11930,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
-        if op not in ("create", "update", "move", "delete", "reorder", "lock"):
+        if op not in ("create", "update", "move", "delete", "reorder", "lock", "duplicate"):
             self._fail("Unbekannte Aktion")
             return
 
@@ -11799,6 +12150,20 @@ class _Handler(BaseHTTPRequestHandler):
         if current.get("locked"):
             raise ValueError("Diese Liste ist gesperrt. Zum Ändern zuerst entsperren.")
         self._check_parent_unlocked(conn, current.get("parent_id"))
+
+        if op == "duplicate":
+            # Ordner samt Unterordnern und Listen; einzelne Listen kopiert der
+            # Client ueber 'create' (duplicateNodeItem()).
+            if current["kind"] != "folder":
+                raise ValueError("Nur Ordner lassen sich so duplizieren.")
+            name = str(payload.get("name") or "").strip()[:80]
+            if not name:
+                raise ValueError("Die Liste braucht einen Namen.")
+            raw = payload.get("names")
+            names = {str(k): str(v).strip()[:80] for k, v in raw.items()} if isinstance(raw, dict) else {}
+            ids = db_mod.duplicate_playlist_tree(
+                conn, node_id, name, lambda: "pl" + uuid.uuid4().hex[:10], names)
+            return {"node": db_mod.playlist_by_id(conn, ids[node_id]), "ids": ids}
 
         if op == "delete":
             for nid in db_mod.playlist_descendants(conn, node_id):
@@ -12114,7 +12479,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         Ein laufender Scan wird nicht stillschweigend abgeschnitten: dann
         erst nach ausdruecklicher Bestaetigung (force), sonst 409, damit der
-        Client nachfragen kann.
+        Client nachfragen kann. Backup und Wiederherstellung halten das Beenden
+        ganz auf, auch mit force (Nutzervorgabe): erst fertig oder abgebrochen.
         """
         try:
             payload = json.loads(self._body(10_000).decode("utf-8"))
@@ -12122,6 +12488,11 @@ class _Handler(BaseHTTPRequestHandler):
             payload = {}                       # leerer Body ist erlaubt
         force = bool(payload.get("force")) if isinstance(payload, dict) else False
 
+        blocker = fullbackup.quit_blocker()              # vor dem Scan: der liefe sonst schon aus
+        if blocker:
+            self._json({"ok": False, "blocked": blocker["kind"], "cancellable": blocker["cancellable"],
+                        "error": QUIT_BLOCKED[blocker["kind"]]}, 409)
+            return
         if SCAN.is_running():
             if not force:
                 self._json({"ok": False, "scan_running": True,
@@ -12156,6 +12527,13 @@ class _Handler(BaseHTTPRequestHandler):
             payload = {}
         if SCAN.is_running():
             self._fail("Es läuft bereits ein Scan", 409)
+            return
+        if fullbackup.JOB.is_running() and fullbackup.JOB.state.get("kind") in ("backup", "once", "migrate"):
+            # "migrate": der Umzugsmodus gilt erst, wenn das Backup ausgepackt ist. Ein bis
+            # dahin gestarteter Scan schriebe spaeter in die ausgetauschte Datenbank.
+            self._fail("Es läuft gerade ein komplettes Backup. Bitte danach scannen."
+                       if fullbackup.JOB.state["kind"] != "migrate" else
+                       "Es wird gerade ein Backup eingelesen. Bitte danach scannen.", 409)
             return
 
         cfg = cfgmod.load()
@@ -12347,7 +12725,7 @@ def serve(console, port: int = 8756, open_browser: bool = True) -> int:
     _Handler.report_path = report
 
     try:
-        httpd = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
+        httpd = _Server(("127.0.0.1", port), _Handler)
     except OSError as exc:
         console.print(f"[red]Port {port} ist belegt[/red] ({exc}). "
                       f"Anderen Port wählen: --port {port + 1}")
@@ -12370,6 +12748,8 @@ def serve(console, port: int = 8756, open_browser: bool = True) -> int:
     threading.Thread(target=_start_fswatch, args=(cfg,),
                      name="fswatch-start", daemon=True).start()
 
+    fullbackup.SCHEDULER.start(lambda: SCAN.is_running() or migrate.active())
+
     url = f"http://127.0.0.1:{port}/tracktab.html"
     console.print(f"[bold green]Report läuft:[/bold green] {url}")
     console.print("[dim]Ausgeblendete Tracks werden in der Datenbank gespeichert "
@@ -12380,13 +12760,29 @@ def serve(console, port: int = 8756, open_browser: bool = True) -> int:
         access_mod.open_browser(url, media.browser_path(cfg))
 
     _HTTPD = httpd
+    warned = None                    # Lauf, vor dessen Abbruch schon gewarnt wurde
     try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        console.print("\n[yellow]Server beendet.[/yellow]")
+        while True:
+            try:
+                httpd.serve_forever()
+                break
+            except KeyboardInterrupt:
+                blocker = fullbackup.quit_blocker()
+                if blocker and not (blocker["cancellable"] and blocker["run"] == warned):
+                    warned = blocker["run"]
+                    console.print(f"\n[yellow]{QUIT_BLOCKED[blocker['kind']]}[/yellow] " + (
+                        "TrackTab läuft weiter, bis es fertig ist. Noch einmal Strg+C bricht es ab "
+                        "und beendet TrackTab." if blocker["cancellable"] else
+                        "Bitte warten, dann noch einmal Strg+C."))
+                    continue
+                console.print("\n[yellow]Server beendet.[/yellow]")
+                break
     finally:
         _HTTPD = None
         httpd.server_close()
+        # Was hier noch laeuft, wird abgebrochen: Pruefen und Vergleichen, ein Backup nur nach
+        # zweimal Strg+C. Halbfertiges raeumt der naechste Lauf weg, die Musik macht dort weiter.
+        fullbackup.SCHEDULER.stop()
         # Beobachter zuerst: er schreibt beim Anhalten die Nummer der letzten
         # weitergegebenen Meldung, der naechste Start holt ab dort nach.
         try:

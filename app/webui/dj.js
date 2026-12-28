@@ -934,6 +934,8 @@ function djRestoreRowCells(ed) {
 // zum Beatgrid passt. Nur, wenn sich etwas geaendert hat. Liefert ein Promise (fertig,
 // wenn der Server es hat), Fehler werden geschluckt.
 function djStoreTempo(ed) {
+  // Festes Tempo fuer die Pruefung "BPM gegen Beatgrid" (bpmCheck()), wie gridstore.fixed_tempos().
+  if (ed.loaded) ed.r.gridBpm = ed.tempoMain && ed.tempoSeq && ed.tempoSeq.length < 2 ? Math.round(ed.tempoMain * 100) / 100 : null;
   if (!ed.loaded || (String(ed.tempoSpan) === String(ed.r.gridTempo) && String(ed.tempoSeq) === String(ed.r.gridSeq)
     && (ed.tempoMain || null) === (ed.r.gridMain || null))) return;
   ed.r.gridTempo = ed.tempoSpan;
@@ -3428,13 +3430,13 @@ function djRenderRekordbox(ed) {
   box.hidden = false;
   if (!rb.present) {
     box.innerHTML = `<div class="dj-rbstate">${esc(t("dj.rb_not_in_collection"))}</div>
-      <button class="dj-rbbtn" data-dj="rbadd" title="${esc(t("dj.rb_add_title"))}">${djIcon("plus")} ${esc(t("dj.rb_add"))}</button>`;
+      <button class="dj-rbbtn" data-dj="rbadd"${rbLockAttr(t("dj.rb_add"))} title="${esc(t("dj.rb_add_title"))}">${djIcon("plus")} ${esc(t("dj.rb_add"))}</button>`;
   } else {
     box.innerHTML = `<div class="dj-rbstate${rb.pending.length ? " warn" : ""}">${esc(rb.pending.length
         ? t("dj.rb_pending", {fields: names(rb.pending)}) : t("dj.rb_in_sync"))}</div>
       <div class="dj-rbbtns">
         <button class="dj-rbbtn" data-dj="rbload" title="${esc(t("dj.rb_load_title"))}">${djIcon("download")} ${esc(t("dj.rb_load"))}</button>
-        <button class="dj-rbbtn" data-dj="rbupdate" title="${esc(t("dj.rb_update_title"))}">${djIcon("upload")} ${esc(t("dj.rb_update"))}</button>
+        <button class="dj-rbbtn" data-dj="rbupdate"${rbLockAttr(t("dj.rb_update"))} title="${esc(t("dj.rb_update_title"))}">${djIcon("upload")} ${esc(t("dj.rb_update"))}</button>
       </div>`;
   }
   // Es laeuft immer nur eine Vorschau: solange die von Auto Cue offen ist, wartet dieser Hinweis.
@@ -4459,8 +4461,8 @@ async function djBulkRekordbox(rows, action) {
   await djRekordboxRun(todo, action);
 }
 
-// Kern der Sammelaktion ohne Rueckfrage, auch fuer das Uebertragen auf eine
-// Rekordbox-Playlist (addToRekordboxPlaylist(), angehakte vorhandene Tracks).
+// Kern der Sammelaktion ohne Rueckfrage, auch fuer "Mit TrackTab abgleichen" einer
+// Rekordbox-Playlist (pushRekordboxPlaylist()).
 // Ein Token je Nutzeraktion: der Server sichert die master.db dann nur einmal
 // (rekordbox.backup_session()), auch ueber mehrere Anfragen hinweg.
 function rbSessionToken() {

@@ -3,6 +3,58 @@
 Alle nennenswerten Änderungen an TrackTab werden hier festgehalten.
 Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) (Added/Changed/Fixed).
 
+## [2.6.0] - 2026-12-28
+
+### Added
+- Einstellungen → Shops: Die Reihenfolge der Such-Icons lässt sich festlegen, durch Ziehen am Griff vor dem Shop.
+- Komplettes Backup: Sichert TrackTab, auf Wunsch auch Rekordbox und die Musikordner, in einen Ordner deiner Wahl, auch auf eine externe Platte. Backup-Pläne sichern täglich, wöchentlich, monatlich oder von Hand, solange TrackTab läuft, auf Wunsch mehrere Platten mit eigenem Umfang und Rhythmus. Jeder Plan zeigt sein letztes Backup. „Einmaliges Backup …“ legt unabhängig davon ein ganz neues an. Jeder Stand wird nach dem Sichern geprüft; Folgebackups kopieren nur neue und geänderte Musik. Das Backup ist nicht verschlüsselt. Zu finden unter Einstellungen → Backup und Protokoll.
+- Umzug auf einen neuen Mac: „Backup einlesen / Umzug …“ holt TrackTab aus einem Backup zurück, auch mit anderem Benutzerkonto oder Musikordner. TrackTab sucht zu jedem Track die Datei, auch wenn sie umbenannt oder verschoben wurde, unsichere Fälle entscheidest du. Bis zum Übernehmen ändert sich nichts. Danach lassen sich die Dateipfade in Rekordbox korrigieren. Getestet mit Rekordbox 7.3.0.
+- Backups enthalten jetzt die TrackTab-Version. Stammt eines aus einer neueren Version, lehnt TrackTab es beim Einlesen und Wiederherstellen ab, statt Daten zu verlieren. Ist das installierte Rekordbox älter als das im Backup, steht das schon bei der Auswahl.
+- „Mit Rekordbox vergleichen“ zeigt, was sich seit einem Backup in Rekordbox geändert hat: Tracks, Playlisten, Cues, Beatgrids und My Tags.
+- Rekordbox ist geöffnet: Tracks in Playlisten ziehen sowie Playlisten anlegen, duplizieren, verschieben und umbenennen geht jetzt trotzdem. TrackTab merkt die Änderungen vor, auch über das Beenden hinaus, und überträgt sie nach dem Schließen von Rekordbox, wenn du es auslöst. Jede Vormerkung lässt sich einzeln verwerfen. Was nur bei geschlossenem Rekordbox geht, trägt ein Schloss und nennt beim Überfahren den Grund. Am Rekordbox-Ast steht solange „geöffnet“.
+- Playlisten in Rekordbox und Music.app lassen sich duplizieren, in Rekordbox auch Smart Playlists und ganze Ordner („Mit Inhalt duplizieren“).
+- Playlist-Generator: Unter „Wunschzeit (Min.)“ trägst du ein, wie lange das Set dauern soll. Füllen und Neu würfeln bestimmen die Slotzahl dann selbst, mit rund 10 % mehr Spielzeit zur Auswahl.
+- Playlist-Generator: Neue Tonart-Stufe „Harmonic Mixing (mit Sprüngen)“. Zu den sicher passenden Tonarten kommen vereinzelt Sprünge (Energy Boost +2, Dramatischer Wechsel −5, selten Überraschung −3), vor allem bei steigender Energiekurve. Ein Hinweis in der Slot-Liste markiert sie.
+- Playlist-Generator: BPM-Abstand auch ±5 und ±7.
+- Ordner in TrackTab lassen sich über „Mit Inhalt duplizieren“ kopieren, samt Unterordnern, Playlisten und Tracks.
+- Vorhandene komplette Backups lassen sich in den Einstellungen einzeln löschen.
+- Während ein Backup oder eine Wiederherstellung läuft, lässt sich TrackTab nicht beenden, erst wenn der Lauf fertig ist oder du ihn abbrichst.
+- Konverter: WAV, FLAC und ALAC als neue Zielformate, verlustfrei und nur aus verlustfreien Dateien. Unter Einstellungen → Dateien und Kommentar → „Format konvertieren“ wählst du, welche Formate der Dialog anbietet (ALAC ist zunächst aus). FLAC kommt nicht in die Music-Bibliothek, weil Music.app es nicht kann.
+- Ersetzungsregeln: Neue Option „Nur ganze Zusätze“. Sie entfernt Klammern nur, wenn sie ganz aus Suchbegriffen bestehen.
+- Ersetzungsregeln können einen Titel bekommen. Er steht in der Regelliste, unter Auffälligkeiten und im Dialog; ohne Titel erscheinen wie bisher die Suchbegriffe. Auch die mitgelieferten Regeln lassen sich umbenennen.
+- Terminal: `backup full [--plan NAME] [--music]` erstellt ein komplettes Backup, `backup check <Ordner>` prüft eines.
+- Auffälligkeiten: TrackTab vergleicht BPM-Feld und Tempo im Kommentar mit dem Beatgrid. Weicht eines der drei ab, behebt es der Quick Fix. Steht nur das Beatgrid allein, kannst du die Tracks in einer Vorschau einzeln prüfen.
+- Kommentar-Feld nach Muster: Unter Einstellungen → Dateien und Kommentar legst du fest, was TrackTab in den Kommentar schreibt, z. B. `{key} - {bpm} - {energy} - {comment}`. Fehlende Werte werden ergänzt, sobald sie da sind, eigener Text bleibt stehen. Markierungen wie `---MIXTAPE` rührt TrackTab nicht an. Unter „Auffälligkeiten“ ergänzt du die ganze Bibliothek mit Vorschau und nimmst einzelne Tracks aus.
+
+### Changed
+- Einstellungen übersichtlicher: Die Erklärungen zu den Feldern stehen hinter einem ? am Namen – Überfahren zeigt sie als Tooltip, ein Klick groß in einem eigenen Fenster. Das gilt auch für die Erklärungen zu „Datenbank-Backups“ und „Änderungsprotokoll“. Die Programmauswahl (Browser, Music.app, Rekordbox usw.) steht rechts neben dem Namen. „Neue Dateien in den Ordnern erkennen“ heißt jetzt „Ordner automatisch überwachen“ und steht direkt unter den Ordnern.
+- „Ordner überspringen“ ist eine Liste wie die Bibliotheksordner: Ordner lassen sich auswählen (gilt nur für genau diesen Ordner) oder per Name eintragen (gilt für jeden Ordner dieses Namens).
+- Rekordbox-Playlisten: Änderungen laufen im Hintergrund, du kannst sofort weitermachen. Jede steht gleich im Baum, die Zahl neben „Rekordbox“ zeigt, wie viele noch offen sind. Beim Beenden fragt TrackTab nach, solange noch geschrieben wird.
+- Tracks auf eine Rekordbox-Playlist ziehen: Tracks, die Rekordbox schon kennt, werden ohne Rückfrage nur eingetragen. Ihr Beatgrid, ihre Phrasen und Cues überträgst du über „Mit TrackTab abgleichen …“ im Menü der Playlist. Rote Meldungen heißen jetzt immer, dass ein Track nicht in der Playlist ist, mit Grund unter „Details“.
+- Playlist-Generator: Die Tonart-Stufen heißen „Egal“, „Ähnliche Tonarten“ und „Nur sicher passende“ (bisher „Beliebig“, „Locker“, „Streng“). Darunter steht, welche Tonarten nach 8A erlaubt sind. Belegte Slots, Ziel, volle und halbe Zeit stehen in eigenen Boxen.
+- Playlist-Generator: „Füllen“, „Neu würfeln“ und „Leeren“ stehen jetzt zwischen Energiekurve und Slots und bleiben beim Scrollen immer sichtbar. Beschriftungen stehen nicht mehr in Großbuchstaben.
+- Tonart-Erkennung genauer: An 400 Tracks stimmen 72 % exakt mit Mixed In Key überein, vorher 65 %. Schon gemessene Tracks behalten ihren Wert bis zur nächsten Messung.
+- „Datei fehlt“ aufräumen: Fehlen auffällig viele Dateien oder ist ein ganzer Musikordner nicht erreichbar, fragt TrackTab vorher nach.
+- Mit Rekordbox abgleichen: Fehlen auf einmal auffällig viele bekannte Tracks, fragt TrackTab nach, bevor es ihre Zuordnung entfernt.
+- Titel-Bereinigung: Promo-Wörter, Video- und Download-Zusätze und Unterstriche sind jetzt mitgelieferte Ersetzungsregeln, die du wie eigene ergänzen, abschalten oder löschen kannst. Geänderte Wortlisten und Schalter werden übernommen. Ein einzelnes „- Video“ oder „- Audio“ am Titelende bleibt jetzt stehen.
+- Stems haben immer das Format des Originals: AAC ergibt AAC, WAV ergibt WAV, FLAC ergibt FLAC, ALAC ergibt ALAC. Bisher entstand MP3 oder AIFF. Stems aus AAC-Tracks lassen sich damit auch in Rekordbox übernehmen.
+- Einstellungen: Zusammengehörige Felder stehen in einer Box unter ihrem Schalter, zum Beispiel „Mindest-Cutoff“ unter „Qualitätsprüfung beim Import“. „Komplettes Backup“ ist in „Backup-Pläne“, „Backups“ und „Wiederherstellen und umziehen“ gegliedert.
+- Einstellungen → BPM, Tonart und Genre: Tonart, BPM, Genre sowie Stimmung & Energie haben je einen eigenen Abschnitt mit allem, was dazugehört. Neue Einzelprüfungen lassen sich je Wert automatisch messen, zum Beispiel nur die Tonart. Deine bisherige Auswahl wird übernommen.
+- Einstellungen → Darstellung: „Sprache & Schrift“, „Design“ und „Verhalten“ sind getrennte Abschnitte.
+- Einstellungen neu gegliedert: 15 Seiten in den Gruppen „Allgemein“, „Musikdateien“, „DJ“, „Analyse“ und „Verbindungen“. „Bibliothek“ und „Darstellung und Suche“ sind jetzt getrennt, ebenso „Dateien und Kommentar“ und „Titel bereinigen“. Die Slot-Belegung von Auto Cue hat die eigene Seite „Cue-Belegung“, und „Messwerte“ heißt jetzt „Qualitätsprüfung“.
+- Die Auswahl „In Kommentar-Feld schreiben“ ist im neuen Kommentar-Muster aufgegangen, deine Einstellung wird übernommen. „Überschreiben“ behält eigenen Text jetzt, statt ihn zu löschen, und `Energy 7` von Mixed In Key entfällt aus dem Kommentar.
+- Backups brauchen weniger Platz: Von der TrackTab- und der Rekordbox-Datenbank bleiben jetzt je die letzten 3 Backups und zusätzlich je eines der letzten 3 Tage (bisher 10 und 7 Tage bzw. 3 und 5 Tage). Ältere werden beim nächsten Backup entfernt. Nur zum Lesen sichert TrackTab die Rekordbox-Datenbank höchstens einmal am Tag. Vom kompletten Backup bleiben als Vorgabe 3 Stände.
+- Mitgelieferte Programme und Bibliotheken aktualisiert, darunter FFmpeg 9.1, LAME 4.1 und libsonare 2.1.0.
+- TrackTab braucht deutlich weniger Arbeitsspeicher und gibt ihn nach dem Messen wieder frei. Gemessen: nach der Phrasen-Analyse von 5 Tracks 0,2 statt 1,5 GB, nach dem Aufklappen von 14 langen Mixen 0,1 statt 1,8 GB. Die Ergebnisse bleiben gleich.
+
+### Fixed
+- Kommentar: Bei Dateien mit mehreren Kommentarfeldern las TrackTab manchmal das falsche und zeigte etwa `0` statt `---MIXTAPE`. Betroffene Tracks liest TrackTab nach dem Update einmal neu ein. Beim Speichern eines Kommentars bleiben außerdem die iTunes-Angaben zu Lautstärke und lückenloser Wiedergabe erhalten.
+- Rekordbox: Die Liste „CUE-Analyse Wiedergabeliste“, die Rekordbox für sich selbst führt und in seinem Baum nicht zeigt, erscheint nicht mehr unter den Playlisten.
+- Rekordbox: Beim Ersetzen einer Datei durch eine andere Pressung und beim Zusammenführen doppelter Einträge konnten Cues und Beatgrid um einen Schlag verschoben landen, wenn der Track stark aus Loops besteht. TrackTab misst den Versatz jetzt über den ganzen Track.
+- Rekordbox: Der Sammel-Abgleich nennt jetzt den Grund, wenn sich ein Track in Rekordbox nicht lesen ließ, statt ihn nur als übersprungen zu zählen.
+- Cover: Direkt nach dem Start fehlten manche Cover, wenn viele gleichzeitig geladen wurden, obwohl sie in der Datei stehen.
+- Bei sehr vielen gleichzeitigen Anfragen (mehrere Fenster, viele Cover) wurden einzelne Verbindungen abgewiesen.
+
 ## [2.5.0] - 2026-12-24
 
 ### Added
@@ -731,7 +783,7 @@ Erste Ausgabe.
 - Markierungstabellen werden einmal je Aufruf gelesen statt je Ausgabezeile (bei 50 importierten Tracks vorher über 800.000 gelesene Zeilen).
 - Drag & Drop schreibt blockweise in die temporäre Datei statt den gesamten Inhalt in den Arbeitsspeicher zu laden.
 
-### Sicherheit
+### Security
 - Herkunftsprüfung des lokalen Servers gegen Rechnername **und** tatsächlich gebundenen Port — eine andere Seite auf `127.0.0.1` gilt damit nicht als die eigene Oberfläche (Schutz gegen CSRF und DNS-Rebinding).
 - Dateizugriffe gegen die Datenbank und zusätzlich gegen eine feste Liste bekannter Audio-Endungen geprüft (`config.AUDIO_EXTENSIONS`). Freigaben aus der nativen Dateiauswahl verfallen nach 12 Stunden ohne Benutzung und sind gedeckelt.
 - Beim Setzen eines Covers entscheiden die Kopfbytes über den geschriebenen Bildtyp, nicht der mitgeschickte `Content-Type`. Ausgelieferte Cover-Typen stammen aus einer festen Liste (kein SVG).

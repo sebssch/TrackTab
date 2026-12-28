@@ -1945,8 +1945,8 @@ const isFixable = r => (r.v === "FAKE" || r.v === "VERDAECHTIG") && r.mk > 0 &&
 const AUTO_FIXABLE_TAG_ISSUE_CODES = new Set([
   "control_chars", "leading_trailing_ws", "id3_v1_only", "id3_v22",
   "unresolved_genre_code", "duplicate_frames", "nfc_nfd_mismatch",
-  "oversized_cover", "tempo_change_title", "key_notation",
-  "web_junk", "video_words", "underscore_spaces",
+  "oversized_cover", "tempo_change_title", "key_notation", "bpm_grid",
+  "web_junk", "multi_spaces",
 ]);
 // Tempowechsel im Beatgrid, der nicht im Titel steht. Kommt nicht aus der Datei wie die
 // uebrigen Auffaelligkeiten, sondern aus der gemerkten Tempo-Folge (r.gridSeq), die der
@@ -2057,6 +2057,68 @@ function tempoEnds(r) {
 // (taganomaly.py), sondern aus keyNeedsSync() -- dieselbe Regel wie das
 // Notenschluessel-Symbol, behoben ueber denselben Weg (/api/tags mit key).
 const keyIssueOf = r => keyNeedsSync(r) ? {code: "key_notation", field: "key"} : null;
+
+// ── BPM gegen Beatgrid ───────────────────────────────────────────────────
+// Beatgrid (r.gridBpm, nur festes Tempo, gridstore.fixed_tempos()), BPM-Feld und das Tempo im
+// Kommentar sollen bis auf Rundung gleich sein (Nutzervorgabe). Automatisch behoben wird nur,
+// wenn das Grid einen zweiten Zeugen hat: Kommentar gleich -> Feld falsch, Feld gleich ->
+// Kommentar falsch (Code "bpm_grid"). Steht das Grid allein, kann auch das Grid falsch sein
+// oder halbes/doppeltes Tempo gewollt: "bpm_grid_check", nur von Hand.
+const BPM_GRID_TOLERANCE = 0.6;
+// Eigener Eintrag im Kommentar ("8A - 128 - E7") am Anfang oder Ende, dieselben Teile wie
+// tags._token_kind()/_split_own_entry().
+const COMMENT_SEP = " - ";
+const COMMENT_KEY_RE = /^(?:0?(?:[1-9]|1[0-2])\s*[abdm]|[a-g]\s*[#♯b♭]?\s*(?:m|min|minor|moll|maj|major|dur)?)$/i;
+const COMMENT_TEMPO_RE = /^\d{2,3}(?:[.,]\d)?$/;
+function commentTokenKind(token) {
+  const s = token.trim();
+  if (/^E(?:10|[1-9])$/.test(s)) return "energy";
+  if (COMMENT_KEY_RE.test(s)) return "key";
+  const v = COMMENT_TEMPO_RE.test(s) ? parseFloat(s.replace(",", ".")) : 0;
+  return v >= 40 && v <= 250 ? "bpm" : "";
+}
+// -> {bpm, tokens, at, sure} oder null: kein Tempo im Eintrag oder mehrere ("12A - 128 - 110").
+// Eine Zahl neben eigenem Text ("Top - 100") ist nur dann ein Tempo, wenn Tonart oder Energie
+// direkt dabeistehen. Besteht der ganze Kommentar aus ihr, ist sie es vermutlich (sure = false).
+function commentTempo(comment) {
+  const tokens = String(comment || "").split(COMMENT_SEP), kinds = tokens.map(commentTokenKind);
+  const gap = kinds.indexOf(""), last = kinds.lastIndexOf("");
+  const runs = gap < 0 ? [[0, kinds.length]] : [[0, gap], [last + 1, kinds.length]];
+  const hits = [];
+  let sure = false;
+  for (const [from, to] of runs) {
+    const run = kinds.slice(from, to), known = run.some(k => k === "key" || k === "energy");
+    if (!known && gap >= 0) continue;
+    run.forEach((k, i) => { if (k === "bpm") { hits.push(from + i); sure = known; } });
+  }
+  if (hits.length !== 1) return null;
+  return {bpm: parseFloat(tokens[hits[0]].replace(",", ".")), tokens, at: hits[0], sure};
+}
+const commentWithTempo = (comment, bpm) => {
+  const c = commentTempo(comment);
+  return c ? c.tokens.map((x, i) => i === c.at ? String(bpm) : x).join(COMMENT_SEP) : comment || "";
+};
+// Mixtapes und DJ-Sets (Markierung "---MIXTAPE" im Kommentar in jeder Schreibweise, sonst das
+// Genre) haben kein einzelnes Tempo und werden nicht gemeldet (Nutzervorgabe).
+const isMixtape = r => /^\s*-+\s*mixtape\b/i.test(r.cm || "") || /^\s*mixtapes?\s*$/i.test(r.ge || "");
+// -> {grid, want, file, comment, fileOff, commentOff, auto} oder null (alles stimmt bzw. nicht pruefbar).
+function bpmCheck(r) {
+  const grid = r.gridBpm;
+  if (!grid || r.ext || isMixtape(r) || hasTempoChange(r)) return null;
+  const c = commentTempo(r.cm), file = r.bp || 0;
+  const off = v => Math.abs(v - grid) > BPM_GRID_TOLERANCE;
+  const fileOff = off(file), commentOff = !!c && off(c.bpm);
+  if (!fileOff && !commentOff) return null;
+  return {grid, want: Math.round(grid), file, comment: c ? c.bpm : 0, fileOff, commentOff,
+          auto: fileOff ? !!c && !commentOff : c.sure};
+}
+function bpmIssueOf(r) {
+  const c = bpmCheck(r);
+  if (!c) return null;
+  const fmt = v => v ? String(Math.round(v * 100) / 100).replace(".", ",") : t("tagissue.bpm_none");
+  return {code: c.auto ? "bpm_grid" : "bpm_grid_check", field: c.fileOff ? "bpm" : "comment",
+          detail: t("tagissue.bpm_detail", {grid: fmt(c.grid), file: fmt(c.file), comment: fmt(c.comment)})};
+}
 // Dasselbe Cover (r.ch, Hash der Bilddaten) bei mehreren VERSCHIEDENEN Alben: fast immer ein
 // falsch eingebettetes Bild. Mehrere Tracks desselben Albums mit gleichem Cover sind der
 // Normalfall und zaehlen nie. Album wie in Music.app (albumIdentityKey()): Album + Albumkuenstler
@@ -2185,8 +2247,8 @@ const isAutoFixIssue = i => isAutoFixCode(i.code) || (ALBUM_COVER_CODES.has(i.co
 const isDropRow = r => !!r && r._id !== undefined;
 const DROP_ISSUE_CODES = new Set([
   "control_chars", "leading_trailing_ws", "nfc_nfd_mismatch", "duplicate_frames",
-  "unresolved_genre_code", "id3_v1_only", "id3_v22", "web_junk", "video_words",
-  "underscore_spaces", "key_notation",
+  "unresolved_genre_code", "id3_v1_only", "id3_v22", "web_junk",
+  "multi_spaces", "key_notation",
 ]);
 // Schaltbare Bereinigungen, die in der Bibliothek "von Hand" sind: in den Einzelpruefungen per
 // Vorschlag (issue.suggestion aus taganomaly._check_cleanup()) behebbar, siehe dropCleanValue().
@@ -2197,7 +2259,7 @@ const isRowAutoFix = (r, i) => isAutoFixIssue(i) || (isDropRow(r) && DROP_SUGGES
 const rowIssuesAll = r => {
   // "Kein Cover" aus einem aelteren Scan ueberstimmt nie ein inzwischen gesetztes Cover (r.cv):
   // der Server gleicht tag_issues erst seit db._sync_cover_issues() an, alte Zeilen tragen es noch.
-  const extra = [tempoIssueOf(r), keyIssueOf(r), coverDupIssueOf(r), albumCoverIssueOf(r), ...ruleIssuesOf(r)].filter(Boolean),
+  const extra = [tempoIssueOf(r), bpmIssueOf(r), keyIssueOf(r), coverDupIssueOf(r), albumCoverIssueOf(r), ...ruleIssuesOf(r)].filter(Boolean),
     own = !Array.isArray(r.ti) ? [] : r.cv && r.ti.some(i => i.code === "missing_cover") ? r.ti.filter(i => i.code !== "missing_cover") : r.ti;
   const all = extra.length ? [...own, ...extra] : own;
   return isDropRow(r) ? all.filter(i => dropIssueAllowed(i.code)) : all;
@@ -2217,13 +2279,75 @@ const rowIssues = r => {
   return IGN_ISSUES.has(r.p) ? all.filter(i => !issueIgnored(r, i.code)) : all;
 };
 const rowIgnoredIssues = r => IGN_ISSUES.has(r.p) ? rowIssuesAll(r).filter(i => issueIgnored(r, i.code)) : [];
-const issueFilterHit = (r, f) => f === ISSUE_FILTER_IGNORED
-  ? rowIgnoredIssues(r).length > 0 : rowIssues(r).some(i => i.code === f);
+const issueFilterHit = (r, f) => f === ISSUE_FILTER_IGNORED ? rowIgnoredIssues(r).length > 0
+  : f === COMMENT_CODE ? !!commentIssueOpen(r)
+  // Auch ohne offene Abweichung: wer ausgenommen ist, soll sich wiederfinden lassen.
+  : f === ISSUE_FILTER_COMMENT_IGNORED ? issueIgnored(r, COMMENT_CODE)
+  : rowIssues(r).some(i => i.code === f);
 // Wie issueFilterHit(), nur zeigt der Album-Cover-Filter auch die unauffaelligen Tracks des Albums.
 const issueFilterShows = (r, f) => issueFilterHit(r, f) || albumCoverShown(r, f);
 const hasAnyTagIssues = r => rowIssues(r).length > 0 ||
   (state.tagIssueFilter === ISSUE_FILTER_IGNORED && rowIgnoredIssues(r).length > 0) ||
+  (COMMENT_FILTERS.has(state.tagIssueFilter) && issueFilterHit(r, state.tagIssueFilter)) ||
   albumCoverShown(r, state.tagIssueFilter);
+// ── Kommentar-Feld nach Muster (commentfield.py) ──────────────────────────
+// Eigene Gruppe neben den Auffaelligkeiten: zaehlt nirgends mit (Nutzervorgabe -- nach einem
+// neuen Muster passen auf einen Schlag Tausende nicht), erscheint nur als Bubble. Der Server
+// rechnet (/api/comment-plan), hier steht je Zeile nur das Ergebnis: r.cmPlan = {old, new, mark}.
+const COMMENT_CODE = "comment_pattern";
+const ISSUE_FILTER_COMMENT_IGNORED = "__ignored_comment__";
+const COMMENT_FILTERS = new Set([COMMENT_CODE, ISSUE_FILTER_COMMENT_IGNORED]);
+// Hoechstens so viele Tracks je Vorschau: jede Zeile soll sich noch ansehen lassen.
+const COMMENT_BATCH = 1000;
+let COMMENT_ON = false;
+function commentIssueOf(r) {
+  const p = r.cmPlan;
+  // Der Kommentar hat sich seit der Rechnung geaendert: der Plan gilt nicht mehr.
+  if (!p || r.ig || isDropRow(r) || (r.cm || "") !== p.old) return null;
+  // Offener BPM-Widerspruch: erst klaeren, sonst stuende das falsche Tempo im Kommentar.
+  const bpm = bpmIssueOf(r);
+  if (bpm && !issueIgnored(r, bpm.code)) return null;
+  return {code: COMMENT_CODE, field: "comment", detail: `${p.old || t("tagissue.comment_empty")} → ${p.new}`};
+}
+const commentIssueOpen = r => issueIgnored(r, COMMENT_CODE) ? null : commentIssueOf(r);
+async function loadCommentPlans(paths) {
+  const res = await fetch("/api/comment-plan", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(paths ? {paths} : {})});
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.error || t("error.unknown"));
+  COMMENT_ON = data.on;
+  const only = paths ? new Set(paths) : null;
+  for (const r of DATA) if (!only || only.has(r.p)) r.cmPlan = data.plans[r.p] || null;
+  if (COMMENT_FILTERS.has(state.tagIssueFilter) && !live().some(r => issueFilterHit(r, state.tagIssueFilter)))
+    state.tagIssueFilter = null;
+  if (state.view === "tag_issues") render();
+}
+// Nach einer Aenderung an einzelnen Zeilen, gebuendelt.
+const commentPlanQueue = new Set();
+let commentPlanTimer = 0;
+function queueCommentPlan(path) {
+  if (!apiMode || !COMMENT_ON || !path) return;
+  commentPlanQueue.add(path);
+  clearTimeout(commentPlanTimer);
+  commentPlanTimer = setTimeout(() => {
+    const paths = [...commentPlanQueue];
+    commentPlanQueue.clear();
+    loadCommentPlans(paths.length > 400 ? null : paths).catch(err => note(t("toast.comment_plan_failed", {error: err.message}), true));
+  }, 600);
+}
+// Vorschau: vorher/nachher je Track, geschrieben wird ueber runReplaceLibrary(). Sind Tracks
+// ausgewaehlt, nur diese.
+function openCommentPreview(rows) {
+  let all = (rows || live()).filter(r => commentIssueOpen(r));
+  if (!rows && state.selected.size) {
+    const picked = all.filter(r => state.selected.has(r.i));
+    if (picked.length) all = picked;
+  }
+  if (!all.length) return;
+  openQuickFixPreview(all.slice(0, COMMENT_BATCH), {codes: new Set([COMMENT_CODE]), library: true, total: all.length,
+    uncheckRow: r => !!(r.cmPlan && r.cmPlan.mark)});
+}
+const ignoredCommentPaths = () => live().filter(r => issueIgnored(r, COMMENT_CODE)).map(r => r.p);
 async function setIssuesIgnored(items, flag) {
   const res = await fetch("/api/ignore-issues", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({items, flag})});
@@ -2492,10 +2616,10 @@ function extChildren(source, parentId, depth = 0) {
       // berechnet, Tracks lassen sich weder hinzufuegen noch entfernen.
       // Normale Playlisten und Ordner bearbeitet das Menue extNodeMenuItems().
       locked: n.kind === "smart",
-      ext: {source, id: String(n.id), kind: n.kind, name: n.name},
+      ext: {source, id: String(n.id), kind: n.kind, name: n.name, preview: !!n.preview},
       // Nur normale Playlisten nehmen Tracks per Drag & Drop auf (Ordner/Smart
       // Playlists nicht) -- renderTree() gibt data-rbpl bzw. data-mupl aus.
-      rbpl: source === "rekordbox" && n.kind === "playlist" ? n.id : null,
+      rbpl: source === "rekordbox" && n.kind === "playlist" && !n.preview ? n.id : null,
       mupl: source === "music" && n.kind === "playlist" ? n.id : null,
       count: n.kind === "folder" ? null : n.count,
       kids: extChildren(source, n.id, depth + 1),
@@ -2698,7 +2822,7 @@ function renderTree() {
     // (treeBadgeHtml()), Ordner zeigen offen/zu ueber ihr Symbol, die Tiefe
     // zeigen Fuehrungslinien (#tree .treenode::before in app.css).
     const badge = depth === 0
-      ? `<span class="ticon">${n.icon || ""}</span>`
+      ? `<span class="ticon">${n.icon || ""}${n.lazy === "rekordbox" && rbRunning ? '<i class="rbdot"></i>' : ""}</span>`
       : treeBadgeHtml(n, hasKids && open);
     const chev = depth === 0 && hasKids
       ? `<span class="tsectoggle" data-twist="1">${esc(t(open ? "tree.section_hide" : "tree.section_show"))}</span>` : "";
@@ -2720,13 +2844,13 @@ function renderTree() {
       `<span class="tlabel">${esc(n.label)}</span>` +
       // Verknuepfung und Schloss stehen LINKS der Anzahl (Nutzervorgabe), damit
       // die Zahlen buendig untereinander bleiben.
-      linkBadgeHtml(n) +
+      linkBadgeHtml(n) + rbPlanMarkHtml(n) +
       (n.userLocked ? `<span class="tlock" title="${esc(t("tree.user_locked"))}">${ICONS.lock}</span>` : "") +
       (n.locked ? `<span class="tlock" title="${esc(t("tree.readonly"))}">${ICONS.lock}</span>` : "") +
       (n.count == null ? "" : `<span class="tcount">${n.count.toLocaleString("de-DE")}</span>`) +
       chev +
       // Punkt rechts aussen vor dem "..." (Nutzervorgabe): sitzt bei jeder Breite gleich.
-      (depth === 0 && n.lazy === "rekordbox" ? rekordboxDotHtml() : "") +
+      (depth === 0 && n.lazy === "rekordbox" ? rbOpenPillHtml() + rbQueueBadgeHtml() + rekordboxDotHtml() : "") +
       (n.node && apiMode && nodeMenuItems(n.node).length
         ? `<span class="tmenu" data-nodemenu="${esc(n.node.id)}">&#8943;</span>`
         // Musik.app/Rekordbox-Wurzelknoten tragen .lazy (siehe extRootNode())
@@ -2735,7 +2859,7 @@ function renderTree() {
         : n.lazy && apiMode
         ? `<span class="tmenu" data-extmenu="${esc(n.lazy)}">&#8943;</span>`
         // Knoten eines fremden Astes: Umbenennen, Loeschen, Neu darin, Abgleich.
-        : n.ext && apiMode
+        : n.ext && !n.ext.preview && apiMode
         ? `<span class="tmenu" data-extnode="${esc(n.id)}">&#8943;</span>`
         // Feste View-Eintraege ohne eigene Playlist-Zeile (Alle/Ausgeblendet/
         // Datei fehlt/Duplikate/Merklisten) -- n.top grenzt sie von den
@@ -2761,6 +2885,7 @@ function renderTree() {
 
   host.querySelectorAll(".treenode").forEach(b => b.onclick = ev => {
     if (ev.target.closest("[data-nodemenu], [data-viewmenu], [data-extnode]")) return;   // eigener Handler
+    if (ev.target.closest("[data-rbplan]")) { openRekordboxWriteDialog(); return; }
     // Ein Knoten ohne View (Wurzel, Ordner) kennt nur auf/zu; bei einem mit
     // View oeffnet nur der Pfeil, alles andere waehlt aus.
     if (!b.dataset.view || ev.target.closest("[data-twist]")) {
@@ -2836,20 +2961,95 @@ function buildDragBadge(r, extraCount) {
 function clearTreeDropMarks() {
   document.querySelectorAll(".treenode.dropinto, .treenode.dropbefore, .treenode.dropafter")
     .forEach(el => el.classList.remove("dropinto", "dropbefore", "dropafter"));
-  document.querySelectorAll(".treenode.dropblocked")
-    .forEach(el => el.classList.remove("dropblocked"));
 }
 
-// Laeuft Rekordbox? Wird beim Start eines Spurzugs einmal abgefragt (nicht bei
-// jedem dragover) und steuert, ob Rekordbox-Playlisten als Ziel taugen. Die
-// verbindliche Pruefung folgt beim Ablegen und serverseitig.
+// Laeuft Rekordbox (oder sein Hintergrunddienst)? Steuert die Anzeige am Ast, welche
+// Aktionen gesperrt sind (rbLock()) und ob Aenderungen vorgemerkt werden. Verbindlich
+// prueft der Server vor jedem Schreiben. Abgefragt wird alle 5 s, nur im sichtbaren
+// Fenster (~15 ms je Abfrage), und sofort bei der Rueckkehr ins Fenster.
 let rbRunning = false;
-function refreshRbRunning() {
-  if (!apiMode || !REKORDBOX_NAME) return;
-  fetch("/api/rekordbox-status", {cache: "no-store"}).then(r => r.json())
-    .then(d => { rbRunning = !!(d.ok && d.running); })
-    .catch(() => {});
+let rbAgent = false;
+let RB_STATUS_BUSY = false;
+const RB_STATUS_MS = 5000;
+async function rbFetchStatus() {
+  const d = await fetch("/api/rekordbox-status", {cache: "no-store"}).then(r => r.json());
+  if (d.ok) rbAdoptStatus(d);
+  return d;
 }
+function refreshRbRunning() {
+  if (!apiMode || !REKORDBOX_NAME || document.hidden || RB_STATUS_BUSY) return;
+  RB_STATUS_BUSY = true;
+  // Server gerade nicht erreichbar: letzter Stand bleibt, der naechste Takt fragt wieder.
+  rbFetchStatus().catch(() => {}).finally(() => { RB_STATUS_BUSY = false; });
+}
+setInterval(refreshRbRunning, RB_STATUS_MS);
+document.addEventListener("visibilitychange", refreshRbRunning);
+window.addEventListener("focus", refreshRbRunning);
+
+function rbAdoptStatus(d) {
+  const was = rbRunning, wasAgent = rbAgent;
+  rbRunning = !!d.running;
+  rbAgent = !!d.agent;
+  // Ein anderes Fenster hat vorgemerkt, uebertragen oder verworfen.
+  if (d.rev != null && d.rev !== RB_PLAN_REV && !RB_PLAN_BUSY && !RB_QUEUE_BUSY) {
+    rbLoadPlan().then(ok => { if (ok) RB_PLAN_REV = d.rev; });
+  }
+  if (was === rbRunning && wasAgent === rbAgent) return;
+  renderTree();
+  renderBulkBar();
+  rbSyncLocks();
+  if (RB_WRITE_DLG && RB_SYNC_COUNTS && RB_SYNC_COUNTS !== "loading") {
+    Object.assign(RB_SYNC_COUNTS, {running: rbRunning, agent: rbAgent});
+    renderRekordboxWrite();
+  }
+  // Uebertragen wird nur auf Knopfdruck (Nutzervorgabe), hier nur der Hinweis darauf.
+  if (was && !rbRunning && RB_PLAN.length && !RB_WRITE_DLG) note(t("rbplan.closed_hint", {count: RB_PLAN.length}), "soft");
+}
+
+// Was nach Rekordbox schreibt und sich nicht vormerken laesst, traegt data-rblock="<Name
+// der Aktion>". Solange Rekordbox laeuft, kommt aria-disabled dazu: Schloss (app.css),
+// Tooltip mit dem Grund (armTip()) und derselbe Hinweis beim Klick. Nie "disabled":
+// dort meldet nicht jede Engine Mausereignisse, der Grund bliebe unsichtbar.
+const RB_LOCKED = '[data-rblock][aria-disabled="true"]';
+function rbLockAttr(name) {
+  return name ? ` data-rblock="${esc(name)}"${rbRunning ? ' aria-disabled="true"' : ""}` : "";
+}
+// Eintrag eines Menues oder einer Sammelleiste.
+function rbLock(item) {
+  return item ? {...item, rblock: item.label || item.title} : item;
+}
+// Fester Knopf aus index.html.
+function rbLockButton(id, name) {
+  const btn = document.getElementById(id);
+  btn.dataset.rblock = name;
+  rbSetLocked(btn);
+}
+function rbSetLocked(btn) {
+  if (rbRunning) btn.setAttribute("aria-disabled", "true"); else btn.removeAttribute("aria-disabled");
+}
+function rbSyncLocks() {
+  if (TIP.target && TIP.target.matches("[data-rblock]")) hideTip();
+  document.querySelectorAll("[data-rblock]").forEach(rbSetLocked);
+}
+function rbLockText(name) {
+  name = name.replace(/\s*…$/, "");     // Menueeintraege mit Rueckfrage
+  return rbAgent ? {title: t("rbplan.is_agent"), hint: t("rbplan.locked_agent", {action: name})}
+    : {title: t("rbplan.is_open"), hint: t("rbplan.locked_open", {action: name})};
+}
+function rbLockNote(name) {
+  const text = rbLockText(name);
+  note(`${text.title}. ${text.hint}`, "soft");
+}
+// In der Erfassungsphase, damit kein Klickweg des Knopfs selbst mehr anlaeuft.
+document.addEventListener("click", ev => {
+  const el = ev.target.closest ? ev.target.closest(RB_LOCKED) : null;
+  if (!el) return;
+  ev.preventDefault();
+  ev.stopImmediatePropagation();
+  hideTip();
+  if (el.closest(".rowmore-menu")) closeRowMoreMenu();
+  rbLockNote(el.dataset.rblock);
+}, true);
 
 // Wohin wuerde die Ablage an dieser Stelle fuehren? "into" nur dort, wo der
 // Knoten wirklich aufnehmen kann: Tracks in eine Playlist, Knoten in einen
@@ -2926,14 +3126,6 @@ function wireTreeDnd(host) {
       if (!kind || !apiMode) return;
       const where = treeDropTarget(btn, ev, kind);
       if (!where) return;
-      // Rekordbox laeuft: schreiben waere unzulaessig -> nicht als Ziel
-      // anbieten (Status steht seit dragstart in rbRunning).
-      if (btn.dataset.rbpl && rbRunning) {
-        ev.dataTransfer.dropEffect = "none";
-        clearTreeDropMarks();
-        btn.classList.add("dropblocked");
-        return;
-      }
       ev.preventDefault();
       ev.dataTransfer.dropEffect = kind === "tracks" ? "copy" : "move";
       clearTreeDropMarks();
@@ -2942,7 +3134,7 @@ function wireTreeDnd(host) {
     };
     btn.ondragleave = ev => {
       if (!btn.contains(ev.relatedTarget)) {
-        btn.classList.remove("dropinto", "dropbefore", "dropafter", "dropblocked");
+        btn.classList.remove("dropinto", "dropbefore", "dropafter");
       }
     };
     btn.ondrop = ev => {
@@ -3103,12 +3295,23 @@ async function loadExtTree(source) {
   st.loading = true;
   st.error = null;
   renderTree();
+  // Schon geschriebene Auftraege stecken in der Antwort, sie muessen danach nicht
+  // mehr ueber den Baum gelegt werden (rbOverlay()).
+  const written = source === "rekordbox" ? RB_JOBS.filter(j => j.state === "written") : [];
+  const applied = source === "rekordbox" ? [...RB_PLAN_DONE] : [];
   try {
+    if (source === "rekordbox" && !RB_PLAN_LOADED) await rbLoadPlan();
     const res = await fetch(EXT_SOURCES[source].tree, {cache: "no-store"});
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || t("error.unknown"));
     st.nodes = data.playlists || [];
     st.loaded = true;
+    if (source === "rekordbox") {
+      st.base = st.nodes;
+      RB_JOBS = RB_JOBS.filter(j => !written.includes(j));
+      RB_PLAN_DONE = RB_PLAN_DONE.filter(j => !applied.includes(j));
+      rbOverlay();
+    }
     // Ordner der Fremdsysteme starten zugeklappt. An echtem Material bringt
     // Rekordbox 993 Knoten in Tiefe 4 mit -- alles aufgeklappt ergaebe eine
     // ueber 30.000 px hohe Leiste, durch die niemand scrollen will. Nur
@@ -3157,7 +3360,10 @@ function ensureExtRow(source, track) {
 
 async function loadExtPlaylist(source, playlistId) {
   const key = `${source}:${playlistId}`;
-  if (EXT_CONTENTS.has(key)) return EXT_CONTENTS.get(key);
+  const have = EXT_CONTENTS.get(key);
+  if (have && !have.stale) return have;      // stale: rbRefreshAfterWrite()
+  if (source === "rekordbox" && !RB_PLAN_LOADED) await rbLoadPlan();
+  if (rbIsTmp(playlistId)) return rbPlanList(playlistId);
   const res = await fetch(
     `${EXT_SOURCES[source].tracks}?id=${encodeURIComponent(playlistId)}`,
     {cache: "no-store"});
@@ -3183,6 +3389,7 @@ async function loadExtPlaylist(source, playlistId) {
   }
   const entry = {paths, entries, set: new Set(paths),
                  unsupported: !!data.unsupported, error: data.error || null};
+  if (source === "rekordbox") rbPlanAppend(playlistId, entry);
   EXT_CONTENTS.set(key, entry);
   return entry;
 }
@@ -4297,6 +4504,7 @@ function selectView(id) {
 async function openExtPlaylist(viewId) {
   const source = extSourceOfView(viewId);
   const id = viewId.slice(EXT_SOURCES[source].prefix.length);
+  if (rbIsTmp(id) && !RB_PLAN.some(j => j.tmp_id === rbTmpRoot(id))) { note(t("rbqueue.not_yet"), "soft"); return; }
   const stopLoading = showListLoading();
   try {
     const entry = await loadExtPlaylist(source, id);
@@ -4749,8 +4957,30 @@ function columnViewMenuItem(key, label) {
   return {icon: ICONS.columnView, label: t("cols.view_menu"), action: () => editColumnAssign(key, label)};
 }
 
+// Ordner samt Unterordnern, Listen und Tracks kopieren (db.duplicate_playlist_tree()).
+// Feste Listen heissen in der DB nur ersatzweise, daher gehen ihre angezeigten
+// Namen mit. Zugeklappte Unterordner bleiben auch in der Kopie zugeklappt.
+async function duplicateFolderNode(node) {
+  try {
+    const names = {};
+    PLAYLISTS.filter(n => n.system).forEach(n => { names[n.id] = playlistLabel(n); });
+    const copy = await playlistApi("/api/playlist", {op: "duplicate", id: node.id,
+      name: t("tree.copy_name", {name: playlistLabel(node)}), names});
+    for (const [from, to] of Object.entries(copy.ids || {})) {
+      if (state.treeClosed.includes(`node:${from}`)) state.treeClosed.push(`node:${to}`);
+    }
+    saveFilters();
+    await reloadPlaylists();
+    renderTree();
+    note(t("tree.created", {name: copy.node.name}));
+  } catch (err) { note(t("tree.duplicate_failed", {error: err.message}), true); }
+}
+
 // Menuepunkt "Duplizieren" -- fuer eigene wie feste Listen gleich.
 function duplicateNodeItem(node) {
+  if (node.kind === "folder") {
+    return {icon: ICONS.stickyNotes, label: t("tree.duplicate_folder"), action: () => duplicateFolderNode(node)};
+  }
   return {
     icon: ICONS.stickyNotes, label: t("tree.duplicate"),
     action: async () => {
@@ -4850,7 +5080,7 @@ function nodeMenuItems(node) {
   if (locked && !userLocked && node.kind === "folder") {
     listeSelbst.push({icon: ICONS.edit, label: t("tree.edit"), action: () => editSystemNode(node)});
   }
-  if (spielbar && locked && !userLocked) {
+  if (locked && !userLocked) {
     listeSelbst.push(duplicateNodeItem(node));
   }
   if (!locked && !userLocked) {
@@ -4886,7 +5116,7 @@ function nodeMenuItems(node) {
         action: () => openRulesDialog(node),
       });
     }
-    if (spielbar) listeSelbst.push(duplicateNodeItem(node));
+    listeSelbst.push(duplicateNodeItem(node));
   }
 
   // Eigener Menuepunkt fuer JEDE spielbare Liste und jeden Ordner -- normale
@@ -5076,8 +5306,8 @@ function extMenuItems(source) {
     sourceItems.push(
       {icon: ICONS.database, label: t("tree.sync_rekordbox"), title: t("tree.sync_rekordbox_hint"),
        action: () => runRekordboxSync({presence: true, load: true})},
-      {icon: ICONS.fileUp, label: RB_PENDING > 0
-        ? t("tree.write_rekordbox_count", {count: num(RB_PENDING)}) : t("tree.write_rekordbox"),
+      {icon: ICONS.fileUp, label: RB_PENDING + RB_PLAN.length > 0
+        ? t("tree.write_rekordbox_count", {count: num(RB_PENDING + RB_PLAN.length)}) : t("tree.write_rekordbox"),
        title: t("tree.write_rekordbox_hint"), action: () => openRekordboxWriteDialog()});
     if (MYTAG_GROUPS.length) sourceItems.push({icon: ICONS.mytagCheck,
       label: t("tree.mytag_changes", {count: num(MYTAG_GROUPS.length)}), title: t("scanopts.rb_mytags_help"),
@@ -5198,7 +5428,7 @@ async function syncLinkedPlaylist(pid, interactive) {
   renderPlaylistHeader();
   const sources = Object.keys(links);
   const busy = async fn => {
-    // Beide fremden Aeste sperren, solange geschrieben wird.
+    // Solange geschrieben wird: Music-Ast gesperrt, die Rekordbox-Playlist pulsiert.
     let run = fn;
     for (const s of sources) { const inner = run; run = () => withExtBusy(s, links[s].ext_id, inner); }
     return run();
@@ -5329,7 +5559,7 @@ async function openLinkDialog(node) {
       const pick = await pickPlaylistFromTree({
         title: t("link.pick_title", {source: t(s === "music" ? "tree.root_music" : "tree.root_rekordbox")}),
         nodes: EXT_TREES[s].error && !EXT_TREES[s].nodes.length
-          ? async () => { throw new Error(EXT_TREES[s].error); } : EXT_TREES[s].nodes,
+          ? async () => { throw new Error(EXT_TREES[s].error); } : EXT_TREES[s].nodes.filter(n => !n.preview),
         specials: specials(),
         selected: choice[s],
         disabled: id => {
@@ -5376,9 +5606,10 @@ async function openLinkDialog(node) {
 }
 
 // ── Laufende Aenderung an einem fremden Ast ───────────────────────────────
-// Solange in Rekordbox/Music.app geschrieben und danach neu geladen wird, ist der
-// ganze Ast ausgegraut und nimmt keine Klicks/Ablagen an; der betroffene Knoten
-// pulsiert. Der Baum bleibt dabei aufgeklappt stehen (extRootNode()).
+// Music.app: solange geschrieben und danach neu geladen wird, ist der ganze Ast
+// ausgegraut und nimmt keine Klicks/Ablagen an; der betroffene Knoten pulsiert. Der
+// Baum bleibt dabei aufgeklappt stehen (extRootNode()). Der Rekordbox-Ast bleibt immer
+// bedienbar (Nutzervorgabe), dort pulsiert nur, was noch geschrieben wird (rbEnqueue()).
 const EXT_BUSY = new Map();          // source -> Zaehler
 const EXT_BUSY_NODE = new Map();     // source -> Set der Knoten-ids (Baum-Kennung)
 async function withExtBusy(source, nodeId, fn) {
@@ -5400,31 +5631,483 @@ async function withExtBusy(source, nodeId, fn) {
 }
 function extBusyClass(n) {
   const source = n.lazy || (n.ext && n.ext.source);
-  if (!source || !EXT_BUSY.has(source)) return "";
-  return (EXT_BUSY_NODE.get(source) || new Set()).has(n.id) ? " extbusy extpulse" : " extbusy";
+  if (!source) return "";
+  const pulse = (EXT_BUSY_NODE.get(source) || new Set()).has(n.id);
+  if (source === "rekordbox") {
+    return pulse || (n.ext && rbOpenJobs().some(j => j.node && rbShownId(j.node) === n.ext.id)) ? " extpulse" : "";
+  }
+  return !EXT_BUSY.has(source) ? "" : pulse ? " extbusy extpulse" : " extbusy";
+}
+
+// ── Warteschlange fuer Aenderungen an Rekordbox-Playlisten ────────────────
+// Jede Aenderung (Tracks hinzufuegen/entfernen, anlegen, duplizieren, umbenennen,
+// verschieben, loeschen, umsortieren) ist ein Auftrag. Er steht sofort im Baum
+// (apply()), geschrieben wird nacheinander im Hintergrund; der Baum bleibt bedienbar.
+// Gelesen wird Rekordbox erst wieder, wenn nichts mehr wartet (rbSettleQueue()).
+//
+// Auftrag: {node: pulsierender Knoten, touch: Playlist, deren Inhalt danach veraltet ist,
+//   label: Text fuer den Zaehler am Ast, tmp: vorlaeufige Kennung einer neuen Playlist,
+//   apply(nodes, data): Aenderung in der Knotenliste nachziehen (data erst nach dem Schreiben),
+//   run(session): schreiben, liefert die Antwort des Servers (mit "id" bei tmp),
+//   done(data), failed(err): Meldung, revert(): Vorgriff in der offenen Liste zuruecknehmen,
+//   plan(): dieselbe Aenderung als Vormerkung fuer den Server (rbjobs.py), planned() danach,
+//   settled: braucht den endgueltigen Baum (Loeschen), geht nicht, solange etwas vorgemerkt ist}.
+// Laeuft Rekordbox oder warten schon Vormerkungen (Reihenfolge!), wird ein Auftrag mit
+// plan() vorgemerkt statt geschrieben, siehe rbPlanJob().
+// Kennungen loest run() selbst ueber rbRealId() auf: eine eben angelegte Playlist hat bis
+// zum Schreiben nur eine vorlaeufige und ist trotzdem schon Ziel weiterer Auftraege.
+var RB_JOBS = [];                    // state: "wait" | "run" | "written" (noch nicht neu gelesen)
+var RB_QUEUE_BUSY = false;
+var RB_TMP_IDS = new Map();          // vorlaeufige Kennung -> Rekordbox-ID
+var RB_TMP_SEQ = 0;
+var RB_TOUCHED = new Set();
+var RB_AFTER = new Set();            // "tags" | "marks": nach dem letzten Auftrag nachladen
+
+function rbOpenJobs() { return RB_JOBS.filter(j => j.state !== "written"); }
+function rbNewTmpId() { return `tmp-${Date.now().toString(36)}-${++RB_TMP_SEQ}`; }
+function rbIsTmp(id) { return String(id || "").startsWith("tmp-"); }
+// Was in der Kopie eines Ordners liegt, heisst bis zum Schreiben "<Kennung der Kopie>/<Original>"
+// und ist nur Vorschau (extCopyLocal()): ansehen ja, aendern erst, wenn es in Rekordbox steht.
+function rbTmpRoot(id) { return String(id).split("/")[0]; }
+// Kennung, unter der ein Knoten gerade im Baum steht.
+function rbShownId(id) { return id == null ? null : RB_TMP_IDS.get(String(id)) || String(id); }
+// Kennung fuer Rekordbox. Wirft, wenn die Playlist nie angelegt wurde.
+function rbRealId(id) {
+  const real = rbShownId(id);
+  if (rbIsTmp(real)) throw new Error(t("rbqueue.no_target"));
+  return real;
+}
+
+// Zuletzt gelesener Baum (st.base) plus alle Auftraege, die er noch nicht enthaelt.
+function rbOverlay() {
+  const st = EXT_TREES.rekordbox;
+  if (!st.base) return;
+  st.nodes = st.base.map(n => ({...n}));
+  for (const j of [...RB_PLAN_DONE, ...RB_PLAN]) rbPlanApply(st.nodes, j);
+  for (const job of RB_JOBS) if (job.apply) job.apply(st.nodes, job.data || null);
+}
+function rbQueueChanged() { rbOverlay(); renderTree(); }
+
+// Zaehler am Ast: was gerade geschrieben wird und was vorgemerkt ist. Klick = Uebersicht.
+function rbQueueBadgeHtml() {
+  const labels = [...rbOpenJobs().map(j => j.label), ...RB_PLAN.map(rbPlanLabel)], count = labels.length;
+  if (!count) return "";
+  const names = labels.slice(0, 8).join(" · ") + (count > 8 ? " …" : "");
+  const title = t(RB_PLAN.length && !RB_PLAN_BUSY ? "rbplan.badge" : "rbqueue.badge", {count});
+  return `<span class="rbqueue" data-rbplan="1" title="${esc(title)} — ${esc(names)}">${count}</span>`;
+}
+function rbOpenPillHtml() {
+  return rbRunning ? `<span class="rbopen" title="${esc(t(rbAgent ? "rbplan.is_agent" : "rbplan.is_open"))} — ${esc(t(rbAgent ? "rbplan.agent_hint" : "rbplan.open_hint"))}">${esc(t("rbplan.open"))}</span>` : "";
+}
+
+// ── Vorgemerkte Aenderungen (Server: rbjobs.py, Tabelle rekordbox_jobs) ───
+// RB_PLAN = wartende Auftraege in ihrer Reihenfolge, immer der Stand des Servers.
+// Uebertragen wird nur auf Knopfdruck (runRekordboxJobs(), Nutzervorgabe).
+var RB_PLAN = [];
+var RB_PLAN_LOADED = false;
+var RB_PLAN_REV = null;              // Kennung des Stands beim letzten Laden (rbAdoptStatus())
+var RB_PLAN_BUSY = false;            // Uebertragung laeuft
+var RB_PLAN_DONE = [];               // uebertragen, aber noch nicht neu gelesen (wie "written")
+var RB_PLAN_NODES = new Set();       // Knoten mit Vormerkung, fuer die Markierung im Baum
+
+async function rbLoadPlan() {
+  const d = await fetch("/api/rekordbox-jobs", {cache: "no-store"}).then(r => r.json()).catch(() => null);
+  if (!d || !d.ok) return false;
+  // Unveraendert (eigene Aenderung, schon uebernommen): nicht neu zeichnen.
+  if (!RB_PLAN_LOADED || JSON.stringify(d.jobs) !== JSON.stringify(RB_PLAN)) rbSetPlan(d.jobs);
+  return true;
+}
+function rbSetPlan(jobs) {
+  // Inhalte, zu denen Tracks dazukommen oder wegfallen, neu zusammensetzen.
+  const lists = list => list.filter(j => j.op === "add").map(j => `rekordbox:${rbShownId(j.node_id)}|${j.id}|${j.paths.length}`);
+  const old = lists(RB_PLAN), now = lists(jobs);
+  const touched = new Set([...old.filter(k => !now.includes(k)), ...now.filter(k => !old.includes(k))].map(k => k.split("|")[0]));
+  RB_PLAN = jobs;
+  RB_PLAN_LOADED = true;
+  RB_PLAN_NODES = new Set(jobs.map(j => rbShownId(j.tmp_id || j.node_id)));
+  for (const key of touched) if (EXT_CONTENTS.has(key)) EXT_CONTENTS.get(key).stale = true;
+  rbQueueChanged();
+  renderSourcesDot();
+  if (!RB_PLAN_BUSY && touched.has(`rekordbox:${String(state.view || "").slice(EXT_SOURCES.rekordbox.prefix.length)}`)
+      && extSourceOfView(state.view) === "rekordbox") rbReloadOpenList("rekordbox");
+}
+// Eine Vormerkung in der Knotenliste des Baums nachziehen.
+function rbPlanApply(nodes, j) {
+  const hit = nodes.find(n => String(n.id) === rbShownId(j.node_id));
+  if (j.op === "create") {
+    extAddLocal(nodes, {id: rbShownId(j.tmp_id), parent: rbShownId(j.parent_id), kind: j.folder ? "folder" : "playlist",
+      count: 0, name: j.name, seq: 1e9});
+  } else if (j.op === "duplicate" && hit) {
+    extCopyLocal(nodes, hit, j.tmp_id, j.name);
+  } else if (j.op === "rename" && hit) hit.name = j.name;
+  else if (j.op === "move") extMoveLocal(nodes, j.node_id, j.parent_id, j.before_id);
+  else if (j.op === "add") extCountLocal(nodes, j.node_id, j.paths.length);
+}
+function rbPlanLabel(j) {
+  return j.op === "add" ? t("rbqueue.job_add", {count: j.paths.length, name: j.node_name})
+    : t(`rbqueue.job_${j.op}`, {name: j.op === "create" || j.op === "rename" ? j.name : j.node_name});
+}
+function rbPlanMarkHtml(n) {
+  return n.ext && n.ext.source === "rekordbox" && (n.ext.preview || RB_PLAN_NODES.has(String(n.ext.id)))
+    ? `<span class="tqueued" title="${esc(t("rbplan.node_waits"))}">${SVG(LUCIDE_ICONS.clock)}</span>` : "";
+}
+// Vorgemerkte Tracks hinten an den Inhalt einer Playlist.
+function rbPlanAppend(playlistId, entry) {
+  for (const j of RB_PLAN) {
+    if (j.op !== "add" || rbShownId(j.node_id) !== String(playlistId)) continue;
+    for (const p of j.paths) {
+      if (!ROW_BY_PATH.has(p) || entry.set.has(p)) continue;
+      entry.set.add(p);
+      entry.paths.push(p);
+      entry.entries.push({key: p, entryId: null, contentId: null, trackId: null, queued: j.id});
+    }
+  }
+}
+// Inhalt einer Playlist, die es in Rekordbox noch nicht gibt.
+async function rbPlanList(tmp) {
+  const root = rbTmpRoot(tmp), job = RB_PLAN.find(j => j.tmp_id === root);
+  if (!job) throw new Error(t("rbqueue.no_target"));
+  const entry = {paths: [], entries: [], set: new Set(), unsupported: false, error: null};
+  if (job.op === "duplicate") {
+    const src = await loadExtPlaylist("rekordbox", tmp === root ? rbShownId(job.node_id) : tmp.slice(root.length + 1));
+    entry.unsupported = src.unsupported;
+    // Was erst danach zum Original vorgemerkt wurde, kommt nicht in die Kopie.
+    entry.entries = src.entries.filter(e => !e.queued || e.queued < job.id).map(e => ({...e, entryId: null, queued: null}));
+    entry.paths = entry.entries.map(e => e.key);
+    entry.set = new Set(entry.paths);
+  }
+  rbPlanAppend(tmp, entry);
+  EXT_CONTENTS.set(`rekordbox:${tmp}`, entry);
+  return entry;
+}
+// Wartet eine Kopie dieser Playlist oder eines Ordners darueber? Dann darf sich ihr Inhalt
+// bis zum Uebertragen nicht aendern, sonst fehlt es der Kopie (Server: rbjobs.copy_waits()).
+function rbCopyWaits(id) {
+  const copied = new Set(RB_PLAN.filter(j => j.op === "duplicate").map(j => rbShownId(j.node_id)));
+  if (!copied.size) return false;
+  const st = EXT_TREES.rekordbox, seen = new Set(), todo = [rbShownId(id)];
+  while (todo.length) {
+    const at = todo.pop();
+    if (copied.has(at)) return true;
+    if (seen.has(at)) continue;
+    seen.add(at);
+    // Ort in Rekordbox und Ort nach dem Uebertragen.
+    for (const n of [...(st.base || []), ...st.nodes]) if (String(n.id) === at && n.parent) todo.push(String(n.parent));
+  }
+  return false;
+}
+// Auftrag vormerken statt schreiben.
+async function rbPlanJob(job) {
+  const data = await rbPost("/api/rekordbox-jobs", job.plan());
+  RB_JOBS = RB_JOBS.filter(j => j !== job);
+  if (job.planned) job.planned();
+  rbSetPlan(data.jobs);
+  const skipped = (data.skipped || []).length;
+  if (data.id == null) note(t("toast.rekordbox_already", {count: skipped, playlist: job.plan().node_name}));
+  else {
+    const now = data.jobs.find(j => j.id === data.id);
+    undoToast(t(rbRunning ? "rbplan.queued" : "rbplan.queued_behind", {what: now ? rbPlanLabel(now) : job.label})
+      + (skipped ? ` ${t("rbplan.queued_skipped", {count: skipped})}` : ""), () => rbDiscardPlan([data.id]));
+  }
+  job.resolve(true);
+}
+// ids: Auftraege verwerfen, der Server nimmt mit, was darauf aufbaut.
+async function rbDiscardPlan(ids) {
+  if (RB_PLAN_BUSY) { note(t("rbplan.discard_busy"), "soft"); return; }
+  const before = RB_PLAN.length;
+  try {
+    const data = await rbPost("/api/rekordbox-jobs-discard", {ids});
+    for (const j of RB_PLAN) if (j.tmp_id && !data.jobs.some(k => k.id === j.id)) rbForgetTmp(j.tmp_id);
+    rbSetPlan(data.jobs);
+    rbLeaveGoneView();
+    note(t("rbplan.discarded", {count: before - data.jobs.length}));
+    if (!RB_PLAN.length) syncAllLinks(true);
+  } catch (err) { note(t("rbplan.discard_failed", {error: err.message}), true); }
+}
+// Offene Liste gibt es nicht mehr (verworfen) oder sie hat jetzt ihre echte Kennung.
+function rbLeaveGoneView() {
+  if (extSourceOfView(state.view) !== "rekordbox") return;
+  const id = String(state.view).slice(EXT_SOURCES.rekordbox.prefix.length);
+  if (!rbIsTmp(id) || (RB_PLAN.some(j => j.tmp_id === rbTmpRoot(id)) && EXT_TREES.rekordbox.nodes.some(n => String(n.id) === id))) return;
+  selectView(rbShownId(id) !== id ? `${EXT_SOURCES.rekordbox.prefix}${rbShownId(id)}` : "all");
+}
+
+// Alles Vorgemerkte uebertragen, Schritt fuer Schritt (server._post_rekordbox_jobs_step()):
+// jeder Schritt steht danach fest. Wird Rekordbox zwischendurch gestartet, bleibt der Rest
+// vorgemerkt.
+async function runRekordboxJobs() {
+  if (RB_PLAN_BUSY) return;
+  await rbLoadPlan();
+  const units = list => list.reduce((n, j) => n + Math.max(1, j.paths.length), 0);
+  const total = units(RB_PLAN), failures = [], refused = new Map(), hints = new Set();
+  if (!total) return;
+  let stop = false, tracks = 0;
+  const skip = [];                   // gescheiterte Auftraege, die anderen laufen weiter
+  const pt = progressToast(t("rbplan.running", {done: 0, total}), {onCancel: () => { stop = true; }});
+  const session = rbSessionToken();
+  RB_PLAN_BUSY = true;
+  let failed = null;
+  try {
+    while (RB_PLAN.length && !stop) {
+      const was = RB_PLAN;
+      const d = await rbPost("/api/rekordbox-jobs-step", {session, skip});
+      if (!d.job) { rbSetPlan(d.jobs); break; }      // nur noch Zurueckgestelltes
+      const job = d.job && was.find(j => j.id === d.job.id), res = d.result || {};
+      if (d.failed) {
+        skip.push(d.job.id);
+        failures.push({path: job ? rbPlanLabel(job) : "", error: d.failed});
+      }
+      else if (d.dropped) {
+        const what = job ? rbPlanLabel(job) : "";
+        failures.push({path: what, error: d.dropped});
+        // Was darauf aufbaute, ist mit weggefallen.
+        for (const j of was) {
+          if (j !== job && (d.dropped_ids || []).includes(j.id)) failures.push({path: rbPlanLabel(j), error: t("rbplan.dropped_with", {what})});
+        }
+      }
+      else if (job) {
+        const rest = d.jobs.find(j => j.id === job.id);
+        RB_PLAN_DONE.push(job.op === "add" ? {...job, paths: res.added || []} : job);
+        if (job.tmp_id && res.id && !rest) rbAdoptTmp(job.tmp_id, String(res.id), res.ids);
+        tracks += (res.added || []).length;
+        for (const p of res.added || []) { const r = ROW_BY_PATH.get(p); if (r) r.rb = 1; }
+        // Je Track eine Zeile: Abgelehntes bleibt vorgemerkt und wird am Ende noch einmal versucht.
+        for (const p of res.added || []) refused.delete(p);
+        for (const [path, error] of Object.entries(res.errors || {})) refused.set(path, String(error));
+        if (res.mytag_error) hints.add(t("toast.rekordbox_mytag_failed", {error: res.mytag_error}));
+        if (Object.keys(res.partial || {}).length) hints.add(t("toast.rekordbox_created_partial", {count: Object.keys(res.partial).length}));
+      }
+      rbSetPlan(d.jobs);
+      const done = Math.max(0, total - units(RB_PLAN));
+      pt.update(100 * done / total, t("rbplan.running", {done, total}));
+    }
+  } catch (err) { failed = err; }
+  // Fehlertext am Auftrag und den Stand nach einem Abbruch holen.
+  if (failed) await rbLoadPlan();
+  RB_PLAN_BUSY = false;
+  const left = RB_PLAN.length;
+  for (const [path, error] of refused) failures.push({path, error});
+  const fail = failures.length ? {failures, failTitle: t("rbplan.failures", {count: failures.length})} : undefined;
+  if (failed) pt.fail(t(failed.sticky ? "rbplan.interrupted" : "rbplan.failed", {error: failed.message, count: left}), fail);
+  else if (fail) pt.fail(t("rbplan.done_partly", {count: failures.length}), fail);
+  else pt.done(left ? t("rbplan.stopped", {count: left}) : t("rbplan.done"));
+  for (const h of hints) note(h, "soft");
+  // Der frische Baum enthaelt alles Uebertragene, loadExtTree() raeumt RB_PLAN_DONE ab.
+  rbLeaveGoneView();
+  try {
+    while (EXT_TREES.rekordbox.loading) await new Promise(r => setTimeout(r, 50));
+    await rbRefreshAfterWrite(null);
+    if (tracks) { await reloadTagsAfterPull(); await syncMarks(); render(); }
+    if (!RB_PLAN.length) syncAllLinks(true);         // Verknuepfungen, die darauf warteten
+  } catch (err) { note(t("rbqueue.after_failed", {error: err.message}), "soft"); }
+}
+
+function rbEnqueue(job) {
+  return new Promise(resolve => {
+    RB_JOBS.push({...job, state: "wait", resolve});
+    rbQueueChanged();
+    rbWorkQueue();
+  });
+}
+
+async function rbWorkQueue() {
+  if (RB_QUEUE_BUSY) return;
+  RB_QUEUE_BUSY = true;
+  // Eine Sicherung je Lauf der Warteschlange (rekordbox.backup_session()).
+  const session = rbSessionToken();
+  let wrote = false;                 // nur Vorgemerktes: Rekordbox ist unveraendert
+  try {
+    for (;;) {
+      const job = RB_JOBS.find(j => j.state === "wait");
+      if (!job) {
+        if (wrote) await rbSettleQueue();
+        wrote = false;
+        if (RB_JOBS.some(j => j.state === "wait")) continue;
+        return;
+      }
+      job.state = "run";
+      try {
+        const st = await rbFetchStatus();
+        if (job.plan && (st.running || st.jobs)) { await rbPlanJob(job); continue; }
+        if (st.running) throw rbRunningError(st);
+        if (st.jobs && (job.settled || (job.touch && rbCopyWaits(job.touch))))
+          throw Object.assign(new Error(t(job.settled ? "rbplan.first" : "rbplan.copy_first")), {soft: true});
+        wrote = true;
+        try { job.data = await job.run(session); }
+        catch (err) {
+          // Rekordbox ist genau jetzt gestartet: vormerken statt verlieren.
+          if (!err.sticky || !job.plan) throw err;
+          await rbPlanJob(job);
+          continue;
+        }
+      } catch (err) {
+        rbJobFailed(job, err);
+        continue;
+      }
+      job.state = "written";
+      if (job.touch) RB_TOUCHED.add(rbShownId(job.touch));
+      if (job.tmp && job.data && job.data.id) rbAdoptTmp(job.tmp, String(job.data.id), job.data.ids);
+      rbQueueChanged();
+      // Geschrieben ist geschrieben: was danach hakt, ist hoechstens ein gelber Hinweis.
+      try { if (job.done) job.done(job.data); }
+      catch (err) { note(t("rbqueue.after_failed", {error: err.message}), "soft"); }
+      job.resolve(true);
+    }
+  } finally {
+    RB_QUEUE_BUSY = false;
+  }
+}
+
+// Laeuft Rekordbox (err.sticky), scheitern alle wartenden Auftraege genauso, die sich nicht
+// vormerken lassen: abbrechen und in EINER Meldung nennen statt je Auftrag einen roten Toast.
+function rbJobFailed(job, err) {
+  const rest = err.sticky ? RB_JOBS.filter(j => j.state === "wait" && !j.plan) : [];
+  const gone = [job, ...rest];
+  RB_JOBS = RB_JOBS.filter(j => !gone.includes(j));
+  for (const j of [...gone].reverse()) {
+    if (j.touch) RB_TOUCHED.add(rbShownId(j.touch));
+    if (j.revert) j.revert();
+  }
+  rbQueueChanged();
+  job.failed(err);
+  if (rest.length) {
+    const text = t("rbqueue.stopped", {count: rest.length});
+    note(text, true, true, 0, {failTitle: text, failures: rest.map(j => ({path: j.label, error: err.message}))});
+  }
+  for (const j of gone) j.resolve(false);
+}
+
+// ids: Knoten in der Kopie eines Ordners (Original -> Kopie).
+function rbAdoptTmp(tmp, id, ids) {
+  const real = new Map([[tmp, id], ...Object.entries(ids || {}).map(([from, to]) => [`${tmp}/${from}`, String(to)])]);
+  for (const [from, to] of real) RB_TMP_IDS.set(from, to);
+  // Symbol/Farbe und auf/zu, falls inzwischen unter der vorlaeufigen Kennung gesetzt.
+  const key = k => {
+    const to = k.startsWith("rekordbox:") && real.get(k.slice("rekordbox:".length));
+    return to ? `rekordbox:${to}` : k;
+  };
+  state.extStyles = Object.fromEntries(Object.entries(state.extStyles).map(([k, v]) => [key(k), v]));
+  state.treeClosed = state.treeClosed.map(key);
+  saveFilters();
+}
+// Kopie oder neue Playlist kommt doch nicht: was unter ihrer Kennung gemerkt ist, faellt weg.
+function rbForgetTmp(tmp) {
+  const gone = k => k === `rekordbox:${tmp}` || k.startsWith(`rekordbox:${tmp}/`);
+  state.extStyles = Object.fromEntries(Object.entries(state.extStyles).filter(([k]) => !gone(k)));
+  state.treeClosed = state.treeClosed.filter(k => !gone(k));
+  saveFilters();
+}
+
+// Nichts wartet mehr: Baum und offene Playlist einmal frisch lesen.
+async function rbSettleQueue() {
+  const touched = [...RB_TOUCHED], after = new Set(RB_AFTER);
+  RB_TOUCHED.clear(); RB_AFTER.clear();
+  try {
+    // Ein Laden, das vor dem letzten Schreiben begann, brachte den alten Stand.
+    while (EXT_TREES.rekordbox.loading) await new Promise(r => setTimeout(r, 50));
+    await rbRefreshAfterWrite(touched);
+    if (after.has("tags")) await reloadTagsAfterPull();
+    if (after.has("marks")) await syncMarks();
+    if (after.size) {
+      // render() baut die Tabelle neu auf, ohne Sicherung springt die Seite nach oben.
+      const scrollY = window.scrollY;
+      render();
+      window.scrollTo(0, scrollY);
+    }
+  } catch (err) {
+    note(t("rbqueue.after_failed", {error: err.message}), "soft");
+  }
+}
+
+window.addEventListener("beforeunload", ev => {
+  if (!rbOpenJobs().length) return;
+  ev.preventDefault();
+  ev.returnValue = "";
+});
+
+// Eine Aenderung am Ast von Music.app oder Rekordbox: Rekordbox ueber die
+// Warteschlange, Music.app sofort mit gesperrtem Ast. Auftrag wie bei rbEnqueue().
+function extWrite(source, job) {
+  if (source === "rekordbox") return rbEnqueue(job);
+  return withExtBusy(source, job.node, async () => {
+    let data;
+    try {
+      data = await job.run("");
+      await rbRefreshAfterWrite(job.touch || [], source);
+    } catch (err) { job.failed(err); return false; }
+    if (job.done) job.done(data);
+    return true;
+  });
+}
+
+// Bausteine fuer apply(): dieselbe Aenderung in der Knotenliste des Baums.
+function extAddLocal(nodes, node) {
+  if (!nodes.some(n => String(n.id) === String(node.id))) nodes.push(node);
+}
+// Kopie von 'src' direkt dahinter, ein Ordner samt allem, was gerade darin liegt.
+function extCopyLocal(nodes, src, tmp, name) {
+  const top = rbShownId(tmp);
+  if (nodes.some(n => String(n.id) === top)) return;      // schon gelesen
+  const inside = src.kind === "folder" ? extSubtreeIds(nodes, src.id) : new Set();
+  const copyId = id => (String(id) === String(src.id) ? top : rbShownId(`${tmp}/${id}`));
+  const kids = nodes.filter(n => n !== src && inside.has(String(n.id))).map(n => {
+    const id = copyId(n.id);
+    return {...n, id, parent: copyId(n.parent), preview: rbIsTmp(id)};
+  });
+  nodes.push({...src, id: top, name, seq: (src.seq || 0) + 0.5}, ...kids);
+}
+function extMoveLocal(nodes, id, parentId, beforeId) {
+  const node = nodes.find(n => String(n.id) === rbShownId(id));
+  if (!node) return;
+  const parent = rbShownId(parentId), before = rbShownId(beforeId);
+  const sibs = nodes.filter(n => n !== node && (n.parent || null) === parent)
+    .sort((a, b) => (a.seq || 0) - (b.seq || 0));
+  const at = before ? sibs.findIndex(n => String(n.id) === before) : -1;
+  sibs.splice(at === -1 ? sibs.length : at, 0, node);
+  node.parent = parent;
+  sibs.forEach((n, i) => { n.seq = i + 1; });
+}
+// Knoten samt allem darunter.
+function extSubtreeIds(nodes, id) {
+  const ids = new Set([String(id)]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const n of nodes) {
+      if (n.parent && ids.has(String(n.parent)) && !ids.has(String(n.id))) { ids.add(String(n.id)); grew = true; }
+    }
+  }
+  return ids;
+}
+function extCountLocal(nodes, id, delta) {
+  const node = nodes.find(n => String(n.id) === rbShownId(id));
+  if (node && node.count != null) node.count = Math.max(0, node.count + delta);
 }
 
 // ── Playlisten in Rekordbox/Music.app bearbeiten ──────────────────────────
 // Menue je Knoten eines fremden Astes. Rekordbox schreibt in master.db (Programm
 // muss geschlossen sein, weiches Loeschen wie Rekordbox selbst), Music.app per
-// AppleScript. Smart Playlists lassen sich nur umbenennen und loeschen.
+// AppleScript. Smart Playlists lassen sich umbenennen, loeschen und (nur Rekordbox,
+// Music.app kann das nicht) duplizieren, Ordner samt Inhalt ebenfalls nur in Rekordbox.
 function extNodeMenuItems(source, node) {
-  const folder = node.kind === "folder";
+  const folder = node.kind === "folder", tmp = rbIsTmp(node.id);
   return menuGroups([
     {head: t("tree.group_new"), items: [
       folder && {icon: ICONS.listPlus, label: t("tree.dialog_new_playlist"), action: () => createExtNode(source, node.id, false)},
       folder && {icon: ICONS.folder, label: t("tree.dialog_new_folder"), action: () => createExtNode(source, node.id, true)},
     ]},
     {head: t("bulk.group_rekordbox"), items: [
-      source === "rekordbox" && node.kind === "playlist" &&
-        {icon: ICONS.linkSync, label: t("rbpush.menu"), action: () => pushRekordboxPlaylist(node)},
+      source === "rekordbox" && node.kind === "playlist" && !tmp &&
+        rbLock({icon: ICONS.linkSync, label: t("rbpush.menu"), action: () => pushRekordboxPlaylist(node)}),
     ]},
     {head: t("bulk.group_edit"), items: [
       {icon: ICONS.edit, label: t("tree.edit"), action: () => renameExtNode(source, node)},
-      columnViewMenuItem(`${EXT_SOURCES[source].prefix}${node.id}`, node.name),
+      (node.kind === "playlist" || source === "rekordbox") &&
+        {icon: ICONS.stickyNotes, label: t(folder ? "tree.duplicate_folder" : "tree.duplicate"), action: () => duplicateExtNode(source, node)},
+      !tmp && columnViewMenuItem(`${EXT_SOURCES[source].prefix}${node.id}`, node.name),
     ]},
     {head: t("bulk.group_delete"), items: [
-      {icon: ICONS.trash, cls: "del", label: t("tree.delete"), action: () => deleteExtNode(source, node)},
+      (source === "rekordbox" && !tmp ? rbLock : it => it)(
+        {icon: ICONS.trash, cls: "del", label: t(tmp ? "rbplan.discard_node" : "tree.delete"), action: () => deleteExtNode(source, node)}),
     ]},
   ]);
 }
@@ -5433,7 +6116,8 @@ function extNodeMenuItems(source, node) {
 function extTreeNodeOf(treeId) {
   for (const source of Object.keys(EXT_SOURCES)) {
     if (!String(treeId).startsWith(`${source}:`)) continue;
-    const id = String(treeId).slice(source.length + 1);
+    let id = String(treeId).slice(source.length + 1);
+    if (source === "rekordbox") id = rbShownId(id);     // inzwischen angelegt
     const node = (EXT_TREES[source].nodes || []).find(n => String(n.id) === id);
     return node ? {source, node} : null;
   }
@@ -5446,11 +6130,13 @@ function extTreeNodeOf(treeId) {
 // alphabetisch) und kann nicht zurueck auf die oberste Ebene verschieben.
 async function moveExtNode({source, node}, btn, where) {
   let parentId = null, beforeId = null;
+  if (node.preview) { note(t("rbplan.copy_waits"), "soft"); return; }
   if (btn.dataset.lazy) {
     if (btn.dataset.lazy !== source) return;
   } else {
     const tgt = extTreeNodeOf(btn.dataset.id);
     if (!tgt || tgt.source !== source) { note(t("tree.ext_move_other"), "soft"); return; }
+    if (tgt.node.preview) { note(t("rbplan.copy_waits"), "soft"); return; }
     if (where === "into") {
       if (tgt.node.kind !== "folder") return;
       parentId = tgt.node.id;
@@ -5468,37 +6154,75 @@ async function moveExtNode({source, node}, btn, where) {
     if (!parentId) { note(t("tree.music_no_top"), "soft"); return; }
     if (String(parentId) === String(node.parent || "")) return;   // keine Reihenfolge in Music
   }
-  await withExtBusy(source, node.id, async () => {
-    try {
-      await extNodeEdit(source, {op: "move", id: node.id, parent_id: parentId, before_id: beforeId});
-      if (parentId) state.treeClosed = state.treeClosed.filter(id => id !== `${source}:${parentId}`);
-      await rbRefreshAfterWrite("__none__", source);
-    } catch (err) {
-      note(t("tree.move_failed", {error: err.message}), true, !!err.sticky);
-    }
+  if (parentId) state.treeClosed = state.treeClosed.filter(id => id !== `${source}:${parentId}`);
+  await extWrite(source, {
+    node: node.id, label: t("rbqueue.job_move", {name: node.name}),
+    apply: nodes => extMoveLocal(nodes, node.id, parentId, beforeId),
+    plan: () => ({op: "move", id: rbShownId(node.id), parent_id: rbShownId(parentId), before_id: rbShownId(beforeId), node_name: node.name}),
+    run: session => {
+      // Steht der Nachbar noch nicht in Rekordbox (Anlegen gescheitert): ans Ende.
+      const before = rbShownId(beforeId);
+      return extNodeEdit(source, {op: "move", id: rbRealId(node.id), parent_id: rbRealId(parentId),
+        before_id: rbIsTmp(before) ? null : before, session});
+    },
+    failed: err => note(t("tree.move_failed", {error: err.message}), true, !!err.sticky),
   });
 }
 
-async function extNodeEdit(source, body) {
-  if (source === "rekordbox") await rbEnsureClosed();
+function extNodeEdit(source, body) {
   return rbPost(source === "rekordbox" ? "/api/rekordbox-playlist-edit" : "/api/music-playlist-edit", body);
 }
 
 async function createExtNode(source, parentId, folder) {
   const props = await askPlaylistProps(t(folder ? "tree.dialog_new_folder" : "tree.dialog_new_playlist"), null, false);
   if (!props) return;
-  await withExtBusy(source, parentId, () => createExtNodeRun(source, parentId, folder, props));
+  if (parentId) state.treeClosed = state.treeClosed.filter(id => id !== `${source}:${rbShownId(parentId)}`);
+  state.treeClosed = state.treeClosed.filter(id => id !== EXT_SOURCES[source].root);
+  const tmp = source === "rekordbox" ? rbNewTmpId() : null;
+  await extWrite(source, {
+    node: tmp || parentId, tmp, label: t("rbqueue.job_create", {name: props.name}),
+    apply: nodes => extAddLocal(nodes, {id: rbShownId(tmp), parent: rbShownId(parentId),
+      kind: folder ? "folder" : "playlist", count: 0, name: props.name, seq: 1e9}),
+    plan: () => ({op: "create", name: props.name, parent_id: rbShownId(parentId), folder, tmp_id: tmp}),
+    run: session => extNodeEdit(source, {op: "create", name: props.name, parent_id: rbRealId(parentId), folder, session}),
+    done: data => note(t("tree.created", {name: data.name || props.name})),
+    failed: err => note(t("tree.create_failed", {error: err.message}), true, !!err.sticky),
+  });
 }
-async function createExtNodeRun(source, parentId, folder, props) {
-  try {
-    const data = await extNodeEdit(source, {op: "create", name: props.name, parent_id: parentId, folder});
-    if (parentId) state.treeClosed = state.treeClosed.filter(id => id !== `${source}:${parentId}`);
-    state.treeClosed = state.treeClosed.filter(id => id !== EXT_SOURCES[source].root);
-    await rbRefreshAfterWrite("__none__", source);
-    note(t("tree.created", {name: esc(data.name || props.name)}));
-  } catch (err) {
-    note(t("tree.create_failed", {error: err.message}), true, !!err.sticky);
+
+// Kopie direkt hinter dem Original, von dort laesst sie sich an jeden anderen Ort
+// ziehen. Die Art bleibt: eine normale Playlist bringt ihre Tracks mit, eine smarte
+// ihr Regelwerk, ein Ordner alles, was darin liegt (rekordbox.duplicate_playlist()).
+async function duplicateExtNode(source, node) {
+  const name = t("tree.copy_name", {name: node.name}), folder = node.kind === "folder";
+  const tmp = source === "rekordbox" ? rbNewTmpId() : null;
+  const style = extNodeStyle(source, node.id);
+  if (tmp) {
+    // Symbol, Farbe und auf/zu gleich unter der vorlaeufigen Kennung, rbAdoptTmp() zieht um.
+    const styles = {...state.extStyles}, closed = new Set(state.treeClosed);
+    for (const id of folder ? extSubtreeIds(EXT_TREES[source].nodes, node.id) : [String(node.id)]) {
+      const from = `${source}:${id}`, to = `${source}:${id === String(node.id) ? tmp : `${tmp}/${id}`}`;
+      if (styles[from]) styles[to] = styles[from];
+      if (closed.has(from)) closed.add(to);
+    }
+    state.extStyles = styles;
+    state.treeClosed = [...closed];
+    saveFilters();
   }
+  await extWrite(source, {
+    node: tmp || node.id, tmp, label: t("rbqueue.job_duplicate", {name: node.name}),
+    apply: nodes => extCopyLocal(nodes, nodes.find(n => String(n.id) === rbShownId(node.id)) || node, tmp, name),
+    plan: () => ({op: "duplicate", id: rbShownId(node.id), name, node_name: node.name, folder, tmp_id: tmp}),
+    run: session => extNodeEdit(source, {op: "duplicate", id: rbRealId(node.id), name, session}),
+    done: data => {
+      if (!tmp && (style.icon || style.color)) { setExtNodeStyle(source, data.id, style.icon, style.color); renderTree(); }
+      note(t("tree.created", {name}));
+    },
+    failed: err => {
+      if (tmp) rbForgetTmp(tmp);
+      note(t("tree.duplicate_failed", {error: err.message}), true, !!err.sticky);
+    },
+  });
 }
 
 // Bearbeiten wie bei eigenen Listen: Name geht ins Programm, Symbol und
@@ -5521,48 +6245,56 @@ async function renameExtNode(source, node) {
   renderTree();
   if (state.view === `${EXT_SOURCES[source].prefix}${node.id}`) renderPlaylistHeader();
   if (props.name === node.name) return;
-  await withExtBusy(source, node.id, () => renameExtNodeRun(source, node, props));
-}
-async function renameExtNodeRun(source, node, props) {
-  try {
-    await extNodeEdit(source, {op: "rename", id: node.id, name: props.name});
-    const view = VIEWS.find(v => v.id === `${EXT_SOURCES[source].prefix}${node.id}`);
-    if (view) view.label = props.name;
-    await rbRefreshAfterWrite("__none__", source);
-    if (state.view === view?.id) renderPlaylistHeader();
-  } catch (err) {
-    note(t("tree.rename_failed", {error: err.message}), true, !!err.sticky);
-  }
+  await extWrite(source, {
+    node: node.id, label: t("rbqueue.job_rename", {name: props.name}),
+    apply: nodes => {
+      const hit = nodes.find(n => String(n.id) === rbShownId(node.id));
+      if (hit) hit.name = props.name;
+    },
+    plan: () => ({op: "rename", id: rbShownId(node.id), name: props.name, node_name: node.name}),
+    run: session => extNodeEdit(source, {op: "rename", id: rbRealId(node.id), name: props.name, session}),
+    done: () => {
+      const view = VIEWS.find(v => v.id === `${EXT_SOURCES[source].prefix}${rbShownId(node.id)}`);
+      if (!view) return;
+      view.label = props.name;
+      if (state.view === view.id) renderPlaylistHeader();
+    },
+    failed: err => note(t("tree.rename_failed", {error: err.message}), true, !!err.sticky),
+  });
 }
 
 async function deleteExtNode(source, node) {
+  if (source === "rekordbox") {
+    // Nur vorgemerkt, in Rekordbox gibt es sie noch nicht: Vormerkung verwerfen.
+    const waiting = RB_PLAN.find(j => j.tmp_id === String(node.id));
+    if (waiting) { await rbDiscardPlan([waiting.id]); return; }
+    // Der Baum zeigt schon den Stand nach dem Uebertragen. Loeschte man jetzt einen Ordner,
+    // aus dem etwas erst herausgezogen wurde, ginge es in Rekordbox mit verloren.
+    if (RB_PLAN.length) { note(t("rbplan.first"), "soft"); openRekordboxWriteDialog(); return; }
+  }
   const ok = await askConfirmSimple(t("tree.delete_title", {name: node.name}),
     t(node.kind === "folder" ? "tree.ext_delete_note_folder" : "tree.ext_delete_note",
       {app: t(source === "rekordbox" ? "tree.root_rekordbox" : "tree.root_music")}));
   if (!ok) return;
-  await withExtBusy(source, node.id, () => deleteExtNodeRun(source, node));
-}
-async function deleteExtNodeRun(source, node) {
-  try {
-    await extNodeEdit(source, {op: "delete", id: node.id});
-    setExtNodeStyle(source, node.id, null, null);
-    // Geoeffnete Liste (oder eine darin) weg: zurueck auf die Bibliothek.
-    if (extSourceOfView(state.view) === source) {
-      const gone = new Set([node.id]);
-      let grew = true;
-      while (grew) {
-        grew = false;
-        for (const n of EXT_TREES[source].nodes) {
-          if (n.parent && gone.has(String(n.parent)) && !gone.has(String(n.id))) { gone.add(String(n.id)); grew = true; }
-        }
-      }
-      if (gone.has(String(state.view).slice(EXT_SOURCES[source].prefix.length))) selectView("all");
-    }
-    await rbRefreshAfterWrite("__none__", source);
-    note(t("tree.deleted", {name: esc(node.name)}));
-  } catch (err) {
-    note(t("tree.delete_failed", {error: err.message}), true, !!err.sticky);
-  }
+  const subtree = nodes => extSubtreeIds(nodes, rbShownId(node.id));
+  // Vor dem Schreiben bestimmen: danach fehlen die Knoten im Baum.
+  const gone = subtree(EXT_TREES[source].nodes);
+  await extWrite(source, {
+    node: node.id, label: t("rbqueue.job_delete", {name: node.name}), settled: true,
+    apply: nodes => {
+      const ids = subtree(nodes);
+      for (let i = nodes.length - 1; i >= 0; i--) if (ids.has(String(nodes[i].id))) nodes.splice(i, 1);
+    },
+    run: session => extNodeEdit(source, {op: "delete", id: rbRealId(node.id), session}),
+    done: () => {
+      setExtNodeStyle(source, rbShownId(node.id), null, null);
+      // Geoeffnete Liste (oder eine darin) weg: zurueck auf die Bibliothek.
+      if (extSourceOfView(state.view) === source
+          && gone.has(String(state.view).slice(EXT_SOURCES[source].prefix.length))) selectView("all");
+      note(t("tree.deleted", {name: node.name}));
+    },
+    failed: err => note(t("tree.delete_failed", {error: err.message}), true, !!err.sticky),
+  });
 }
 
 // "Mit TrackTab abgleichen": alle bekannten Tracks einer Rekordbox-Playlist, dieselbe
@@ -6296,6 +7028,7 @@ function applyDjMarks(djb) {
     r.gridTempo = djb.tempo[r.p] || null;
     r.gridSeq = (djb.tempo_seq && djb.tempo_seq[r.p]) || null;
     r.gridMain = (djb.tempo_main && djb.tempo_main[r.p]) || null;
+    r.gridBpm = (djb.grid_bpm && djb.grid_bpm[r.p]) || null;
     r.rbDiff = rbDiff[r.p] || null;
     r.rbTagFields = rbTagFields[r.p] || null;
     const cc = cueCounts[r.p];
@@ -6374,6 +7107,8 @@ async function syncMarks(opts) {
     if (djb) applyDjMarks(djb);
     // Erst nach den Markierungen: die Regeln lesen rb/im/ig/hc der Zeilen.
     recomputeAllSmart();
+    // Nicht darauf warten: die Liste ist ohne den Kommentar-Abgleich vollstaendig.
+    loadCommentPlans().catch(err => note(t("toast.comment_plan_failed", {error: err.message}), true));
   } catch (err) {
     note(t("toast.marks_load_failed", {error: err.message}), true);
   }
@@ -6390,7 +7125,8 @@ async function initStorage() {
       document.getElementById("btnQuit").style.display = "";
       document.getElementById("btnReplace").hidden = false;
       await syncMarks({djLater: true});
-      loadPlaylistLinks().then(() => setTimeout(syncAllLinks, 3000));
+      // Waehrend eines Umzugs ruht der Abgleich (der Server lehnt ihn ohnehin ab).
+      loadPlaylistLinks().then(() => setTimeout(() => { if (!MOVE_ACTIVE) syncAllLinks(); }, 3000));
       // Neue Dateien in den Bibliotheksordnern (Datei-Beobachter); der erste
       // Abgleich nach einem Neustart laeuft im Server, daher kurz versetzt.
       setTimeout(pollNewFiles, 1500);
@@ -6408,6 +7144,7 @@ async function initStorage() {
         refreshI18nCache();
         applyStaticI18n();
         applyToolbarLabels();
+        initFullBackup();              // offener Umzug, faelliges Backup ohne Platte
         // apiMode ist erst seit dem Ping oben oberhalb dieser Funktion sicher
         // gesetzt -- ein direkt beim DOMContentLoaded restaurierter
         // Warteschlangen-Stand (loadQueueState()) kann das Cover deshalb beim
@@ -6431,7 +7168,7 @@ async function initStorage() {
         MIK_NAME = (s.values.external_mik || "").split("/").pop().replace(/\.app$/, "");
         // BPM-/Tonart-Analyse (libsonare): Knoepfe nur, wenn die Bibliothek da ist.
         BPMKEY_AVAILABLE = !!s.bpmkey_available;
-        BPMKEY_AUTO = !!s.values.bpmkey_auto_drops;
+        BPMKEY_AUTO = autoDropParts(s.values, ["bpm", "key"]);
         // Genre-/Stimmungs-Analyse (onnxruntime + Modelle), gleiche Logik.
         GENREMOOD_AVAILABLE = !!s.genremood_available;
         // Beatgrid & Phrasen (onnxruntime + Phrasenmodell), gleiche Logik.
@@ -6444,10 +7181,10 @@ async function initStorage() {
         STEMS_AVAILABLE = !!s.stems_available;
         BPMKEY_INSTALLED = !!s.bpmkey_installed;
         GENREMOOD_INSTALLED = !!s.genremood_installed;
-        GENREMOOD_AUTO = !!s.values.genremood_auto_drops;
+        GENREMOOD_AUTO = autoDropParts(s.values, ["genre", "mood"]);
         GENREMOOD_MIN_PERCENT = Number(s.values.genremood_min_percent) || 5;
         MOOD_FIELD_WRITES = ["yes", "if_empty", "tag"].includes(s.values.genremood_write_mood);
-        GENREMOOD_WRITES = String(s.values.bpmkey_comment_content || "").includes("energy") || MOOD_FIELD_WRITES;
+        GENREMOOD_WRITES = !!(s.values.comment_pattern && s.values.comment_auto) || MOOD_FIELD_WRITES;
         // Kein Auto-detect wie bei MIK/Editor: Music.app ist auf jedem Mac
         // vorhanden, die Auswahl hier ist ein bewusstes Ein-/Ausschalten der
         // gesamten Integration (Baum, Knoepfe, Import, Sync, Cover-Autofill),
@@ -6468,6 +7205,7 @@ async function initStorage() {
         // Ohne Programm kein Ast im Seitenbaum und damit kein Abgleich (extMenuItems()).
         renderSourcesDot();
         RENAME_PATTERN = s.values.rename_pattern || "";
+        applyConvertSettings(s.values);
         REKORDBOX_QUALITY_CHECK = s.values.rekordbox_quality_check !== undefined
           ? !!s.values.rekordbox_quality_check : true;
         REKORDBOX_MIN_CUTOFF_KHZ = typeof s.values.rekordbox_min_cutoff_khz === "number"
@@ -10651,11 +11389,13 @@ const CELL_RENDERERS = {
     const f = state.view === "tag_issues" ? state.tagIssueFilter : null;
     // Unter "Cover fehlt" behaelt ein Track mit abweichendem Bild sein Badge (sonst stuende dort
     // faelschlich "Cover passt"); unter "Cover weicht ab" gibt es keine Tracks ohne Cover.
-    const issues = rowIssues(r);
-    const ignMode = f === ISSUE_FILTER_IGNORED;
+    const own = f === COMMENT_CODE ? commentIssueOpen(r) : null;
+    const issues = own ? [own, ...rowIssues(r)] : rowIssues(r);
+    const ignMode = f === ISSUE_FILTER_IGNORED || f === ISSUE_FILTER_COMMENT_IGNORED;
     const canIgnore = r._id === undefined && !r.ext && !r.gone;
     if (ignMode && canIgnore) {
-      const chips = rowIgnoredIssues(r).map(i => {
+      const ignored = f === ISSUE_FILTER_COMMENT_IGNORED ? [{code: COMMENT_CODE}] : rowIgnoredIssues(r);
+      const chips = ignored.map(i => {
         const label = issueLabel(i.code);
         return `<span class="tichip ign" title="${esc(label)}"><span>${esc(label)}</span>` +
           `<button type="button" class="tibtn" data-issueunign="${esc(r.p)}" data-issuecode="${esc(i.code)}" ` +
@@ -10683,9 +11423,11 @@ const CELL_RENDERERS = {
     // Aktion daran scheitert, also nur das Symbol vor dem Text.
     const edit = cellLayout() === "edit" && !(isDropRow(r) && !r.nativePath);
     const chips = issues.map(i => {
-      const auto = isRowAutoFix(r, i), label = issueLabel(i.code);
-      const tip = i.field ? `${label} (${t("field." + i.field) || i.field})` : label;
+      const cmt = i.code === COMMENT_CODE;
+      const auto = cmt || isRowAutoFix(r, i), label = issueLabel(i.code);
+      const tip = (i.field ? `${label} (${t("field." + i.field) || i.field})` : label) + (i.detail ? "\n" + i.detail : "");
       const btn = !edit ? ICONS[auto ? "sparkles" : "pencil"]
+        : cmt ? `<button type="button" class="tibtn" data-commentfix="${esc(r.p)}" title="${esc(t("tagissue.comment_fix"))}">${ICONS.sparkles}</button>`
         : auto ? `<button type="button" class="tibtn" data-tagfixauto="${esc(r.p)}" title="${esc(t("fixtag.auto_fix_button"))}">${ICONS.sparkles}</button>`
                : `<button type="button" class="tibtn" data-tagfixmanual="${esc(r.p)}" title="${esc(t("fixtag.manual_edit_link"))}">${ICONS.pencil}</button>`;
       const ign = canIgnore
@@ -10882,7 +11624,7 @@ function playerRemoveTarget() {
   if (inList) return {kind: "tracktab", icon: ICONS.listX,
     title: t("tree.remove_from_list", {name: inList.name}), run: r => removeFromPlaylist(inList.id, [r.p])};
   const rbList = currentRekordboxPlaylist();
-  if (rbList) return {kind: "rekordbox", icon: ICONS.listX,
+  if (rbList) return {kind: "rekordbox", icon: ICONS.listX, locks: rbWrittenKeys(rbList),
     title: t("rb.remove_from_playlist", {playlist: rbList.name}), run: r => removeFromRekordboxPlaylist([r])};
   const musicList = currentMusicPlaylist();
   if (musicList) return {kind: "music", icon: ICONS.listMinus,
@@ -10973,22 +11715,22 @@ function rowMoreMenuItems(r) {
     layout === "dj" && live && {icon: ICONS.listPlus, label: t("tree.add_to_playlist"), action: () => openPlaylistPicker([r.p])},
     removeInMenu && inList && {icon: ICONS.listX, label: t("tree.remove_from_list", {name: inList.name}),
       action: () => removeFromPlaylist(inList.id, [r.p])},
-    removeInMenu && rbList && {icon: ICONS.listX, label: t("rb.remove_from_playlist", {playlist: rbList.name}),
-      action: () => removeFromRekordboxPlaylist([r])},
+    removeInMenu && rbList && rbLockEntries(rbList, [r], {icon: ICONS.listX, label: t("rb.remove_from_playlist", {playlist: rbList.name}),
+      action: () => removeFromRekordboxPlaylist([r])}),
     removeInMenu && musicList && {icon: ICONS.listMinus, label: t("music.remove_from_playlist", {playlist: musicList.name}),
       action: () => removeFromMusicPlaylist([r])},
   ]}];
   if (layout !== "player") {
     const withRb = REKORDBOX_NAME && apiMode;
     groups.push({head: t("bulk.group_rekordbox"), items: [
-      withRb && !r.gone && !r.rb && {icon: SVG(LUCIDE_ICONS.plus), label: t("dj.rb_add"), title: t("dj.rb_add_title"),
-        action: () => djBulkRekordbox([r], "add")},
+      withRb && !r.gone && !r.rb && rbLock({icon: SVG(LUCIDE_ICONS.plus), label: t("dj.rb_add"), title: t("dj.rb_add_title"),
+        action: () => djBulkRekordbox([r], "add")}),
       withRb && !r.gone && r.rb && {icon: SVG(LUCIDE_ICONS.download), label: t("dj.rb_load"), title: t("dj.rb_load_title"),
         action: () => djBulkRekordbox([r], "load")},
-      withRb && !r.gone && r.rb && {icon: SVG(LUCIDE_ICONS.upload), label: t("dj.rb_update"), title: t("dj.rb_update_title"),
-        action: () => djBulkRekordbox([r], "update")},
-      withRb && (rbList || (r.rb && !r.ext)) && {icon: ICONS.delete, cls: "del", label: t("rb.remove_from_collection"),
-        action: () => removeFromRekordboxCollection([r])},
+      withRb && !r.gone && r.rb && rbLock({icon: SVG(LUCIDE_ICONS.upload), label: t("dj.rb_update"), title: t("dj.rb_update_title"),
+        action: () => djBulkRekordbox([r], "update")}),
+      withRb && (rbList || (r.rb && !r.ext)) && rbLock({icon: ICONS.delete, cls: "del", label: t("rb.remove_from_collection"),
+        action: () => removeFromRekordboxCollection([r])}),
     ]});
     groups.push({head: t("bulk.group_edit"), items: [
       layout === "dj" && live && {icon: ICONS.edit, label: t("action.edit_tags"), action: () => openTagsPopup(r)},
@@ -11052,6 +11794,7 @@ function rowMoreMenuItems(r) {
 function closeRowMoreMenu() {
   const menu = document.getElementById("rowMoreMenu");
   if (!menu) return;
+  if (TIP.target && menu.contains(TIP.target)) hideTip();
   menu.classList.remove("show");
   menu.innerHTML = "";
   if (menu._forBtn) menu._forBtn.classList.remove("open");
@@ -11080,7 +11823,7 @@ function openContextMenu(items, btn, point = null) {
   menu.innerHTML = items.map(it => it.sep
     ? `<div class="menusep"></div>`
     : it.head ? `<div class="menuhead">${esc(it.head)}</div>`
-    : `<button type="button" class="${it.cls || ""}" title="${esc(it.title || it.label)}">` +
+    : `<button type="button" class="${it.cls || ""}" title="${esc(it.title || it.label)}"${rbLockAttr(it.rblock)}${it.disabled ? " disabled" : ""}>` +
       `${it.icon || ""}<span>${esc(it.label)}</span></button>`).join("");
   const actions = items.filter(it => !it.sep && !it.head);
   menu.querySelectorAll("button").forEach((el, idx) => el.onclick = ev => {
@@ -11175,7 +11918,7 @@ const TIP = {el: null, target: null, timer: 0, hiddenAt: 0};
 // Jedes Element mit title bekommt denselben Tooltip. Ein schlichter title erscheint
 // verzoegert (TIP_DELAY_MS), eine Hilfestellung -- zweite Zeile (data-tip-hint),
 // Erklaertext (data-tip-plain), "Titel — Erklaerung" oder data-tip-now -- sofort.
-const TIP_SELECTOR = "[title]:not(:disabled):not(iframe):not(svg), [data-tip-title]";
+const TIP_SELECTOR = `[title]:not(:disabled):not(iframe):not(svg), [data-tip-title], ${RB_LOCKED}`;
 const TIP_DELAY_MS = 700;
 
 function tipElement() {
@@ -11213,9 +11956,18 @@ function placeTip(el, html, plain, wide) {
   tip.innerHTML = html;
   tip.classList.toggle("plain", !!plain);
   tip.classList.toggle("wide", !!wide);
-  tip.classList.remove("below");
+  tip.classList.remove("below", "side");
   const r = el.getBoundingClientRect();
   const w = tip.offsetWidth, h = tip.offsetHeight;
+  // Menueeintrag: neben das Menue, darueber verdeckte er den naechsten Eintrag.
+  const menu = el.closest(".rowmore-menu");
+  if (menu) {
+    const m = menu.getBoundingClientRect();
+    tip.classList.add("side", "show");
+    tip.style.left = `${m.right + w + 12 < window.innerWidth ? m.right + 8 : Math.max(4, m.left - w - 8)}px`;
+    tip.style.top = `${Math.max(4, Math.min(r.top + r.height / 2 - h / 2, window.innerHeight - h - 4))}px`;
+    return;
+  }
   let top = r.top - h - 8;
   if (top < 4) { top = r.bottom + 8; tip.classList.add("below"); }
   const center = r.left + r.width / 2;
@@ -11228,6 +11980,11 @@ function placeTip(el, html, plain, wide) {
 
 function showTip(el) {
   if (!el.isConnected || TIP.target !== el) return;
+  if (el.matches(RB_LOCKED)) {
+    const lock = rbLockText(el.dataset.rblock);
+    placeTip(el, `<b>${esc(lock.title)}</b><span>${esc(lock.hint)}</span>`);
+    return;
+  }
   // "Titel — Erklaerung" (so stehen viele Texte in de.js) teilt sich selbst
   // in fette erste und gedaempfte zweite Zeile.
   let text = el.dataset.tipTitle || "", hint = el.dataset.tipHint || "";
@@ -11243,6 +12000,13 @@ function showTip(el) {
 // bleibt der Browser-Tooltip).
 function armTip(el, delay) {
   const text = el.getAttribute("title") || el.dataset.tipTitle || "";
+  // Wegen Rekordbox gesperrt: der Grund steht nirgends sonst, deshalb immer und sofort.
+  if (el.matches(RB_LOCKED)) {
+    if (text) { el.dataset.tipTitle = text; el.removeAttribute("title"); }
+    TIP.target = el;
+    TIP.timer = setTimeout(() => showTip(el), 0);
+    return true;
+  }
   // Steht derselbe Text schon sichtbar im Element (Menueeintraege, beschriftete
   // Knoepfe), braeuchte es keinen Tooltip.
   if (!text || text === el.textContent.trim()) return false;
@@ -11268,7 +12032,7 @@ document.addEventListener("pointerover", ev => {
   armTip(el, Date.now() - TIP.hiddenAt < 400 ? 0 : TIP_DELAY_MS);
 });
 // Das ? der Einstellungen (.sethelpq) oeffnet auch per Tastatur und per
-// Klick/Tipp -- dort ist der Tooltip der einzige Weg zum Hinweis.
+// Klick/Tipp: Fokus zeigt den Tooltip, der Klick das Overlay.
 document.addEventListener("focusin", ev => {
   const el = ev.target.closest ? ev.target.closest(".sethelpq") : null;
   if (!el || el === TIP.target || !ev.target.matches(":focus-visible")) return;
@@ -11283,7 +12047,7 @@ document.addEventListener("click", ev => {
   if (!el) return;
   ev.preventDefault();   // steht im <label>: nicht das Feld umschalten
   hideTip();
-  armTip(el, 0);
+  openSettingHelp(el);
 }, true);
 document.addEventListener("pointerout", ev => {
   if (TIP.target && !(ev.relatedTarget && TIP.target.contains(ev.relatedTarget))
@@ -11304,7 +12068,8 @@ function rowRemoveBtnHtml(r) {
   // Fremdzeilen (r.ext) nur aus Music-/Rekordbox-Listen; in Bearbeiten auch
   // fehlende Dateien, damit sich ein toter Eintrag aus der Liste nehmen laesst.
   return listRemove && (r.ext ? listRemove.kind !== "tracktab" : state.layout === "edit" || !r.gone)
-    ? `<button class="iconbtn plain" data-plremove="${r.i}" title="${esc(listRemove.title)}">${listRemove.icon}</button>` : "";
+    ? `<button class="iconbtn plain" data-plremove="${r.i}" title="${esc(listRemove.title)}"${
+      listRemove.locks && listRemove.locks.has(extRowKey(r)) ? rbLockAttr(listRemove.title) : ""}>${listRemove.icon}</button>` : "";
 }
 function rowMoreBtnHtml(r) {
   return state.layout !== "player" && rowMoreMenuItems(r).length
@@ -11574,6 +12339,7 @@ const ROW_CLICK_ACTIONS = {
   },
   // Ignorieren je Track: nur dieser Track, auch bei Album-Cover-Meldungen (Nutzervorgabe:
   // das Album bleibt stehen, bis jeder Track behoben oder ignoriert ist).
+  commentfix: b => openCommentPreview(DATA.filter(x => x.p === b.dataset.commentfix)),
   issueign: b => issueIgnoreRun([{path: b.dataset.issueign, code: b.dataset.issuecode}], true),
   issueunign: b => issueIgnoreRun([{path: b.dataset.issueunign, code: b.dataset.issuecode}], false),
   // Ganzes Album (nur Album-Cover-Meldungen): alle Tracks, die JETZT eine Meldung haben, je
@@ -11756,6 +12522,9 @@ function onTableDragStart(ev) {
     document.body.classList.remove("dragging-tracks");
     clearTreeDropMarks();
     clearRowDropMarks();
+    // Ueber einer Zeile losgelassen, die Rekordbox gerade nicht umsortieren laesst.
+    if (rbReorderable && RB_DRAG_BLOCKED && RB_DRAG_BLOCKED !== tr) rbLockNote(t("rbplan.reorder"));
+    RB_DRAG_BLOCKED = null;
   }, {once: true});
   // Ist die gezogene Zeile Teil der Mehrfachauswahl, wandert die GANZE
   // Auswahl mit -- sonst waere das Auswaehlen mehrerer Zeilen fuer den Baum
@@ -11807,6 +12576,10 @@ function onTableDragStart(ev) {
 // schaltet auf die manuelle Reihenfolge zurueck) oder in einer Rekordbox-
 // Playlist (DND_ROWS, schreibt die Reihenfolge nach Rekordbox, nur wenn es
 // geschlossen ist). Die eigene Playlist hat Vorrang, wie bisher.
+// Zeile, ueber der das Umsortieren zuletzt abgelehnt wurde: der Hinweis kommt erst beim
+// Loslassen (dragend), sonst staende er auch auf dem Weg in den Baum da.
+let RB_DRAG_BLOCKED = null;
+document.addEventListener("dragover", () => { RB_DRAG_BLOCKED = null; }, true);
 function rowDropKind(ev) {
   const kind = ROW_CTX.plNodeId && apiMode ? DND_TRACKS : ROW_CTX.rbReorderable ? DND_ROWS : null;
   return kind && [...(ev.dataTransfer.types || [])].includes(kind) ? kind : null;
@@ -11815,7 +12588,12 @@ function onTableDragOver(ev) {
   const tr = dragRowOf(ev, ev.currentTarget);
   const kind = tr && rowDropKind(ev);
   if (!kind) return;
-  if (kind === DND_ROWS && rbRunning) { ev.dataTransfer.dropEffect = "none"; clearRowDropMarks(); return; }
+  if (kind === DND_ROWS && rbRunning) {
+    ev.dataTransfer.dropEffect = "none";
+    clearRowDropMarks();
+    RB_DRAG_BLOCKED = tr;
+    return;
+  }
   ev.preventDefault();
   ev.dataTransfer.dropEffect = "move";
   const rect = tr.getBoundingClientRect();
@@ -12179,7 +12957,7 @@ function bulkGroupsHtml(groups, handlers) {
       if (it.html) return it.html;
       handlers.push(it.run);
       return `<button class="iconbtn ${it.cls || "plain"}"${it.id ? ` id="${it.id}"` : ""} data-bulkbtn="${handlers.length - 1}"` +
-        ` title="${esc(it.title)}"${it.hint ? ` data-tip-hint="${esc(it.hint)}"` : ""}>${it.icon}</button>`;
+        ` title="${esc(it.title)}"${it.hint ? ` data-tip-hint="${esc(it.hint)}"` : ""}${rbLockAttr(it.rblock)}${it.disabled ? " disabled" : ""}>${it.icon}</button>`;
     }).join("");
     return `<div class="bulkgroup"><div class="grouplabel">${esc(g.label)}</div>` +
       `<div class="groupicons${g.cls ? " " + g.cls : ""}">${inner}</div></div>`;
@@ -12225,8 +13003,8 @@ function bulkListsGroup(rows) {
       run: () => { const paths = rows.filter(r => !r.gone).map(r => r.p); if (paths.length) openPlaylistPicker(paths); }},
     own && {icon: ICONS.listX, cls: "", title: t("tree.remove_from_list", {name: own.name}),
       run: () => removeFromPlaylist(own.id, rows.map(r => r.p))},
-    rbList && {icon: ICONS.listX, cls: "", title: t("rb.remove_from_playlist", {playlist: rbList.name}),
-      run: () => removeFromRekordboxPlaylist(rows)},
+    rbList && rbLockEntries(rbList, rows, {icon: ICONS.listX, cls: "", title: t("rb.remove_from_playlist", {playlist: rbList.name}),
+      run: () => removeFromRekordboxPlaylist(rows)}),
     musicList && {icon: ICONS.listMinus, cls: "", title: t("music.remove_from_playlist", {playlist: musicList.name}),
       run: () => removeFromMusicPlaylist(rows)},
   ]};
@@ -12240,15 +13018,15 @@ function bulkRekordboxGroup(rows) {
   if (!REKORDBOX_NAME) return null;
   const live = rows.filter(r => !r.gone);
   return {label: t("bulk.group_rekordbox"), items: [
-    apiMode && live.some(r => !r.rb) && {icon: SVG(LUCIDE_ICONS.plus), title: t("dj.rb_add"),
-      hint: t("dj.bulk_rb_add_title"), run: () => djBulkRekordbox(rows, "add")},
+    apiMode && live.some(r => !r.rb) && rbLock({icon: SVG(LUCIDE_ICONS.plus), title: t("dj.rb_add"),
+      hint: t("dj.bulk_rb_add_title"), run: () => djBulkRekordbox(rows, "add")}),
     apiMode && live.length && {icon: SVG(LUCIDE_ICONS.download), title: t("dj.rb_load"), hint: t("dj.rb_load_title"),
       run: () => djBulkRekordbox(rows, "load")},
-    apiMode && live.length && {icon: SVG(LUCIDE_ICONS.upload), title: t("dj.rb_update"), hint: t("dj.rb_update_title"),
-      run: () => djBulkRekordbox(rows, "update")},
-    apiMode && (currentRekordboxPlaylist() || rows.some(r => r.rb && !r.ext)) && {icon: ICONS.delete, cls: "del",
+    apiMode && live.length && rbLock({icon: SVG(LUCIDE_ICONS.upload), title: t("dj.rb_update"), hint: t("dj.rb_update_title"),
+      run: () => djBulkRekordbox(rows, "update")}),
+    apiMode && (currentRekordboxPlaylist() || rows.some(r => r.rb && !r.ext)) && rbLock({icon: ICONS.delete, cls: "del",
       title: t("rb.remove_from_collection"),
-      run: () => removeFromRekordboxCollection(currentRekordboxPlaylist() ? rows : rows.filter(r => r.rb && !r.ext))},
+      run: () => removeFromRekordboxCollection(currentRekordboxPlaylist() ? rows : rows.filter(r => r.rb && !r.ext))}),
   ]};
 }
 
@@ -12542,8 +13320,9 @@ function bulkKeySyncShown(rows, isDrop) {
 // nachgezogen (fieldsToDropRow, wie beim Tags-Dialog). isDrop=true: Zeilen aus drops.
 // workers: Messen kostet je Datei 2-4 s CPU -- im Hintergrund (Auto-Lauf) nur eine
 // Datei gleichzeitig, auf Knopfdruck zwei. quiet: kein Fortschritts-/Fertig-Toast.
+// parts: nur diese Teile messen (["bpm", "key"]), ohne Angabe alles Eingeschaltete.
 async function analyseBpmKey(rows, isDrop, opts) {
-  const {workers = 2, quiet = false} = opts || {};
+  const {workers = 2, quiet = false, parts} = opts || {};
   const todo = rows.filter(r => !r.gone && (!isDrop || r.nativePath));
   if (!todo.length) return;
   // Offener DJ-Editor: Grid und laengstes Tempo vorher speichern, sonst rechnet der
@@ -12563,7 +13342,7 @@ async function analyseBpmKey(rows, isDrop, opts) {
         stopPlayerFor(r.p);
         const res = await fetch("/api/bpmkey", {method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({path: r.p})});
+          body: JSON.stringify({path: r.p, parts})});
         const data = await res.json();
         if (!data.ok) throw new Error(data.error || t("error.unknown"));
         if (data.status === "unavailable") { missing = true; continue; }
@@ -12910,6 +13689,7 @@ async function stemsApprove(kind) {
     if (idx.length) { invalidateFieldValueCache(); render(); }
     const parts = [t("stems.saved", {name: baseName(d.path)})];
     if (d.music === true) parts.push(t("stems.music_ok"));
+    else if (d.music === "unsupported") parts.push(t("stems.music_unsupported"));
     else if (typeof d.music === "string") parts.push(t("stems.music_failed", {error: d.music}));
     const rb = d.rekordbox || {};
     if (rb.status === "added") parts.push(t(rb.grid ? "stems.rb_added_grid" : "stems.rb_added"));
@@ -12954,7 +13734,7 @@ function bulkGenreMoodShown(rows, isDrop) {
 // Bibliothekszeilen bekommen die frische Server-Zeile, Einzelpruefungen
 // werden aus 'result' (+ geschriebenen Feldern) nachgezogen.
 async function analyseGenreMood(rows, isDrop, opts) {
-  const {workers = 2, quiet = false} = opts || {};
+  const {workers = 2, quiet = false, parts} = opts || {};
   const todo = rows.filter(r => !r.gone && (!isDrop || r.nativePath));
   if (!todo.length) return;
   const pt = quiet ? null : progressToast(t("toast.genremood_running", {count: todo.length}));
@@ -12970,7 +13750,7 @@ async function analyseGenreMood(rows, isDrop, opts) {
         if (GENREMOOD_WRITES) stopPlayerFor(r.p);
         const res = await fetch("/api/genremood", {method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({path: r.p})});
+          body: JSON.stringify({path: r.p, parts})});
         const data = await res.json();
         if (!data.ok) throw new Error(data.error || t("error.unknown"));
         if (data.status === "unavailable") { missing = true; continue; }
@@ -13299,6 +14079,7 @@ function applyRowUpdate(i, row) {
   // Interpret/Titel/Album/Pfad koennen sich hier geaendert haben -- der gemerkte
   // Suchbereich der Zeile ist damit hinfaellig (siehe scopeEntry()).
   dropScopeCache(DATA[i]);
+  queueCommentPlan(DATA[i].p);
 }
 
 // Eine Bibliothekszeile hat einen neuen Pfad (Music.app hat nach einem
@@ -13437,11 +14218,19 @@ function openFixPopup(r, isDrop) {
 const QUICK_FIX_ID3_CODES = new Set(["id3_v1_only", "id3_v22"]);
 const quickFixField = i => QUICK_FIX_ID3_CODES.has(i.code) ? "id3"
   : i.code === "oversized_cover" || ALBUM_COVER_CODES.has(i.code) ? "cover" : i.field;
+// Von Hand zu pruefen, aber mit eindeutigem Vorschlag: der Stift der Bubble oeffnet die Vorschau,
+// in der nichts vorausgewaehlt ist. Der normale Quick Fix fasst sie nie an.
+const PREVIEW_ONLY_CODES = new Set(["bpm_grid_check"]);
 // Codes, die ein Quick Fix an dieser Zeile anfassen darf: nicht ignorierte,
 // Quick-Fix-faehige Auffaelligkeiten, ggf. eingegrenzt auf 'codes' (Bubble).
 function quickFixAllowed(r, codes) {
   const out = new Set();
-  for (const i of rowIssues(r)) if (isRowAutoFix(r, i) && (!codes || codes.has(i.code))) out.add(i.code);
+  for (const i of rowIssues(r)) {
+    // "bpm_grid_check" nur, wenn ausdruecklich verlangt (Vorschau ohne gesetzte Haken).
+    if (codes ? codes.has(i.code) && (isRowAutoFix(r, i) || PREVIEW_ONLY_CODES.has(i.code)) : isRowAutoFix(r, i)) out.add(i.code);
+  }
+  // Kommentar nach Muster: nur, wenn ausdruecklich verlangt (openCommentPreview()).
+  if (codes && codes.has(COMMENT_CODE) && commentIssueOpen(r)) out.add(COMMENT_CODE);
   return out;
 }
 // Datei-seitige Codes (taganomaly.fix_safe(), /api/fix-tag-issues) einer Zeile.
@@ -13455,7 +14244,7 @@ const quickFixServerCodes = (r, allow, skip) => [...new Set((r.ti || [])
 // Kette aus taganomaly._check_cleanup()), sonst 'base'; danach wie plan_safe() Steuerzeichen raus,
 // Leerraum weg, NFC. 'allow' (Set) grenzt auf diese Codes ein.
 const DROP_TEXT_CLEAN_CODES = new Set(["control_chars", "leading_trailing_ws", "nfc_nfd_mismatch",
-  "web_junk", "video_words", "underscore_spaces", "unresolved_genre_code", ...DROP_SUGGEST_CODES]);
+  "web_junk", "multi_spaces", "unresolved_genre_code", ...DROP_SUGGEST_CODES]);
 const DROP_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\n\r]/g;
 function dropCleanValue(r, field, base, allow) {
   if (!isDropRow(r)) return null;
@@ -13511,6 +14300,29 @@ function quickFixPlan(r, isDrop, opts = {}, server = null) {
     cur.title = body.title = nv;
     clientCodes.push("tempo_change_title");
   }
+  // BPM gegen Beatgrid: Feld und/oder Kommentar auf das gerundete Grid-Tempo. Vor den Regeln,
+  // die denselben Kommentar noch aendern koennen.
+  const bpm = !isDrop && (allow.has("bpm_grid") || allow.has("bpm_grid_check")) ? bpmCheck(r) : null;
+  if (bpm) {
+    const code = bpm.auto ? "bpm_grid" : "bpm_grid_check";
+    if (allow.has(code)) {
+      if (bpm.fileOff && !skip.has("bpm")) {
+        body.bpm = bpm.want;
+        mark("bpm", code, r.bp ? String(r.bp).replace(".", ",") : t("tagissue.bpm_none"), String(bpm.want));
+      }
+      if (bpm.commentOff && !skip.has("comment")) {
+        const nv = commentWithTempo(cur.comment, bpm.want);
+        mark("comment", code, cur.comment, nv);
+        cur.comment = body.comment = nv;
+      }
+      if ("bpm" in body || "comment" in body) clientCodes.push(code);
+    }
+  }
+  if (!isDrop && allow.has(COMMENT_CODE) && !skip.has("comment") && commentIssueOf(r)) {
+    mark("comment", COMMENT_CODE, cur.comment, r.cmPlan.new);
+    cur.comment = body.comment = r.cmPlan.new;
+    clientCodes.push(COMMENT_CODE);
+  }
   if (allow.has("key_notation") && !skip.has("key") && keyIssueOf(r) && (!isDrop || r.nativePath)) {
     body.key = keyLabel(r.ky);
     mark("key", "key_notation", r.kr || "", body.key);
@@ -13553,7 +14365,7 @@ function quickFixPlan(r, isDrop, opts = {}, server = null) {
     }
   }
   clientCodes.push(...ruleHit);
-  return {allow, serverCodes, albumCover, body, tags, changes, clientCodes, rules: ruleHit.size > 0};
+  return {allow, serverCodes, albumCover, body, tags, changes, clientCodes, sync: ruleHit.size > 0 || "bpm" in body || "comment" in body};
 }
 
 // Schreibt die Quick-Fix-Korrekturen einer Zeile und zieht das Ergebnis lokal
@@ -13596,7 +14408,7 @@ async function fixTagIssuesOne(r, isDrop, opts = {}) {
     else {
       applyRowUpdate(r.i, data.row);
       // Rekordbox (sofort bzw. vorgemerkt) gebuendelt ueber /api/tag-replace-finish.
-      if (plan.rules && r.rb) noteTagSync(r.p);
+      if (plan.sync && r.rb) noteTagSync(r.p);
     }
   }
   if (plan.tags) await applyRuleTags(r, plan.tags);
@@ -13651,7 +14463,8 @@ function openTagIssuesPopup(r, isDrop) {
       const auto = isRowAutoFix(r, i);
       const fieldLabel = i.field ? t("field." + i.field) : "";
       const suggestion = i.suggestion
-        ? `<div class="dim">${esc(t("fixtag.mojibake_preview_label"))}: „${esc(i.suggestion)}“</div>` : "";
+        ? `<div class="dim">${esc(t("fixtag.mojibake_preview_label"))}: „${esc(i.suggestion)}“</div>`
+        : i.detail ? `<div class="dim">${esc(i.detail)}</div>` : "";
       return `<div>${auto ? "🔧" : "✋"} ${esc(issueLabel(i.code))}` +
         `${fieldLabel ? ` <span class="dim">(${esc(fieldLabel)})</span>` : ""}${suggestion}</div>`;
     }).join("") : `<div>${esc(t("fixtag.no_issues"))}</div>`;
@@ -13684,17 +14497,35 @@ function openTagIssuesPopup(r, isDrop) {
   };
 }
 
-// ── Konverter (MP3 320 kbps CBR / AAC 256 kbps / AIFF) ──────────────────
+// ── Konverter ───────────────────────────────────────────────────────────
+// Zielformate (convert.TARGETS) in Anzeigereihenfolge; angeboten wird, was in
+// den Einstellungen eingeschaltet ist (convert_<id>, CONVERT_ENABLED).
+// 'done' = Endungen verlustfreier Dateien, die schon im Zielformat sind.
+var CONVERT_TARGETS = [
+  {id: "mp3_320", label: "convert.target_mp3", info: "convert.info_mp3"},
+  {id: "aac_256", label: "convert.target_aac", info: "convert.info_aac"},
+  {id: "aiff", label: "convert.target_aiff", info: "convert.info_lossless", done: ["aiff", "aif", "aifc"]},
+  {id: "wav", label: "convert.target_wav", info: "convert.info_lossless", done: ["wav"]},
+  {id: "flac", label: "convert.target_flac", info: "convert.info_lossless", done: ["flac"]},
+  {id: "alac", label: "convert.target_alac", info: "convert.info_lossless", done: ["m4a", "mp4", "alac"]},
+];
+var CONVERT_ENABLED = null;                  // Set der ids, null = Einstellungen unbekannt
+
+function applyConvertSettings(values) {
+  CONVERT_ENABLED = new Set(CONVERT_TARGETS.map(x => x.id).filter(id => values["convert_" + id]));
+  if (!CONVERT_ENABLED.size) CONVERT_ENABLED = null;
+}
+
 // Reine Entscheidungsfunktion ohne I/O, spiegelt app/convert.py::decide()
 // 1:1 -- Vorfilter, damit offensichtlich unpassende Zeilen (Upscaling,
 // bereits im Zielformat) gar nicht erst gesendet werden. Der Server prueft
 // dieselbe Tabelle autoritativ noch einmal nach.
 function convertDecision(r, target) {
   const suffix = (r.p.split(".").pop() || "").toLowerCase();
-  if (target === "aiff") {
+  const lossless = CONVERT_TARGETS.find(x => x.id === target && x.done);
+  if (lossless) {
     if (r.fam !== "lossless") return "skip_upscale";
-    if (suffix === "aiff" || suffix === "aif") return "skip_already_target";
-    return "allow";
+    return lossless.done.includes(suffix) ? "skip_already_target" : "allow";
   }
   if (target === "aac_256") {
     if (r.fam === "lossless") return "allow";
@@ -13714,26 +14545,43 @@ function openConvertPopup(rows, isDrop) {
   const ov = document.getElementById("convertOverlay");
   document.getElementById("convertFile").textContent =
     t("confirm.selected_tracks", {count: rows.length});
-  const btnMp3 = document.getElementById("convertTargetMp3");
-  const btnAiff = document.getElementById("convertTargetAiff");
-  const btnAac = document.getElementById("convertTargetAac");
+  const box = document.getElementById("convertTargets");
+  const info = document.getElementById("convertInfo");
+  const offered = CONVERT_TARGETS.filter(x => !CONVERT_ENABLED || CONVERT_ENABLED.has(x.id));
   const trashToggle = document.getElementById("convertTrash");
   trashToggle.checked = true;
+  const help = document.getElementById("convertHelp");
+  help.innerHTML = ICONS.helpQ;
+  help.dataset.help = help.title = t("convert.note");
+  help.dataset.helpTitle = t("convert.title");
+  help.setAttribute("aria-label", t("convert.note"));
   const status = document.getElementById("convertStatus");
   status.textContent = ""; status.className = "";
   const yes = document.getElementById("convertYes"), no = document.getElementById("convertNo");
   yes.disabled = false; no.disabled = false;
 
-  let target = "mp3_320";
+  // Jedes Ziel zeigt, wie viele Dateien es annimmt; vorgewaehlt ist das erste mit Treffern.
+  const usable = new Map(offered.map(x =>
+    [x.id, rows.filter(r => convertDecision(r, x.id) === "allow").length]));
+  let target = (offered.find(x => usable.get(x.id)) || offered[0]).id;
+  box.innerHTML = offered.map(x => `<button type="button" class="csbtn" data-target="${x.id}">${
+    esc(t(x.label))}</button>`).join("");
   const applyTarget = () => {
-    btnMp3.classList.toggle("on", target === "mp3_320");
-    btnAac.classList.toggle("on", target === "aac_256");
-    btnAiff.classList.toggle("on", target === "aiff");
+    box.querySelectorAll(".csbtn").forEach(b => {
+      b.classList.toggle("on", b.dataset.target === target);
+      b.setAttribute("aria-pressed", b.dataset.target === target);
+    });
+    const parts = [t(offered.find(x => x.id === target).info),
+      t("convert.info_count", {count: usable.get(target), total: rows.length})];
+    if (target === "flac" && !isDrop && MUSIC_NAME) parts.push(t("convert.info_flac_music"));
+    info.textContent = parts.join(" ");
+    yes.disabled = !usable.get(target);
   };
   applyTarget();
-  btnMp3.onclick = () => { target = "mp3_320"; applyTarget(); };
-  btnAac.onclick = () => { target = "aac_256"; applyTarget(); };
-  btnAiff.onclick = () => { target = "aiff"; applyTarget(); };
+  box.onclick = e => {
+    const b = e.target.closest("[data-target]");
+    if (b) { target = b.dataset.target; applyTarget(); }
+  };
   ov.style.display = "flex";
 
   return new Promise(resolve => {
@@ -15070,6 +15918,25 @@ function tagSuggestRow(btn) {
   row.appendChild(ign);
   return row;
 }
+// Vorschlag unter dem BPM-Feld: das gerundete Tempo des Beatgrids.
+function syncTagsBpmBtn(r, issue, check) {
+  const btn = document.getElementById("tagsSuggestBpm"), input = document.getElementById("tagsBpm");
+  if (!btn || !input) return;
+  const row = tagSuggestRow(btn), ign = row.querySelector(".tagsuggestign");
+  const want = check && check.fileOff ? check.want : 0;
+  const sync = () => { row.hidden = btn.hidden = !want || parseFloat(input.value) === want; };
+  input.oninput = sync;
+  btn.innerHTML = want ? tagSuggestHtml(t("tags.suggest_grid"), String(want)) : "";
+  btn.title = issue ? issue.detail : "";
+  btn.onclick = () => {
+    input.value = want;
+    input.dispatchEvent(new Event("input", {bubbles: true}));
+  };
+  ign.hidden = !want || !tagsCanIgnore(r);
+  ign.title = t("tags.suggest_ignore");
+  ign.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); tagsIgnoreIssues(r, [issue.code]); };
+  sync();
+}
 async function tagsIgnoreIssues(r, codes) {
   if (!codes.length) return;
   await issueIgnoreRun([...new Set(codes)].map(code => ({path: r.p, code})), true);
@@ -15092,6 +15959,15 @@ function renderTagsSuggestions(r) {
     const c = dropCleanValue(r, f.key, r[f.rk] || "");
     if (c && c.value && c.value !== (r[f.rk] || "")) { last[f.key] = c.value; dropIssues[f.key] = c.codes; }
   }
+  // BPM gegen Beatgrid: Kommentar mit dem Grid-Tempo wie ein Bereinigungsvorschlag, das
+  // BPM-Feld bekommt seinen eigenen Knopf (syncTagsBpmBtn()).
+  const bpm = r && !isDropRow(r) ? issues.find(i => i.code === "bpm_grid" || i.code === "bpm_grid_check") : null;
+  const bpmOff = bpm ? bpmCheck(r) : null;
+  if (bpmOff && bpmOff.commentOff) {
+    last.comment = commentWithTempo(last.comment || r.cm, bpmOff.want);
+    (lastCodes.comment = lastCodes.comment || []).push(bpm.code);
+  }
+  syncTagsBpmBtn(r, bpm, bpmOff);
   const withRules = !!(r && r.p);
   const canIgnore = tagsCanIgnore(r);
   const sync = () => {
@@ -15149,7 +16025,7 @@ function renderTagsIssueChips(r, issues, suggestedFields) {
   box.innerHTML = `<span class="tagsissueslabel">${esc(t("tags.issues_label"))}</span>` + list.map(i => {
     const label = issueLabel(i.code);
     const fieldName = i.field ? t("field." + i.field) : "";
-    const tip = fieldName && fieldName !== "field." + i.field ? `${label} (${fieldName})` : label;
+    const tip = (fieldName && fieldName !== "field." + i.field ? `${label} (${fieldName})` : label) + (i.detail ? "\n" + i.detail : "");
     return `<span class="tichip ${isRowAutoFix(r, i) ? "auto" : "manual"}" title="${esc(tip)}"><span>${esc(label)}</span>` +
       (canIgnore ? `<button type="button" class="tibtn" data-tagsign="${esc(i.code)}" title="${esc(t("tagissue.ignore"))}">${ICONS.issueIgnore}</button>` : "") +
       `</span>`;
@@ -16056,7 +16932,9 @@ document.getElementById("m3usel").onclick = () => {
 let EDITOR_NAME = "";
 let DAW_NAME = "";
 let MIK_NAME = "";
-let BPMKEY_AVAILABLE = false, BPMKEY_AUTO = false;
+// *_AUTO: welche Teile neue Einzelpruefungen von selbst messen (<teil>_auto_drops), leer = keine.
+const autoDropParts = (values, parts) => parts.filter(k => values["measure_" + k] && values[k + "_auto_drops"]);
+let BPMKEY_AVAILABLE = false, BPMKEY_AUTO = [];
 let STEMS_AVAILABLE = false;
 // Bibliothek/Modelle installiert -- unabhaengig von den Mess-Schaltern, nur fuer
 // das Sperren von Einstellungen (SETTING_REQUIREMENTS).
@@ -16064,7 +16942,7 @@ let BPMKEY_INSTALLED = false, GENREMOOD_INSTALLED = false;
 let PHRASES_AVAILABLE = false;
 // Auto Cue (app/autocue/, eigene Modelle der Bibliothek, autocue/library.py).
 let AUTOCUE_AVAILABLE = false;
-let GENREMOOD_AVAILABLE = false, GENREMOOD_AUTO = false, GENREMOOD_MIN_PERCENT = 5,
+let GENREMOOD_AVAILABLE = false, GENREMOOD_AUTO = [], GENREMOOD_MIN_PERCENT = 5,
   GENREMOOD_WRITES = false;
 let MUSIC_NAME = "";
 let REKORDBOX_QUALITY_CHECK = true;
@@ -16409,8 +17287,8 @@ function rekordboxQualityProblem(r) {
   return !(r.co > 0) || r.co < REKORDBOX_MIN_CUTOFF_KHZ;
 }
 
-// Tracks, die schon in Rekordbox stehen: Mehrfachauswahl, welche TrackTabs Fassung
-// (Beatgrid, Phrasen, Cues, wie "Rekordbox Update") bekommen. Vorab angehakt sind die
+// "Mit TrackTab abgleichen" (pushRekordboxPlaylist()): Mehrfachauswahl, welche Tracks
+// TrackTabs Fassung (Beatgrid, Phrasen, Cues, wie "Rekordbox Update") bekommen. Vorab angehakt sind die
 // abweichenden (r.rbDiff, dieselbe Angabe wie die Spalte Rekordbox). Liefert die
 // angehakten Zeilen oder null (Abbrechen).
 function askRekordboxOverwrite(rows, title) {
@@ -16419,8 +17297,7 @@ function askRekordboxOverwrite(rows, title) {
     const list = document.getElementById("rbPushList");
     const differs = r => rbRealDiff(r).length > 0;
     const label = r => [r.a, titleOrStem(r)].filter(Boolean).join(" – ");
-    document.getElementById("rbPushTitle").textContent = title
-      || t("rbpush.title", {count: rows.length.toLocaleString("de-DE")});
+    document.getElementById("rbPushTitle").textContent = title;
     list.innerHTML = rows.map((r, i) => `<label>
         <input type="checkbox" data-rbpush="${i}"${differs(r) ? " checked" : ""}>
         <span class="rbpushname" title="${esc(r.p)}">${esc(label(r))}</span>
@@ -16500,101 +17377,60 @@ function askRekordboxQuality(rows, problems) {
   });
 }
 
-// Fuegt Tracks der in den Einstellungen hinterlegten, bereits bestehenden
-// Rekordbox-Playlist hinzu -- schreibt direkt in Rekordbox' Datenbank,
-// Rekordbox muss dafuer beendet sein (Fehlermeldung kommt vom Server).
-// Ziehen von Tracks auf eine Rekordbox-Playlist im Baum.
+// Ziehen von Tracks auf eine Rekordbox-Playlist im Baum. Geprueft und gemeldet wird nur,
+// ob ein Track schon in DIESER Playlist steht (Nutzervorgabe): dass er in der Sammlung
+// oder in anderen Playlisten vorkommt, ist der Normalfall und keine Rueckfrage wert.
+// Fehlt er in der Sammlung, legt ihn der Server dabei an (mit TrackTabs Beatgrid, Phrasen
+// und Cues); vorhandene bleiben unveraendert, dafuer gibt es "Mit TrackTab abgleichen".
 async function dropTracksOnRekordbox(playlistId, playlistName, paths) {
-  const rows = paths.map(p => DATA.find(r => r.p === p && !r.ext)).filter(Boolean);
+  let rows = paths.map(p => DATA.find(r => r.p === p && !r.ext)).filter(Boolean);
   if (!rows.length) return;
-  await withExtBusy("rekordbox", playlistId,
-    () => addToRekordboxPlaylist(rows, null, {playlistId, playlistName}));
-}
-
-// opts: {playlistId, playlistName} = Ziel-Playlist (Drag & Drop auf den Baum).
-// Eine feste Ziel-Playlist aus den Einstellungen gibt es nicht mehr. btn darf
-// null sein (kein Knopf beteiligt).
-async function addToRekordboxPlaylist(rows, btn, opts = {}) {
-  const targetName = opts.playlistName || "";
-  const noBtn = {classList: {add() {}, remove() {}}};
-  btn = btn || noBtn;
-  let targetRows = rows;
   if (REKORDBOX_QUALITY_CHECK) {
     const problems = rows.filter(rekordboxQualityProblem);
     if (problems.length) {
       const answer = await askRekordboxQuality(rows, problems);
       if (answer === "cancel") return;
       if (answer === "skip") {
-        targetRows = rows.filter(r => !problems.includes(r));
-        if (!targetRows.length) { note(t("toast.rekordbox_all_skipped"), "soft"); return; }
+        rows = rows.filter(r => !problems.includes(r));
+        if (!rows.length) { note(t("toast.rekordbox_all_skipped"), "soft"); return; }
       }
-      // "ignore" -> targetRows bleibt rows (inkl. Problemtracks)
+      // "ignore": auch die Problemtracks
     }
   }
-  btn.classList.add("busy");
-  try {
-    // Vorab pruefen, ob Rekordbox gerade laeuft -- erst bei bestaetigt
-    // geschlossenem Rekordbox wird ueberhaupt geschrieben. Der Server prueft
-    // das vor jedem Schreibzugriff ohnehin nochmal selbst (die eigentliche
-    // Absicherung); dieser Aufruf gibt nur die schnellere, klarere
-    // Rueckmeldung direkt beim Klick, statt erst nach einem Schreibversuch.
-    await rbEnsureClosed();
-    // Schon in Rekordbox: auswaehlen, welche TrackTabs Fassung bekommen. Neue Tracks
-    // bringen sie ohnehin mit (Server, _post_rekordbox_add_playlist()).
-    const existing = targetRows.filter(r => r.rb);
-    // Eine Sicherung fuer Hinzufuegen UND Ueberschreiben (rekordbox.backup_session()).
-    const session = rbSessionToken();
-    let overwrite = [];
-    if (existing.length) {
-      overwrite = await askRekordboxOverwrite(existing);
-      if (overwrite === null) { btn.classList.remove("busy"); return; }
-    }
-    const res = await fetch("/api/rekordbox-add-playlist", {method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({paths: targetRows.map(r => r.p), session,
-                            ...(opts.playlistId ? {playlist_id: opts.playlistId} : {})})});
-    const data = await res.json();
-    if (!data.ok) {
-      const err = new Error(data.error || t("error.unknown"));
-      if (data.sticky) err.sticky = true;
-      throw err;
-    }
-    targetRows.forEach(r => { if (data.added.includes(r.p)) r.rb = 1; });
-    await reloadTagsAfterPull();
-    btn.classList.add("done");
-    const partial = Object.keys(data.partial || {}).length;
-    if (partial) note(t("toast.rekordbox_created_partial", {count: partial}), "soft", true);
-    if (opts.playlistId) {
-      // Zaehler/Inhalt im Rekordbox-Ast veralten durch das Schreiben; ist die
-      // Ziel-Playlist offen, wird sie frisch geladen.
-      await rbRefreshAfterWrite(opts.playlistId);
-    }
-    const extra = [];
-    if (data.skipped.length) extra.push(t("toast.rekordbox_skipped_suffix", {count: data.skipped.length}));
-    const errCount = Object.keys(data.errors).length;
-    if (errCount) extra.push(t("toast.rekordbox_errors_suffix", {count: errCount}));
-    const addedIds = data.added.map(p => (data.content_ids || {})[p]).filter(Boolean);
-    undoToast(t("toast.rekordbox_added", {count: data.added.length, track_word: t(data.added.length === 1 ? "tree.track_singular" : "tree.track_plural"), playlist: esc(data.playlist || targetName)})
-       + (extra.length ? `, ${extra.join(", ")}` : ""),
-       opts.playlistId && addedIds.length ? () => undoRekordboxAdd(opts.playlistId, addedIds) : null);
-    // My Tags (Einstellung rekordbox_mytags): die Tracks sind trotzdem in der
-    // Playlist, deshalb nur ein gelber Hinweis statt eines Fehlers.
-    if (data.mytag_error) note(t("toast.rekordbox_mytag_failed", {error: esc(data.mytag_error)}), "soft", true);
-    // Scroll-Position sichern: tb.innerHTML in render() baut die ganze
-    // Tabelle neu auf und reisst dabei den Fokus vom geklickten Knopf los —
-    // ohne diese Sicherung springt die Seite dabei ganz nach oben.
-    const scrollY = window.scrollY;
-    render();
-    window.scrollTo(0, scrollY);
-    // Angehakte vorhandene Tracks: TrackTabs Fassung schreiben (wie "Rekordbox Update").
-    if (overwrite.length) await djRekordboxRun(overwrite, "update", session);
-    else if ((data.created || []).length) { await syncMarks(); render(); window.scrollTo(0, scrollY); }
-  } catch (err) {
-    btn.classList.add("failed");
-    note(t("toast.rekordbox_playlist_failed", {error: err.message}), true, !!err.sticky);
+  await rbEnqueue({
+    node: playlistId, touch: playlistId,
+    label: t("rbqueue.job_add", {count: rows.length, name: playlistName}),
+    apply: (nodes, data) => { if (data) extCountLocal(nodes, playlistId, data.added.length); },
+    plan: () => ({op: "add", id: rbShownId(playlistId), node_name: playlistName, paths: rows.map(r => r.p)}),
+    run: session => rbPost("/api/rekordbox-add-playlist",
+      {paths: rows.map(r => r.p), session, playlist_id: rbRealId(playlistId)}),
+    done: data => rekordboxAddDone(playlistId, playlistName, rows, data),
+    failed: err => note(t("toast.rekordbox_playlist_failed", {playlist: playlistName, error: err.message}), true, !!err.sticky),
+  });
+}
+
+// Nutzervorgabe: rot heisst hier nur "nicht in der Playlist".
+function rekordboxAddDone(playlistId, playlistName, rows, data) {
+  const playlist = data.playlist || playlistName;
+  const added = new Set(data.added);
+  rows.forEach(r => { if (added.has(r.p)) r.rb = 1; });
+  RB_AFTER.add("tags");
+  if ((data.created || []).length) RB_AFTER.add("marks");
+  const missed = Object.entries(data.errors || {}).map(([path, error]) => ({path, error: String(error)}));
+  if (missed.length) {
+    const text = t("toast.rekordbox_not_added", {count: missed.length, playlist});
+    note(text, true, false, 0, {failures: missed, failTitle: text});
   }
-  btn.classList.remove("busy");
-  setTimeout(() => btn.classList.remove("done", "failed"), 1200);
+  const partial = Object.keys(data.partial || {}).length;
+  if (partial) note(t("toast.rekordbox_created_partial", {count: partial}), "soft", true);
+  const addedIds = data.added.map(p => (data.content_ids || {})[p]).filter(Boolean);
+  if (data.added.length) undoToast(t("toast.rekordbox_added", {count: data.added.length, track_word: t(data.added.length === 1 ? "tree.track_singular" : "tree.track_plural"), playlist})
+     + (data.skipped.length ? `, ${t("toast.rekordbox_skipped_suffix", {count: data.skipped.length})}` : ""),
+     addedIds.length ? () => undoRekordboxAdd(playlistId, playlist, addedIds) : null);
+  else if (data.skipped.length) note(t("toast.rekordbox_already", {count: data.skipped.length, playlist}));
+  // My Tags (Einstellung rekordbox_mytags): die Tracks sind trotzdem in der
+  // Playlist, deshalb nur ein gelber Hinweis statt eines Fehlers.
+  if (data.mytag_error) note(t("toast.rekordbox_mytag_failed", {error: data.mytag_error}), "soft", true);
 }
 
 // ── Rekordbox-Playlisten bearbeiten ────────────────────────────────────────
@@ -16621,17 +17457,26 @@ function rbEntriesForRows(pl, rows) {
   const keys = new Set(rows.map(extRowKey));
   return entry.entries.filter(e => keys.has(e.key));
 }
+// Entfernen sperren nur, wenn etwas davon schon in Rekordbox steht. Eine blosse
+// Vormerkung laesst sich jederzeit verwerfen.
+function rbWrittenKeys(pl) {
+  const entry = EXT_CONTENTS.get(pl.key);
+  return new Set(((entry && entry.entries) || []).filter(e => e.entryId).map(e => e.key));
+}
+function rbLockEntries(pl, rows, item) {
+  const written = rbWrittenKeys(pl);
+  return rows.some(r => written.has(extRowKey(r))) ? rbLock(item) : item;
+}
 
 // Vorabpruefung vor jedem Schreibzugriff: laeuft Rekordbox (oder sein
 // Hintergrunddienst), wird gar nicht erst geschrieben. Der Server prueft
 // ohnehin nochmal selbst -- das hier ist nur die schnellere Rueckmeldung.
 async function rbEnsureClosed() {
-  const status = await fetch("/api/rekordbox-status", {cache: "no-store"}).then(r => r.json());
-  if (status.ok && status.running) {
-    const err = new Error(t(status.agent ? "toast.rekordbox_agent_error" : "toast.rekordbox_open_error"));
-    err.sticky = true;
-    throw err;
-  }
+  const status = await rbFetchStatus();
+  if (status.ok && status.running) throw rbRunningError(status);
+}
+function rbRunningError(status) {
+  return Object.assign(new Error(t(status.agent ? "toast.rekordbox_agent_error" : "toast.rekordbox_open_error")), {sticky: true});
 }
 
 async function rbPost(url, body) {
@@ -16646,13 +17491,24 @@ async function rbPost(url, body) {
   return data;
 }
 
-// Nach einem Schreibvorgang: Inhalt und Zaehler im Rekordbox-Ast sind veraltet.
-// Die geoeffnete Playlist wird frisch geladen und neu angezeigt.
+// Nach einem Schreibvorgang: Inhalt und Zaehler im Ast sind veraltet. playlistId =
+// Kennung(en) der geaenderten Playlisten, null = alle. Die geoeffnete Playlist wird frisch
+// geladen und neu angezeigt; bis dahin bleibt ihr alter Inhalt stehen (stale), sonst
+// zeigte ein render() waehrend des Ladens eine leere Liste.
 async function rbRefreshAfterWrite(playlistId, source = "rekordbox") {
-  if (playlistId) EXT_CONTENTS.delete(`${source}:${playlistId}`);
-  else for (const k of [...EXT_CONTENTS.keys()]) if (k.startsWith(`${source}:`)) EXT_CONTENTS.delete(k);
+  const ids = playlistId == null ? null : new Set([].concat(playlistId).map(id => `${source}:${id}`));
+  for (const [key, entry] of EXT_CONTENTS) {
+    if (ids ? ids.has(key) : key.startsWith(`${source}:`)) entry.stale = true;
+  }
   EXT_TREES[source].loaded = false;
   await loadExtTree(source);
+  // Inzwischen neue Auftraege: danach wird ohnehin noch einmal gelesen, und ein Vorgriff
+  // in der offenen Liste (Umsortieren) spraenge sonst kurz zurueck.
+  if (source === "rekordbox" && RB_JOBS.some(j => j.state === "wait")) return;
+  await rbReloadOpenList(source);
+}
+// Offene Playlist dieser Quelle neu zusammensetzen und zeigen.
+async function rbReloadOpenList(source) {
   // Bewusst nicht openExtPlaylist(): das setzt die Spaltensortierung zurueck,
   // nach einem Entfernen soll die gewaehlte Sortierung aber stehen bleiben.
   const id = String(state.view || "");
@@ -16671,67 +17527,92 @@ async function rbRefreshAfterWrite(playlistId, source = "rekordbox") {
 // letzten Eintrag entfernen (neu Hinzugefuegtes steht hinten; schon enthaltene
 // Tracks hat der Server uebersprungen). Dabei neu angelegte Tracks bleiben in der
 // Sammlung, nur die Playlist wird zurueckgesetzt.
-async function undoRekordboxAdd(playlistId, contentIds) {
-  await withExtBusy("rekordbox", playlistId, async () => {
-    try {
-      await rbEnsureClosed();
-      EXT_CONTENTS.delete(`rekordbox:${playlistId}`);
-      const entry = await loadExtPlaylist("rekordbox", playlistId);
+async function undoRekordboxAdd(playlistId, name, contentIds) {
+  await rbEnqueue({
+    node: playlistId, touch: playlistId, label: t("rbqueue.job_undo", {name}),
+    apply: (nodes, data) => { if (data) extCountLocal(nodes, playlistId, -data.removed.length); },
+    run: async session => {
+      const id = rbRealId(playlistId), known = EXT_CONTENTS.get(`rekordbox:${id}`);
+      if (known) known.stale = true;
+      const entry = await loadExtPlaylist("rekordbox", id);
       const ids = [];
       for (const cid of new Set(contentIds)) {
         const hit = entry.entries.filter(e => e.contentId === cid && e.entryId).pop();
         if (hit) ids.push(hit.entryId);
       }
       if (!ids.length) throw new Error(t("undo.nothing_left"));
-      await rbPost("/api/rekordbox-remove-entries", {playlist_id: playlistId, entry_ids: ids});
-      await rbRefreshAfterWrite(playlistId);
-      note(t("undo.done", {label: t("undo.label_add")}));
-    } catch (err) {
-      note(t("undo.failed", {error: err.message}), true, !!err.sticky);
-    }
+      return rbPost("/api/rekordbox-remove-entries", {playlist_id: id, entry_ids: ids, session});
+    },
+    done: () => note(t("undo.done", {label: t("undo.label_add")})),
+    failed: err => note(t("undo.failed", {error: err.message}), true, !!err.sticky),
   });
 }
 
 // Rueckgaengig nach dem Entfernen: der Server legt fehlende Eintraege neu an und
 // stellt die Reihenfolge von vorher her (order = ContentIDs vor dem Entfernen).
-async function undoRekordboxRemove(playlistId, order) {
-  await withExtBusy("rekordbox", playlistId, async () => {
-    try {
-      await rbEnsureClosed();
-      const data = await rbPost("/api/rekordbox-restore-entries", {playlist_id: playlistId, content_ids: order});
-      await rbRefreshAfterWrite(playlistId);
+async function undoRekordboxRemove(playlistId, name, order) {
+  await rbEnqueue({
+    node: playlistId, touch: playlistId, label: t("rbqueue.job_undo", {name}),
+    apply: (nodes, data) => { if (data) extCountLocal(nodes, playlistId, data.restored.length); },
+    run: session => rbPost("/api/rekordbox-restore-entries", {playlist_id: playlistId, content_ids: order, session}),
+    done: data => {
       const lost = (data.skipped || []).length;
       note(t("undo.done", {label: t("undo.label_remove")})
          + (lost ? " " + t("undo.partial", {count: lost}) : ""), lost ? "soft" : false);
-    } catch (err) {
-      note(t("undo.failed", {error: err.message}), true, !!err.sticky);
-    }
+    },
+    failed: err => note(t("undo.failed", {error: err.message}), true, !!err.sticky),
   });
+}
+
+// Vorgriff in der offenen Playlist: Eintraege sofort so zeigen, wie sie nach dem
+// Schreiben stehen. Liefert die Funktion zum Zuruecknehmen.
+function rbPreviewEntries(key, next) {
+  const entry = EXT_CONTENTS.get(key);
+  const before = {entries: entry.entries, paths: entry.paths, set: entry.set};
+  entry.entries = next;
+  entry.paths = next.map(e => e.key);
+  entry.set = new Set(entry.paths);
+  render();
+  return () => { Object.assign(entry, before); render(); };
 }
 
 async function removeFromRekordboxPlaylist(rows) {
   const pl = currentRekordboxPlaylist();
   if (!pl || !rows.length) return;
-  const entries = rbEntriesForRows(pl, rows).filter(e => e.entryId);
+  if (rbCopyWaits(pl.id)) { note(t("rbplan.copy_first"), "soft"); return; }
+  const hits = rbEntriesForRows(pl, rows);
+  // Noch gar nicht in Rekordbox: nur die Vormerkung streichen.
+  const waiting = new Map();
+  for (const e of hits) if (e.queued) waiting.set(e.queued, [...(waiting.get(e.queued) || []), e.key]);
+  const entries = hits.filter(e => e.entryId);
+  if (!entries.length && !waiting.size) { note(t("rbplan.first"), "soft"); return; }
+  // Erst pruefen und fragen, dann beides entfernen: "Abbrechen" laesst auch die Vormerkungen.
+  if (entries.length) {
+    if (rbRunning) { rbLockNote(t("rb.remove_from_playlist", {playlist: pl.name})); return; }
+    const ok = await askConfirmSimple(
+      t("rb.remove_entries_title", {count: entries.length, playlist: pl.name}),
+      t("rb.remove_entries_note"));
+    if (!ok) return;
+  }
+  if (waiting.size && RB_PLAN_BUSY) { note(t("rbplan.discard_busy"), "soft"); return; }
+  try {
+    for (const [id, paths] of waiting) rbSetPlan((await rbPost("/api/rekordbox-jobs-discard", {id, paths})).jobs);
+  } catch (err) { note(t("rbplan.discard_failed", {error: err.message}), true); return; }
   if (!entries.length) return;
-  const ok = await askConfirmSimple(
-    t("rb.remove_entries_title", {count: entries.length, playlist: pl.name}),
-    t("rb.remove_entries_note"));
-  if (!ok) return;
-  await withExtBusy("rekordbox", pl.id, async () => {
-    try {
-      await rbEnsureClosed();
-      // Folge vor dem Entfernen (ContentIDs) fuer Rueckgaengig.
-      const order = ((EXT_CONTENTS.get(pl.key) || {}).entries || []).map(e => e.contentId).filter(Boolean);
-      const data = await rbPost("/api/rekordbox-remove-entries",
-        {playlist_id: pl.id, entry_ids: entries.map(e => e.entryId)});
-      state.selected.clear();
-      await rbRefreshAfterWrite(pl.id);
-      undoToast(t("rb.removed_entries", {count: data.removed.length, track_word: t(data.removed.length === 1 ? "tree.track_singular" : "tree.track_plural"), playlist: esc(data.playlist || pl.name)}),
-        data.removed.length && order.length ? () => undoRekordboxRemove(pl.id, order) : null);
-    } catch (err) {
-      note(t("rb.edit_failed", {error: err.message}), true, !!err.sticky);
-    }
+  // Ueber die Kennung: das Verwerfen oben kann die Liste inzwischen neu aufgebaut haben.
+  const all = EXT_CONTENTS.get(pl.key).entries, gone = new Set(entries.map(e => e.entryId));
+  // Folge vor dem Entfernen (ContentIDs) fuer Rueckgaengig.
+  const order = all.map(e => e.contentId).filter(Boolean);
+  state.selected.clear();
+  const revert = rbPreviewEntries(pl.key, all.filter(e => !gone.has(e.entryId)));
+  await rbEnqueue({
+    node: pl.id, touch: pl.id, revert, label: t("rbqueue.job_remove", {count: entries.length, name: pl.name}),
+    apply: nodes => extCountLocal(nodes, pl.id, -entries.length),
+    run: session => rbPost("/api/rekordbox-remove-entries",
+      {playlist_id: pl.id, entry_ids: entries.map(e => e.entryId), session}),
+    done: data => undoToast(t("rb.removed_entries", {count: data.removed.length, track_word: t(data.removed.length === 1 ? "tree.track_singular" : "tree.track_plural"), playlist: data.playlist || pl.name}),
+      data.removed.length && order.length ? () => undoRekordboxRemove(pl.id, pl.name, order) : null),
+    failed: err => note(t("rb.edit_failed", {error: err.message}), true, !!err.sticky),
   });
 }
 
@@ -16777,6 +17658,7 @@ async function reorderRekordboxPlaylist(rowIdxs, targetRow, where) {
   const moving = new Set(rowIdxs.map(i => DATA[i]).filter(Boolean).map(extRowKey));
   const targetKey = extRowKey(targetRow);
   if (!moving.size || moving.has(targetKey)) return;
+  if (rbCopyWaits(pl.id)) { note(t("rbplan.copy_first"), "soft"); return; }
   if (state.sort) { state.sort = null; syncSortHeaders(); saveFilters(); }
   const rest = entry.entries.filter(e => !moving.has(e.key));
   const moved = entry.entries.filter(e => moving.has(e.key));
@@ -16788,22 +17670,14 @@ async function reorderRekordboxPlaylist(rowIdxs, targetRow, where) {
     at += 1;
   }
   const next = [...rest.slice(0, at), ...moved, ...rest.slice(at)];
-  const before = {paths: entry.paths, entries: entry.entries};
   // Sofort umordnen, Rekordbox im Hintergrund -- bei Fehler zurueck.
-  entry.entries = next;
-  entry.paths = next.map(e => e.key);
-  render();
-  try {
-    await rbEnsureClosed();
-    await rbPost("/api/rekordbox-reorder",
-      {playlist_id: pl.id, entry_ids: next.map(e => e.entryId).filter(Boolean)});
-    await rbRefreshAfterWrite(pl.id);
-  } catch (err) {
-    entry.entries = before.entries;
-    entry.paths = before.paths;
-    render();
-    note(t("rb.edit_failed", {error: err.message}), true, !!err.sticky);
-  }
+  const revert = rbPreviewEntries(pl.key, next);
+  await rbEnqueue({
+    node: pl.id, touch: pl.id, revert, label: t("rbqueue.job_reorder", {name: pl.name}),
+    run: session => rbPost("/api/rekordbox-reorder",
+      {playlist_id: pl.id, entry_ids: next.map(e => e.entryId).filter(Boolean), session}),
+    failed: err => note(t("rb.edit_failed", {error: err.message}), true, !!err.sticky),
+  });
 }
 
 // ── Löschen mit Rückfrage ───────────────────────────────────────────────
@@ -16933,15 +17807,27 @@ async function relinkMissing(paths, btn) {
   }
 }
 
-async function pruneMissing() {
+async function pruneMissing(force) {
   if (!apiMode) { note(t("toast.needs_server"), "soft"); return; }
   const btn = document.getElementById("pruneBtn");
   const labelEl = btn.querySelector(".label");
   btn.disabled = true;
   if (labelEl) labelEl.textContent = t("prune.removing");
   try {
-    const res = await fetch("/api/prune", {method: "POST"});
+    const res = await fetch("/api/prune", {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({force: force === true})});
     const data = await res.json();
+    if (data.confirm) {
+      // Auffaellig viele oder ganze Ordner weg: eher eine fehlende Platte als Aufraeumbedarf.
+      btn.disabled = false;
+      if (labelEl) labelEl.textContent = t("gone.button_prune");
+      const ok = await askConfirmSimple(
+        t("prune.ask_title", {count: data.count.toLocaleString(LANG), total: data.total.toLocaleString(LANG)}),
+        data.offline.length ? t("prune.ask_offline", {folders: data.offline.join(", ")}) : t("prune.ask_note"),
+        t("prune.ask_yes"));
+      if (ok) await pruneMissing(true);
+      return;
+    }
     if (!data.ok) throw new Error(data.error || t("error.unknown"));
     // Die entfernten Zeilen sofort lokal streichen, statt zum Neuladen
     // aufzufordern: live()/counted()/filtered() blenden alles mit removed=1
@@ -17128,14 +18014,25 @@ function fieldRows(fields) {
   return rows;
 }
 
+// Zeilen einer Gruppe. Felder mit f.box (settings.py) gehoeren zum Schalter darueber
+// und stehen mit ihm in einer Unterbox: der Schalter als grauer Kopf, die Werte darunter
+// (gleiche Optik wie .setsubgroup, z. B. die Unterboxen von "Komplettes Backup").
+function settingRowsHtml(fields, v, d) {
+  const field = f => settingField(f, v[f.key], d[f.key]);
+  return fieldRows(fields.filter(f => !f.box)).map(row => `<div class="setrow">${row.map(f => {
+    const subs = fields.filter(x => x.box === f.key);
+    return subs.length ? `<div class="setbox"><div class="setboxin">${field(f)}<div class="setboxsub">${subs.map(field).join("")}</div></div></div>` : field(f);
+  }).join("")}</div>`).join("");
+}
+
 // Feldbreite: explizites f.width gilt, sonst sind Ja/Nein-Felder (Toggles)
 // standardmaessig halbbreit -- "maximal zweispaltig" statt volle Zeile je
 // Toggle. Alles andere bleibt bei der automatischen Flex-Breite (kein
 // width-Attribut -> .setfield ohne Breitenklasse).
 function fieldWidthClass(f) {
-  // Schalter, Auswahl und Zahl stehen als Zeile "Text links, Bedienelement
+  // Schalter, Auswahl, Programmwahl und Zahl stehen als Zeile "Text links, Bedienelement
   // rechts" (.inline); alle anderen Typen bekommen die volle Zeilenbreite.
-  return ["bool", "select", "number"].includes(f.type) ? " inline" : "";
+  return ["bool", "select", "number", "app"].includes(f.type) ? " inline" : "";
 }
 
 // "Standard wiederherstellen" als schlichter, gedaempfter Knopf mit kurzem
@@ -17150,22 +18047,20 @@ function resetBtnHtml(attr) {
 // Container, der bei "collapsed" komplett verschwindet -- Hinweis und
 // Unter-Accordions standen frueher direkt in .sethead bzw. lose im
 // .setgroup und blieben dadurch auch im eingeklappten Zustand sichtbar.
+// extraHtml steht nach den Feldern.
 function groupHTML(g, v, d, open, extraHtml) {
   return `
     <div class="setgroup${open ? "" : " collapsed"}" data-group="${g.id}" data-sg="${g.id}">
       <div class="sethead">
         <div class="sethead-top">
           <span class="setchevron">${ICONS.chevronDown}</span>
-          <b>${esc(g.title)}</b>
-          ${resetBtnHtml(`data-reset="${g.id}"`)}
+          <b>${esc(g.title)}</b>${g.note_help && g.note ? settingHelpBtn(g.note, g.title) : ""}
+          ${g.no_reset ? "" : resetBtnHtml(`data-reset="${g.id}"`)}
         </div>
       </div>
       <div class="setbody">
-        ${g.note ? `<div class="sethint">${esc(g.note)}</div>` : ""}
-        <div class="setrows">
-          ${fieldRows(g.fields).map(row => `<div class="setrow">${
-            row.map(f => settingField(f, v[f.key], d[f.key])).join("")}</div>`).join("")}
-        </div>
+        ${g.note && !g.note_help ? `<div class="sethint">${esc(g.note)}</div>` : ""}
+        ${g.fields.length ? `<div class="setrows">${settingRowsHtml(g.fields, v, d)}</div>` : ""}
         ${extraHtml || ""}
       </div>
     </div>`;
@@ -17177,16 +18072,13 @@ function subGroupHTML(g, v, d) {
       <div class="sethead">
         <div class="sethead-top">
           <span class="setchevron">${ICONS.chevronDown}</span>
-          <b>${esc(g.title)}</b>
+          <b>${esc(g.title)}</b>${g.note_help && g.note ? settingHelpBtn(g.note, g.title) : ""}
           ${resetBtnHtml(`data-reset="${g.id}"`)}
         </div>
       </div>
       <div class="setbody">
-        ${g.note ? `<div class="sethint">${esc(g.note)}</div>` : ""}
-        <div class="setrows">
-          ${fieldRows(g.fields).map(row => `<div class="setrow">${
-            row.map(f => settingField(f, v[f.key], d[f.key])).join("")}</div>`).join("")}
-        </div>
+        ${g.note && !g.note_help ? `<div class="sethint">${esc(g.note)}</div>` : ""}
+        <div class="setrows">${settingRowsHtml(g.fields, v, d)}</div>
         ${g.id === "bpmkey_key" ? keySyncHintHtml() : ""}
       </div>
     </div>`;
@@ -17212,12 +18104,55 @@ function keySyncHintHtml() {
 // Einstellungen schliessen und die betroffenen Dateien zeigen: Liste
 // "Auffaelligkeiten" mit Bubble-Filter key_notation, in Bearbeiten (nur dort
 // gibt es "Automatisch beheben" in der Tabelle).
-function showKeyNotationIssues() {
+function showKeyNotationIssues() { showIssueList("key_notation"); }
+function showIssueList(code) {
   document.getElementById("btnCloseSettings").click();
   if (state.layout !== "edit") applyLayout("edit");
   selectView("tag_issues");
-  state.tagIssueFilter = "key_notation";
+  state.tagIssueFilter = code;
   saveFilters(); render();
+}
+
+// Unter den Feldern "Kommentar-Feld": was das eingetragene (auch ungespeicherte) Muster in der
+// Bibliothek aendern wuerde, mit Beispielen aus echten Tracks, dazu die ausgenommenen Tracks.
+let commentPreviewTimer = 0, commentPreviewSeq = 0;
+function scheduleCommentPreview(delay) {
+  clearTimeout(commentPreviewTimer);
+  if (!apiMode || !document.getElementById("commentPreview")) return;
+  commentPreviewTimer = setTimeout(renderCommentPreview, delay);
+}
+async function renderCommentPreview() {
+  const seq = ++commentPreviewSeq;
+  const draft = Object.fromEntries(Object.entries(collectSettings()).filter(([k]) => k.startsWith("comment_")));
+  let data;
+  try {
+    data = await (await fetch("/api/comment-plan", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({draft})})).json();
+  } catch (err) { data = {ok: false, error: err.message}; }
+  const box = document.getElementById("commentPreview");
+  if (!box || seq !== commentPreviewSeq) return;
+  if (!data.ok) { box.innerHTML = `<div class="cmerr">${esc(data.error || t("error.unknown"))}</div>`; return; }
+  const n = v => Number(v || 0).toLocaleString("de-DE");
+  const ign = ignoredCommentPaths().length;
+  const lines = data.on ? data.examples.map(x => `<div class="cmex"><span class="cmold">${
+    x.old.trim() ? esc(x.old) : `<i>${esc(t("tagissue.comment_empty"))}</i>`}</span><span class="rrarrow">→</span><b>${esc(x.new)}</b></div>`).join("") : "";
+  const facts = !data.on ? [t("settings.comment_off")] : [
+    t("settings.comment_counts", {change: n(data.change), same: n(data.same)}),
+    data.text ? t("settings.comment_text", {count: n(data.text)}) : "",
+    data.skipped ? t("settings.comment_skipped", {count: n(data.skipped)}) : ""].filter(Boolean);
+  const saved = data.on && COMMENT_ON && String(schema.values.comment_pattern || "") === draft.comment_pattern;
+  box.innerHTML = `${lines ? `<div class="cmhead">${esc(t("settings.comment_examples"))}</div>${lines}` : ""}
+    <div class="cmfacts">${facts.map(esc).join(" ")}${saved && data.change
+      ? ` <button type="button" class="linkbtn" data-cmshow="${COMMENT_CODE}">${esc(t("settings.key_sync_show"))}</button>` : ""}</div>
+    ${data.on && ign ? `<div class="cmfacts">${esc(t("settings.comment_ignored", {count: n(ign)}))}
+      <button type="button" class="linkbtn" data-cmshow="${ISSUE_FILTER_COMMENT_IGNORED}">${esc(t("settings.key_sync_show"))}</button>
+      <button type="button" class="linkbtn" data-cmunign>${esc(t("settings.comment_unignore"))}</button></div>` : ""}`;
+  box.querySelectorAll("[data-cmshow]").forEach(b => b.onclick = () => showIssueList(b.dataset.cmshow));
+  const un = box.querySelector("[data-cmunign]");
+  if (un) un.onclick = async () => {
+    await issueIgnoreRun(ignoredCommentPaths().map(path => ({path, code: COMMENT_CODE})), false);
+    renderCommentPreview();
+  };
 }
 
 // Anzeigereihenfolge im Einstellungs-Dialog -- fest vorgegeben (nicht die
@@ -17227,10 +18162,11 @@ function showKeyNotationIssues() {
 // sind kein eigener Block mehr -- eine Playlist wird ueber ihren eigenen
 // Bearbeiten-Dialog markiert (askPlaylistProps()).
 const SETTINGS_LAYOUT = [
-  "library", "search", "display", "bpmkey", "stems", "columnviewstd", "columnviews",
-  "music", "rekordbox", "tools", "shops", "rename", "replacerules", "tagclean", "tagclean_video", "tagclean_spaces", "tagclean_trackno", "tagclean_remix", "tagclean_case", "tagclean_quotes", "djview", "autocuehot", "autocuemem", "autocuemodel", "autocuetrain", "autocue",
-  "analysis", "loudness",
-  "backup", "logs",
+  "library", "display", "design", "behavior", "search", "columnviewstd", "columnviews", "fullbackup", "backup", "logs",
+  "rename", "commentfield", "convert", "replacerules", "tagclean",
+  "djview", "autocue", "autocuemodel", "autocuetrain", "autocuehot", "autocuemem",
+  "bpmkey", "stems", "analysis", "loudness",
+  "music", "rekordbox", "tools", "shops",
 ];
 
 function renderSettings() {
@@ -17245,8 +18181,9 @@ function renderSettings() {
     // "Analyse") landen INNERHALB des Eltern-Accordions (.setbody), damit
     // sie beim Einklappen des Elternteils mit verschwinden.
     const extra = kids.length
-      ? `<div class="setsubgroups">${kids.map(k => subGroupHTML(k, v, d)).join("")}</div>` : "";
-    groupHtmlById[g.id] = groupHTML(g, v, d, false, extra);
+      ? `<div class="setsubgroups">${kids.map(k => subGroupHTML(k, v, d)).join("")}</div>`
+      : g.id === "commentfield" ? `<div class="setcmprev" id="commentPreview"></div>` : "";
+    groupHtmlById[g.id] = g.id === "fullbackup" ? renderFullBackup(g, v, d) : groupHTML(g, v, d, false, extra);
   });
   const dynamicBlocks = {
     columnviewstd: renderColumnStandardsBlock,
@@ -17286,6 +18223,7 @@ function renderSettings() {
   });
   document.getElementById("settingsBody").oninput = ev => {
     applyShowIf(); applyRequires(); updateSettingsNavDots();
+    if (ev.target && ev.target.dataset && (ev.target.dataset.key || "").startsWith("comment_")) scheduleCommentPreview(400);
     // Metronom-Klang beim Umschalten kurz vorspielen (djMetroPreview() in dj.js).
     if (ev.target && ev.target.dataset && ev.target.dataset.key === "dj_metronome_sound") djMetroPreview(ev.target.value);
   };
@@ -17304,15 +18242,25 @@ function renderSettings() {
 
   document.querySelectorAll("[data-folder-add]").forEach(btn => btn.onclick = () => addFolders(btn.dataset.folderAdd));
   document.querySelectorAll(".folderlist").forEach(el => wireFolderRows(el.id.slice("folderlist_".length)));
+  document.querySelectorAll("[data-folder-name-add]").forEach(btn =>
+    btn.onclick = () => addFolderName(btn.dataset.folderNameAdd));
+  document.querySelectorAll("[data-folder-name]").forEach(el => el.onkeydown = e => {
+    if (e.key === "Enter") { e.preventDefault(); addFolderName(el.dataset.folderName); }
+  });
   document.querySelectorAll("[data-file-pick]").forEach(btn => btn.onclick =
     () => pickFile(btn.dataset.filePick, btn.dataset.filePickUrl));
 
+  // Die Vorschau gehoert direkt unter das Muster, nicht hinter dessen Hilfetext.
+  const cmPattern = document.getElementById("set_comment_pattern"), cmBox = document.getElementById("commentPreview");
+  if (cmPattern && cmBox) cmPattern.insertAdjacentElement("afterend", cmBox);
+  scheduleCommentPreview(0);
   wireColumnViewsBlock();
   wireShopsBlock();
   wireReplaceRulesBlock();
   wireAutocueSlotsBlock();
   wireAutocueModelBlock();
   wireAutocueTrainBlock();
+  wireFullBackup();
   wireBackupBlock();
   wireLogsBlock();
   document.querySelectorAll("#settingsBody .sethint").forEach(h =>
@@ -17325,22 +18273,24 @@ function renderSettings() {
 // die Navigation blendet nur per Klasse aus: .pg-off = andere Seite,
 // .sq-off = von der Suche ausgeblendet. Offen/zu gibt es nicht mehr.
 const SETTINGS_PAGES = [
-  {id: "general", icon: "library-big", nav: "settings.nav_general", label: "settings.page_general",
-   groups: ["library", "display", "search"]},
+  {id: "library", icon: "library-big", nav: "settings.nav_general", label: "settings.page_library", groups: ["library"]},
+  {id: "display", icon: "palette", nav: "settings.nav_general", label: "settings.page_display", groups: ["display", "design", "behavior", "search"]},
   {id: "views", icon: "table-properties", nav: "settings.nav_general", label: "settings.page_views", groups: ["columnviewstd", "columnviews"]},
-  {id: "files", icon: "file-pen", nav: "settings.nav_general", label: "settings.page_files", groups: ["rename", "replacerules", "tagclean", "tagclean_video", "tagclean_spaces", "tagclean_trackno", "tagclean_remix", "tagclean_case", "tagclean_quotes"]},
-  {id: "djview", icon: "turntable", nav: "settings.nav_general", label: "settings.page_djview", groups: ["djview"]},
-  {id: "autocue", icon: "square-sparkles", nav: "settings.nav_general", label: "settings.page_autocue",
-   groups: ["autocuehot", "autocuemem", "autocuemodel", "autocuetrain", "autocue"]},
+  {id: "data", icon: "database", nav: "settings.nav_general", label: "settings.page_data", groups: ["fullbackup", "backup", "logs"]},
+  {id: "files", icon: "file-pen", nav: "settings.nav_files", label: "settings.page_files", groups: ["rename", "commentfield", "convert"]},
+  {id: "titles", icon: "brush-cleaning", nav: "settings.nav_files", label: "settings.page_titles", groups: ["replacerules", "tagclean"]},
+  {id: "djview", icon: "turntable", nav: "settings.nav_dj", label: "settings.page_djview", groups: ["djview"]},
+  {id: "autocue", icon: "square-sparkles", nav: "settings.nav_dj", label: "settings.page_autocue",
+   groups: ["autocue", "autocuemodel", "autocuetrain"]},
+  {id: "cueslots", icon: "bookmark", nav: "settings.nav_dj", label: "settings.page_cueslots", groups: ["autocuehot", "autocuemem"]},
   {id: "bpmkey", icon: "audio-waveform", nav: "settings.nav_analysis", label: "settings.page_bpmkey", groups: ["bpmkey"]},
   {id: "stems", icon: "layers", nav: "settings.nav_analysis", label: "settings.page_stems", groups: ["stems"]},
+  {id: "quality", icon: "badge-check", nav: "settings.nav_analysis", label: "settings.page_quality", groups: ["analysis", "loudness"]},
   {id: "music", icon: "music", nav: "settings.nav_connections", label: "settings.page_music", groups: ["music"]},
   {id: "rekordbox", icon: "disc-3", nav: "settings.nav_connections", label: "settings.page_rekordbox", groups: ["rekordbox"]},
   {id: "tools", icon: "wrench", nav: "settings.nav_connections", label: "settings.page_tools", groups: ["tools", "shops"]},
-  {id: "data", icon: "database", nav: "settings.nav_data", label: "settings.page_data", groups: ["backup", "logs"]},
-  {id: "advanced", icon: "sliders-horizontal", nav: "settings.nav_advanced", label: "settings.page_advanced", groups: ["analysis", "loudness"]},
 ];
-let settingsPage = "general";
+let settingsPage = SETTINGS_PAGES[0].id;
 // Stand jeder Seite beim Aufbau des Dialogs (renderSettings(), auch nach dem
 // Speichern). Der Punkt in der Navigation heisst "hier ist etwas ungespeichert",
 // nicht "weicht von der Vorgabe ab" -- das zeigt schon "geaendert" am Feld, und
@@ -17382,18 +18332,28 @@ function initSettingsNav() {
   body.onclick = () => setTimeout(updateSettingsNavDots);
   nav.onclick = e => {
     const b = e.target.closest("[data-page]");
-    if (!b) return;
-    const search = document.getElementById("settingsSearch");
-    search.value = "";
-    settingsPage = b.dataset.page;
-    applySettingsView();
-    body.scrollTop = 0;
+    if (b) showSettingsPage(b.dataset.page);
   };
   const search = document.getElementById("settingsSearch");
   search.value = "";
   search.oninput = applySettingsView;
-  if (!SETTINGS_PAGES.some(p => p.id === settingsPage)) settingsPage = "general";
+  if (!SETTINGS_PAGES.some(p => p.id === settingsPage)) settingsPage = SETTINGS_PAGES[0].id;
   applySettingsView();
+}
+
+function showSettingsPage(id) {
+  document.getElementById("settingsSearch").value = "";
+  settingsPage = id;
+  applySettingsView();
+  document.getElementById("settingsBody").scrollTop = 0;
+}
+
+// Springt zu einer Stelle in einer Gruppe (data-sg), auch wenn sie auf einer
+// anderen Seite liegt oder von der Suche ausgeblendet ist.
+function showSettingsSpot(sg, el) {
+  const page = SETTINGS_PAGES.find(p => p.groups.includes(sg));
+  if (page && (page.id !== settingsPage || document.getElementById("settingsSearch").value)) showSettingsPage(page.id);
+  el?.scrollIntoView({block: "center"});
 }
 
 function applySettingsView() {
@@ -17425,9 +18385,19 @@ function applySettingsView() {
         f.classList.toggle("sq-off", !hit);
         if (hit) hits++;
       });
+      // Gesperrter Treffer: das Bedienelement, das ihn freigibt, bleibt mit stehen.
+      fields.filter(f => f.dataset.requires && !f.classList.contains("sq-off")).forEach(f => {
+        const id = firstUnmetRequirement(f.dataset.requires);
+        if (id) settingSourceNear(settingRequirement(id), f)?.closest(".setfield")?.classList.remove("sq-off");
+      });
       g.querySelectorAll(".setsubgroup").forEach(sg => {
         const stitle = textOf(sg.querySelector(".sethead b"));
-        const visible = [...sg.querySelectorAll(".setfield")].some(f => !f.classList.contains("sq-off"));
+        const own = [...sg.querySelectorAll(".setfield")];
+        // Was kein Feld ist (Unterboxen "Backups" und "Wiederherstellen", Zeile "Sicherungsordner"), zaehlt mit seinem Text.
+        const loose = own.length ? sg.querySelector(".fbblock") : sg;
+        const looseHit = !!loose && (title.includes(q) || textOf(loose).includes(q));
+        const visible = looseHit || own.some(f => !f.classList.contains("sq-off"));
+        if (looseHit) hits++;
         sg.classList.toggle("sq-off", !visible && !stitle.includes(q));
       });
     }
@@ -17445,11 +18415,11 @@ function applySettingsView() {
 function renderLogsBlock() {
   return `<div class="setgroup collapsed" data-sg="logs">
     <div class="sethead">
-      <div class="sethead-top"><span class="setchevron">${ICONS.chevronDown}</span><b>${esc(t("settings.logs_title"))}</b></div>
+      <div class="sethead-top"><span class="setchevron">${ICONS.chevronDown}</span><b>${esc(t("settings.logs_title"))}</b>${
+        settingHelpBtn(t("settings.logs_note"), t("settings.logs_title"))}</div>
     </div>
     <div class="setbody">
-      <div class="sethint">${esc(t("settings.logs_note"))}</div>
-      <div style="margin-top:10px">
+      <div style="margin-top:12px">
         <button class="act" id="btnLogFolder"><span class="btnicon">${ICONS.folder}</span> ${esc(t("settings.logs_open_folder"))}</button>
       </div>
       <div id="logsStatus"></div>
@@ -17962,6 +18932,8 @@ function renderShopsBlock() {
 
 function shopRowHTML(s, i) {
   return `<div class="shoprow" data-shop="${i}">
+    <button type="button" class="shopgrip" data-shopgrip title="${esc(t("settings.shop_move_title"))}"
+            aria-label="${esc(t("settings.shop_move_title"))}">${ICONS.gripVertical}</button>
     <input type="checkbox" data-sf="enabled" ${s.enabled ? "checked" : ""} title="${esc(t("settings.shop_active_title"))}">
     <input type="color" data-sf="color" value="${esc(s.color || "#888888")}">
     <input type="text" data-sf="name" value="${esc(s.name || "")}" placeholder="${esc(t("settings.shop_name_placeholder"))}">
@@ -17976,9 +18948,54 @@ function redrawShopRows() {
   wireShopRows();
 }
 
+// Reihenfolge der Liste = Reihenfolge der Such-Icons je Zeile.
+function moveShop(from, to) {
+  if (from === to || to < 0 || to >= shopDraft.length) return;
+  shopDraft.splice(to, 0, ...shopDraft.splice(from, 1));
+  redrawShopRows();
+  const st = document.getElementById("shopStatus");
+  st.textContent = t("settings.shops_unsaved"); st.className = "";
+}
+
+let shopDrag = null;
+
 function wireShopRows() {
   document.querySelectorAll("#shopRows .shoprow").forEach(row => {
     const i = +row.dataset.shop;
+    // Ziehbar nur am Griff: sonst liesse sich in den Textfeldern nichts
+    // mit der Maus markieren.
+    const grip = row.querySelector("[data-shopgrip]");
+    grip.onmousedown = () => { row.draggable = true; };
+    grip.onmouseup = () => { row.draggable = false; };
+    grip.onkeydown = ev => {
+      const step = ev.key === "ArrowUp" ? -1 : ev.key === "ArrowDown" ? 1 : 0;
+      if (!step) return;
+      ev.preventDefault();
+      moveShop(i, i + step);
+      document.querySelector(`#shopRows [data-shop="${i + step}"] [data-shopgrip]`)?.focus();
+    };
+    row.ondragstart = ev => {
+      // Gezogener Text aus einem Feld steigt hierher auf: nur die Zeile selbst zaehlt.
+      if (ev.target !== row) return;
+      shopDrag = i;
+      ev.dataTransfer.effectAllowed = "move";
+      ev.dataTransfer.setData("text/plain", shopDraft[i].name);
+    };
+    row.ondragend = () => { shopDrag = null; row.draggable = false; };
+    row.ondragover = ev => {
+      if (shopDrag === null) return;
+      ev.preventDefault();
+      // Strich oben oder unten: so landet die Zeile nach dem Loslassen.
+      row.classList.toggle("dropbefore", i < shopDrag);
+      row.classList.toggle("dropafter", i > shopDrag);
+    };
+    row.ondragleave = () => row.classList.remove("dropbefore", "dropafter");
+    row.ondrop = ev => {
+      if (shopDrag === null) return;
+      ev.preventDefault();
+      moveShop(shopDrag, i);
+      shopDrag = null;
+    };
     row.querySelectorAll("[data-sf]").forEach(el => {
       const field = el.dataset.sf;
       if (field === "remove") {
@@ -18001,6 +19018,14 @@ function wireShopsBlock() {
   wireShopRows();
 }
 
+// Vergleich in der Form, in der der Server speichert (leere neue Zeilen fallen weg).
+function shopsDirty() {
+  if (!document.getElementById("shopRows")) return false;
+  const norm = list => JSON.stringify(list.filter(s => (s.name || "").trim() || (s.url || "").trim())
+    .map(s => [s.name, s.url, s.color || "#888888", !!s.enabled]));
+  return norm(shopDraft) !== norm(schema.shops || []);
+}
+
 async function saveShops() {
   const st = document.getElementById("shopStatus");
   st.textContent = t("settings.shops_saving"); st.className = "";
@@ -18016,8 +19041,10 @@ async function saveShops() {
     redrawShopRows();
     st.textContent = t("settings.shops_saved");
     render();
+    return true;
   } catch (err) {
     st.textContent = t("error.generic", {error: err.message}); st.className = "warn";
+    return false;
   }
 }
 
@@ -18629,11 +19656,7 @@ function renderAcTrainLearn(learn, blocked) {
     <div class="actrain-learnrows">${rows}</div>
     ${learn.free ? `<div class="actrain-check soft">${esc(t("autocue.train_learn_free"))}</div>` : ""}
     <button class="act small" id="btnAcTrainToSlots">${esc(t("autocue.train_edit_slots"))}</button>`;
-  document.getElementById("btnAcTrainToSlots").onclick = () => {
-    const g = document.querySelector('[data-sg="autocuehot"]');
-    const body = document.getElementById("settingsBody");
-    if (g && body) body.scrollTop += g.getBoundingClientRect().top - body.getBoundingClientRect().top - 12;
-  };
+  document.getElementById("btnAcTrainToSlots").onclick = () => showSettingsSpot("autocuehot");
 }
 
 function wireAutocueTrainForm() {
@@ -18795,14 +19818,15 @@ async function pollAcTrain() {
 // Eigener Block statt Teil des generischen Schemas: das sind Aktionen
 // (Backup jetzt / wiederherstellen), keine Einstellungswerte zum Editieren.
 function renderBackupBlock() {
-  const keep = schema.backup_keep || 10;
-  const days = schema.backup_keep_days ?? 7;
+  const keep = schema.backup_keep || 3;
+  const days = schema.backup_keep_days ?? 3;
   return `<div class="setgroup collapsed" data-sg="backup">
     <div class="sethead">
-      <div class="sethead-top"><span class="setchevron">${ICONS.chevronDown}</span><b>${esc(t("settings.backup_title"))}</b></div>
+      <div class="sethead-top"><span class="setchevron">${ICONS.chevronDown}</span><b>${esc(t("settings.backup_title"))}</b>${
+        settingHelpBtn(t(days > 0 ? "settings.backup_note_days" : "settings.backup_note", {keep, days}),
+          t("settings.backup_title"))}</div>
     </div>
     <div class="setbody">
-      <div class="sethint">${esc(t(days > 0 ? "settings.backup_note_days" : "settings.backup_note", {keep, days}))}</div>
       <div id="backupList" class="path">${esc(t("settings.backup_loading"))}</div>
       <div style="margin-top:10px; display:flex; gap:10px; flex-wrap:wrap">
         <button class="act" id="btnBackupCreate"><span class="btnicon">${ICONS.databaseArrowDown}</span> ${esc(t("settings.backup_create"))}</button>
@@ -18882,27 +19906,45 @@ async function openBackupFolder(which, st) {
   }
 }
 
-// Hilfetext: ohne Zeilenumbruch ein Absatz wie bisher. Mit Zeilenumbruechen
-// strukturiert: "## " = Zwischenueberschrift, "• " = Listenpunkt, "> " =
+// Hilfetext: ein Absatz steht hinter einem ? am Label -- Tooltip beim
+// Ueberfahren, Klick oeffnet ihn gross in #helpOverlay (openSettingHelp()).
+// Die Einstellungen wirken dadurch ruhiger. Nur strukturierte Texte (Listen,
+// Zwischenueberschriften) bleiben sichtbar, ebenso Warnungen, Voraussetzungs-
+// und Statuszeilen (die haben eigene Elemente, nicht f.help). Der Text steht
+// in data-help, damit die Suche (applySettingsView()) ihn weiter findet.
+// Strukturiert: "## " = Zwischenueberschrift, "• " = Listenpunkt, "> " =
 // Beispiel (Code). {platzhalter} werden als Code gesetzt.
-// Kurze Hinweise (ein Satz, ohne Liste/Beispiel) stehen nicht mehr unter dem
-// Feld, sondern hinter einem ? am Label im Tooltip -- die Einstellungen
-// wirken dadurch ruhiger. Lange Erklaerungen, Listen und Beispiele bleiben
-// sichtbar, ebenso Warnungen, Voraussetzungs- und Statuszeilen (die haben
-// eigene Elemente, nicht f.help). Der Text steht in data-help, damit die
-// Suche der Einstellungen (applySettingsView()) ihn weiter findet.
-const SETTING_HELP_SHORT = 120;
-function settingHelpIsShort(text) {
-  return !!text && !text.includes("\n") && text.length <= SETTING_HELP_SHORT;
+function settingHelpIsRich(text) {
+  return !!text && /^(## |• )/m.test(text);
 }
 
-function settingHelpBtn(text) {
-  return ` <button type="button" class="sethelpq" data-help="${esc(text)}" data-tip-plain=""` +
-    ` title="${esc(text)}" aria-label="${esc(text)}">${ICONS.helpQ}</button>`;
+function settingHelpBtn(text, title) {
+  return ` <button type="button" class="sethelpq" data-help="${esc(text)}" data-help-title="${esc(title)}"` +
+    ` data-tip-plain="" title="${esc(text)}" aria-label="${esc(text)}">${ICONS.helpQ}</button>`;
+}
+
+// Ein Satz je Absatz. Getrennt wird erst nach mindestens drei Zeichen ohne
+// Punkt, damit "z. B." und "bzw. " nicht auseinanderfallen.
+function openSettingHelp(btn) {
+  const ov = document.getElementById("helpOverlay");
+  document.getElementById("helpTitle").textContent = btn.dataset.helpTitle;
+  document.getElementById("helpBody").innerHTML = btn.dataset.help
+    .split(/(?<=[^\s.]{3}[.!?][“”)]?)\s+(?=[A-ZÄÖÜ„“(])/)
+    .map(p => `<p>${esc(p)}</p>`).join("");
+  const prevKey = document.onkeydown;
+  const close = () => {
+    ov.style.display = "none";
+    document.onkeydown = prevKey;
+    btn.focus({preventScroll: true});
+  };
+  document.getElementById("helpClose").onclick = close;
+  ov.onclick = e => { if (e.target === ov) close(); };
+  document.onkeydown = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+  ov.style.display = "flex";
+  document.getElementById("helpClose").focus({preventScroll: true});
 }
 
 function helpHtml(text) {
-  if (!text.includes("\n")) return `<div class="sethelp">${esc(text)}</div>`;
   const inline = x => esc(x).replace(/\{(\w+)\}/g, "<code>{$1}</code>");
   let out = "", list = [];
   const flush = () => { if (list.length) out += `<ul class="helplist">${list.join("")}</ul>`; list = []; };
@@ -18934,8 +19976,8 @@ function settingField(f, value, dflt) {
   if (f.type === "button") {
     return `<div class="setfield${fieldWidthClass(f)}">
       <button class="act${f.danger === false ? "" : " danger"}" data-settings-action="${f.key}">${
-        f.icon && ICONS[f.icon] ? `<span class="btnicon">${ICONS[f.icon]}</span> ` : ""}${esc(f.label)}</button>
-      ${f.help ? `<div class="sethelp">${esc(f.help)}</div>` : ""}
+        f.icon && ICONS[f.icon] ? `<span class="btnicon">${ICONS[f.icon]}</span> ` : ""}${esc(f.label)}</button>${
+        f.help ? settingHelpBtn(f.help, f.label) : ""}
       <div id="action_${f.key}_status" class="sethelp"></div>
     </div>`;
   }
@@ -18943,25 +19985,28 @@ function settingField(f, value, dflt) {
     // Aktionsknopf, der neben "Ordner hinzufuegen" stehen soll (Feld mit after=<key>)
     const sibling = schema.groups.flatMap(g => g.fields).find(x => x.after === f.key);
     return `<div class="setfield full">
-      <label>${esc(f.label)}</label>
+      <label>${esc(f.label)}${f.help ? settingHelpBtn(f.help, f.label) : ""}</label>
       <div class="folderlist" id="folderlist_${f.key}">${folderListRows(f.key, value || [])}</div>
       <div class="btnrow">
         <button type="button" class="act small" data-folder-add="${f.key}">
           <span class="btnicon">${ICONS.folder}</span> ${esc(t("settings.add_folder"))}</button>${
         sibling ? `<button type="button" class="act small danger" data-settings-action="${sibling.key}">${
           sibling.icon && ICONS[sibling.icon] ? `<span class="btnicon">${ICONS[sibling.icon]}</span> ` : ""}${
-          esc(sibling.label)}</button>` : ""}
+          esc(sibling.label)}</button>` : ""}${
+        f.names ? `<input type="text" class="foldername" data-folder-name="${f.key}"
+          placeholder="${esc(t("settings.folder_name"))}" aria-label="${esc(t("settings.folder_name"))}">
+        <button type="button" class="act small" data-folder-name-add="${f.key}">${esc(t("settings.add_folder_name"))}</button>` : ""}
       </div>
       <input type="hidden" id="set_${f.key}" data-key="${f.key}" value="${esc((value || []).join("\n"))}">
-      ${f.help ? `<div class="sethelp">${esc(f.help)}</div>` : ""}${
+      ${
         sibling ? `<div id="action_${sibling.key}_status" class="sethelp"></div>` : ""}
     </div>`;
   }
   const changed = JSON.stringify(value) !== JSON.stringify(dflt);
-  const quick = settingHelpIsShort(f.help);
+  const rich = settingHelpIsRich(f.help);
   const label = `<label for="set_${f.key}">${esc(f.label)}${
     f.unit ? ` <span class="path">(${f.unit})</span>` : ""}${
-    quick ? settingHelpBtn(f.help) : ""}${
+    f.help && !rich ? settingHelpBtn(f.help, f.label) : ""}${
     changed ? ` <span class="chg">${esc(t("settings.changed_tag"))}</span>` : ""}</label>`;
   let input;
   if (f.type === "number") {
@@ -18971,7 +20016,8 @@ function settingField(f, value, dflt) {
     input = `<textarea id="set_${f.key}" data-key="${f.key}" rows="${
       Math.max(2, (value||[]).length)}">${esc((value||[]).join("\n"))}</textarea>`;
   } else if (f.type === "app") {
-    input = appPicker(f, value);
+    // Huelle: Auswahl und "anderer Pfad" stehen gemeinsam rechts (.inline).
+    input = `<div class="appctl">${appPicker(f, value)}</div>`;
   } else if (f.type === "bool") {
     // Toggle-Schalter statt nacktem Kaestchen (siehe .toggle in app.css) --
     // Beschriftung steht wie bei jedem anderen Feld schon in `label` darueber,
@@ -19020,7 +20066,7 @@ function settingField(f, value, dflt) {
   const reqIds = [].concat(f.requires || []).filter(id => settingRequirement(id));
   const req = reqIds.length ? ` data-requires="${esc(reqIds.join(" "))}"` : "";
   return `<div class="setfield${fieldWidthClass(f)}"${showIf}${req}>${label}${input}
-          ${f.help && !quick ? helpHtml(f.help) : ""}${req ? `<div class="sethelp reqhint"></div>` : ""}</div>`;
+          ${rich ? helpHtml(f.help) : ""}${req ? `<div class="sethelp reqhint"></div>` : ""}</div>`;
 }
 
 // Felder mit "requires" (settings.GROUPS) wirken nur, wenn eine optionale
@@ -19033,39 +20079,38 @@ function settingField(f, value, dflt) {
 // auch false, wenn der Nutzer das Messen abschaltet -- dann sperrten sich die
 // Mess-Schalter selbst und liessen sich nicht wieder einschalten.
 const SETTING_REQUIREMENTS = {
-  stems: {ok: () => STEMS_AVAILABLE, page: "stems"},
+  stems: {ok: () => STEMS_AVAILABLE, page: "stems", source: () => document.getElementById("stemsModelBox")},
   // Live-Wert des Felds oben auf derselben Seite: wer dort ein Rekordbox
   // waehlt, sieht die Felder sofort frei, noch vor dem Speichern. Gleiche
   // Bedingung wie REKORDBOX_NAME (ohne Auswahl ist die Integration aus).
   rekordbox: {ok: () => !!(document.getElementById("set_external_rekordbox")?.value || "").trim(),
-              page: "rekordbox"},
+              page: "rekordbox", source: () => document.getElementById("set_external_rekordbox")},
   bpmkey: {ok: () => BPMKEY_INSTALLED},
   genremood: {ok: () => GENREMOOD_INSTALLED},
   phrases: {ok: () => PHRASES_AVAILABLE},
   autocue: {ok: () => AUTOCUE_AVAILABLE},
-  analysis: {ok: () => BPMKEY_INSTALLED || GENREMOOD_INSTALLED},
+  // Ohne Hinweis: fehlen beide, nennen die Abschnitte darunter schon beide Gruende.
+  analysis: {ok: () => BPMKEY_INSTALLED || GENREMOOD_INSTALLED, silent: true},
   // Vocal-Leiste der DJ-Ansicht: Rekordbox ODER Stem-Modell.
   vocals: {ok: () => SETTING_REQUIREMENTS.rekordbox.ok() || STEMS_AVAILABLE, page: "stems"},
 };
 
-// Abhaengigkeit von einem SCHALTER im selben Dialog: "on:<key>" (muss an sein)
-// bzw. "on:<a>|<b>" (einer von beiden). Live-Wert, also sofort frei, wenn der
-// Schalter umgelegt wird. Der Hinweistext nennt den Schalter mit seinem Label.
+// Abhaengigkeit von einem SCHALTER im selben Abschnitt: "on:<key>". Live-Wert, also
+// sofort frei, wenn der Schalter umgelegt wird.
+// source: das Bedienelement, das die Sperre aufhebt (siehe applyRequires()).
 function settingRequirement(id) {
   if (id.startsWith("on:")) {
-    const keys = id.slice(3).split("|");
-    // Innere Anfuehrungszeichen einfach setzen, der Hinweis setzt doppelte drumherum
-    // ("Tags als ‚My Tag‘ übertragen").
-    const name = k => ((schema?.groups || []).flatMap(g => g.fields)
-      .find(f => f.key === k)?.label || k).replace(/„([^“]*)“/g, "‚$1‘");
-    return {ok: () => keys.some(k => document.getElementById("set_" + k)?.checked),
-            names: () => keys.map(name),
-            text: () => keys.length > 1
-              ? t("settings.requires_on_any", {a: name(keys[0]), b: name(keys[1])})
-              : t("settings.requires_on", {name: name(keys[0])})};
+    const source = () => document.getElementById("set_" + id.slice(3));
+    return {ok: () => !!source()?.checked, source};
   }
   const r = SETTING_REQUIREMENTS[id];
   return r && {...r, text: () => t("settings.requires_" + id)};
+}
+
+// Steht das Bedienelement, das die Sperre aufhebt, im selben Block wie das Feld?
+function settingSourceNear(req, el) {
+  const src = req.source?.();
+  return src && src.closest("[data-sg]") === el.closest("[data-sg]") ? src : null;
 }
 
 // Erster nicht erfuellter Grund einer Liste (Reihenfolge wie in settings.GROUPS).
@@ -19084,11 +20129,9 @@ function applyRequires() {
     const off = !!id;
     const sg = el.closest("[data-sg]")?.dataset.sg || "";
     const spot = sg + "|" + id;
-    // "analysis" (beide fehlen) sagt nichts Neues, wenn beide Einzelgruende
-    // im selben Abschnitt schon stehen.
-    const covered = id === "analysis"
-      && hinted.has(sg + "|bpmkey") && hinted.has(sg + "|genremood");
-    const showHint = off && !covered && !hinted.has(spot);
+    // Kein Hinweis, wenn der Schalter oder die Auswahl dazu im selben Block steht:
+    // das Feld ist dann sichtbar davon abhaengig (Nutzervorgabe).
+    const showHint = off && !req.silent && !settingSourceNear(req, el) && !hinted.has(spot);
     if (showHint) hinted.add(spot);
     el.classList.toggle("req-off", off);
     // Auch Knoepfe im Feld (z. B. "Playlist auswählen"), nicht den Link im Hinweis.
@@ -19097,15 +20140,13 @@ function applyRequires() {
     const elsewhere = req?.page && !SETTINGS_PAGES.find(p => p.id === req.page)
       ?.groups.includes(sg);
     // Auswahlfeld frei, aber einzelne Optionen haengen an einem Schalter
-    // (Kommentar-Feld): die Optionen sperren; steht die gewaehlte darunter,
+    // (Vocals anzeigen): die Optionen sperren; steht die gewaehlte darunter,
     // statt des Sperr-Hinweises sagen, was ihr fehlt.
     let optText = "";
     el.querySelectorAll("option[data-requires]").forEach(o => {
       const miss = off ? null : firstUnmetRequirement(o.dataset.requires);
       o.disabled = !!miss;
-      // Eigener Text je Grund, wo der allgemeine ("ausgeschaltet") nicht passt.
-      if (miss && o.selected) optText = STRINGS["settings.requires_option_" + miss]
-        || t("settings.requires_option", {name: (settingRequirement(miss).names?.() || [miss])[0]});
+      if (miss && o.selected) optText = t("settings.requires_option_" + miss);
     });
     if (!off && optText) {
       hint.innerHTML = `<span class="hinticon">${SVG(LUCIDE_ICONS["info"])}</span><span>${esc(optText)}</span>`;
@@ -19140,7 +20181,10 @@ function applyShowIf() {
 }
 
 function folderListRows(key, items) {
-  return items.map((p, i) => `<div class="folderrow"><span title="${esc(p)}">${esc(p)}</span>
+  // Nur bei Ausschlusslisten: ein Eintrag ohne "/" gilt fuer jeden Ordner so.
+  const anywhere = p => key === "exclude_dirs" && !p.includes("/")
+    ? ` <small class="path">${esc(t("settings.exclude_anywhere"))}</small>` : "";
+  return items.map((p, i) => `<div class="folderrow"><span title="${esc(p)}">${esc(p)}${anywhere(p)}</span>
     <button type="button" class="act small danger" data-folder-remove="${key}" data-idx="${i}">${ICONS.close}</button></div>`).join("");
 }
 
@@ -19170,11 +20214,24 @@ async function addFolders(key) {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || t("error.unknown"));
     const items = currentFolderList(key);
-    for (const p of data.paths || []) if (!items.includes(p)) items.push(p);
+    for (const raw of data.paths || []) {
+      const p = raw.replace(/(?<=.)\/+$/, "");
+      if (!items.includes(p)) items.push(p);
+    }
     setFolderList(key, items);
   } catch (err) {
     note(t("error.generic", {error: err.message}), true);
   }
+}
+
+function addFolderName(key) {
+  const input = document.querySelector(`[data-folder-name="${key}"]`);
+  const name = input.value.trim();
+  if (!name) return;
+  const items = currentFolderList(key);
+  if (!items.includes(name)) items.push(name);
+  input.value = "";
+  setFolderList(key, items);
 }
 
 async function pickFile(key, url) {
@@ -19426,6 +20483,8 @@ async function postSettings(url, body) {
     // jede dieser Stellen doppelt pflegen. Reload ist deshalb auch hier
     // zuverlaessiger, ausgeloest ueber das deklarative "reload"-Flag am
     // Feld (settings.py GROUPS) statt einer hier gepflegten Liste von Keys.
+    const commentChanged = Object.keys(data.values).some(k => k.startsWith("comment_") &&
+      JSON.stringify(schema.values[k]) !== JSON.stringify(data.values[k]));
     const reloadKeys = schema.groups.flatMap(g => g.fields
       .filter(f => f.reload).map(f => f.key));
     // My-Tag-Einstellung geaendert: Abweichungen zu Rekordbox neu holen.
@@ -19437,11 +20496,12 @@ async function postSettings(url, body) {
     schema.values = data.values;
     // Ordner/Endungen geaendert: der Server gleicht im Hintergrund ab.
     setTimeout(pollNewFiles, 800);
-    BPMKEY_AUTO = !!data.values.bpmkey_auto_drops;
-    GENREMOOD_AUTO = !!data.values.genremood_auto_drops;
+    applyConvertSettings(data.values);
+    BPMKEY_AUTO = autoDropParts(data.values, ["bpm", "key"]);
+    GENREMOOD_AUTO = autoDropParts(data.values, ["genre", "mood"]);
     GENREMOOD_MIN_PERCENT = Number(data.values.genremood_min_percent) || 5;
     MOOD_FIELD_WRITES = ["yes", "if_empty", "tag"].includes(data.values.genremood_write_mood);
-    GENREMOOD_WRITES = String(data.values.bpmkey_comment_content || "").includes("energy") || MOOD_FIELD_WRITES;
+    GENREMOOD_WRITES = !!(data.values.comment_pattern && data.values.comment_auto) || MOOD_FIELD_WRITES;
     // Nur der Shops-Reset liefert "shops" mit -- alle anderen Gruppen
     // aendern die Liste nicht, ALL_SHOPS/schema.shops sollen dann unberuehrt
     // bleiben statt auf einen fehlenden Wert zurueckzufallen.
@@ -19474,6 +20534,8 @@ async function postSettings(url, body) {
     // Sitzungs-Deaktivierungen (state.disabledDefaults) haengen am Zeilentext:
     // unveraenderte Zeilen bleiben ausgeblendet, geaenderte erscheinen wieder.
     refreshDefaultFilters();
+    // Vor renderSettings(): die Vorschau dort kennt sonst COMMENT_ON noch nicht.
+    if (commentChanged) await loadCommentPlans();
     renderSettings();
     render();
     st.textContent = t("settings.saved", {
@@ -22746,18 +23808,18 @@ async function checkPickedPaths(paths) {
   pt.done((cancelled ? t("drop.pick.cancelled", {ok, total}) : t("drop.pick.done", {ok, plural: ok === 1 ? "" : "s"})) +
     (failed ? t("drop.pick.done_failed_suffix", {failed}) : ""), failed && !ok ? true : failed || cancelled ? "soft" : false,
     {failures: fails, failName: t("faillist.name.drop_pick")});
-  // Auto-Laeufe BPM/Tonart und Genre/Stimmung (bpmkey_auto_drops, genremood_auto_drops) --
+  // Auto-Laeufe BPM/Tonart und Genre/Stimmung (nur die Teile aus *_AUTO) --
   // bewusst nicht abgewartet: der Auswahl-Knopf soll sofort wieder frei sein, die Analysen laufen
   // im Hintergrund weiter (eine Datei nach der anderen). Nacheinander statt parallel: beide
   // koennen den Kommentar schreiben, gleichzeitig wuerde einer den anderen ueberschreiben.
   // Nach "Abbrechen" nicht: wer abbricht, will keinen weiteren langen Lauf.
-  const autoBpm = BPMKEY_AUTO && BPMKEY_AVAILABLE;
-  const autoGm = GENREMOOD_AUTO && GENREMOOD_AVAILABLE;
+  const autoBpm = BPMKEY_AVAILABLE && BPMKEY_AUTO.length;
+  const autoGm = GENREMOOD_AVAILABLE && GENREMOOD_AUTO.length;
   if (cancelled || !(autoBpm || autoGm)) return;
   const rows = fresh.filter(r => drops.includes(r));
   (async () => {
-    if (autoBpm) await analyseBpmKey(rows, true, {workers: 1});
-    if (autoGm) await analyseGenreMood(rows, true, {workers: 1, quiet: true});
+    if (autoBpm) await analyseBpmKey(rows, true, {workers: 1, parts: BPMKEY_AUTO});
+    if (autoGm) await analyseGenreMood(rows, true, {workers: 1, quiet: true, parts: GENREMOOD_AUTO});
   })().catch(() => {});
 }
 
@@ -23386,9 +24448,11 @@ document.addEventListener("visibilitychange", () => {
 // Zeilen auf den neuen Pfad ziehen, gruener Hinweis mit eigener Zahl.
 function adoptRelinkedNewFiles(moved) {
   if (!applyMovedPaths(moved)) return;
-  clearUndoStacks();
+  if (moved.some(m => m.old !== m.new)) clearUndoStacks();
   updateCards(); render();
-  note(t(moved.length === 1 ? "newfiles.relinked_one" : "newfiles.relinked", {count: moved.length}));
+  // Gleicher Pfad = nach dem Umzug neu gemessen (server._after_move()), nicht verschoben.
+  const count = moved.filter(m => m.old !== m.new).length;
+  if (count) note(t(count === 1 ? "newfiles.relinked_one" : "newfiles.relinked", {count}));
 }
 
 function newFilesKey() { return `${NEW_FILES.count}|${NEW_FILES.paths[0] || ""}`; }
@@ -23647,6 +24711,7 @@ function openMytagDialog() {
 }
 
 async function refreshRekordboxPending() {
+  refreshRbRunning();
   try {
     const d = await fetch("/api/rekordbox-pending", {cache: "no-store"}).then(r => r.json());
     RB_PENDING = d.count || 0;
@@ -23783,18 +24848,22 @@ document.getElementById("btnSave").onclick = async () => {
   // Fehlerhafte Slot-Belegung: Dialog bleibt offen, der Fehler steht am Block.
   for (const g of ["hot", "memory"]) {
     if (autocueSlotsDirty(g) && !await saveAutocueSlots(g)) {
-      document.getElementById("acSlotStatus_" + g).scrollIntoView({block: "center"});
+      showSettingsSpot(g === "hot" ? "autocuehot" : "autocuemem", document.getElementById("acSlotStatus_" + g));
       return;
     }
   }
   // Offene Aenderungen an den Spaltenansichten (Karten "Standards"/"Ansichten")
   // gehen mit -- sonst verwarf der Neuaufbau nach dem Speichern den Entwurf.
   if (columnViewDraftDirty() && !await saveColumnViewsFromSettings()) {
-    document.getElementById("cvStatus").scrollIntoView({block: "center"});
+    showSettingsSpot("columnviews", document.getElementById("cvStatus"));
     return;
   }
   if (replaceRulesDirty() && !await saveReplaceRulesFromSettings()) {
-    document.getElementById("rrStatus").scrollIntoView({block: "center"});
+    showSettingsSpot("replacerules", document.getElementById("rrStatus"));
+    return;
+  }
+  if (shopsDirty() && !await saveShops()) {
+    showSettingsSpot("shops", document.getElementById("shopStatus"));
     return;
   }
   postSettings("/api/settings", collectSettings());
@@ -24940,7 +26009,11 @@ function renderIssueBubbles() {
   const ruleCodes = [...counts.keys()].filter(isRuleCode).sort(bySize);
   let ignRows = 0;
   if (IGN_ISSUES.size) for (const r of live()) if (rowIgnoredIssues(r).length) ignRows++;
-  if (!codes.length && !ruleCodes.length && !ignRows) { row.hidden = true; return; }
+  let cmOpen = 0;
+  if (COMMENT_ON) for (const r of live()) if (commentIssueOpen(r)) cmOpen++;
+  const cmIgn = COMMENT_ON && IGN_ISSUES.size ? ignoredCommentPaths().length : 0;
+  if (cmOpen) counts.set(COMMENT_CODE, cmOpen);
+  if (!codes.length && !ruleCodes.length && !ignRows && !cmOpen && !cmIgn) { row.hidden = true; return; }
   row.hidden = false;
   const ignBubble = ignRows ? `<span class="genrebubble ignbubble${state.tagIssueFilter === ISSUE_FILTER_IGNORED ? " active" : ""}" data-code="${ISSUE_FILTER_IGNORED}">
       <span>${esc(t("tagissue.ignored_bubble"))}</span>
@@ -24948,13 +26021,13 @@ function renderIssueBubbles() {
     </span>` : "";
   const bubble = code => {
     const active = state.tagIssueFilter === code;
-    const auto = isAutoFixCode(code) || ALBUM_COVER_CODES.has(code);
+    const auto = isAutoFixCode(code) || ALBUM_COVER_CODES.has(code) || code === COMMENT_CODE;
     const rule = isRuleCode(code);
     return `<span class="genrebubble${rule ? " rulebubble" : ""}${active ? " active" : ""}" data-code="${esc(code)}">
       ${rule ? `<span class="rbicon">${ICONS.replaceAll}</span>` : ""}<span>${esc(issueLabel(code))}</span>
       <span class="genrecount">(${counts.get(code)})</span>
       <button type="button" class="genrerename" data-issueedit="${esc(code)}"
-              title="${esc(t(auto ? "fixtag.auto_fix_button" : "fixtag.manual_edit_link"))}">${
+              title="${esc(t(code === COMMENT_CODE ? "tagissue.comment_fix" : auto ? "fixtag.auto_fix_button" : "fixtag.manual_edit_link"))}">${
               auto ? ICONS.sparkles : ICONS.pencil}</button>
     </span>`;
   };
@@ -24962,7 +26035,11 @@ function renderIssueBubbles() {
   // Ersetzungsregeln in einer neuen Zeile.
   row.innerHTML = ignBubble + codes.map(bubble).join("") +
     (ruleCodes.length ? `<span class="rulegroupbreak"></span><span class="rulegrouplabel">${
-      esc(t("tagissue.rules_group"))}</span>` + ruleCodes.map(bubble).join("") : "");
+      esc(t("tagissue.rules_group"))}</span>` + ruleCodes.map(bubble).join("") : "") +
+    (cmOpen || cmIgn ? `<span class="rulegroupbreak"></span><span class="rulegrouplabel">${
+      esc(t("tagissue.comment_group"))}</span>` + (cmOpen ? bubble(COMMENT_CODE) : "") +
+      (cmIgn ? `<span class="genrebubble ignbubble${state.tagIssueFilter === ISSUE_FILTER_COMMENT_IGNORED ? " active" : ""}" data-code="${ISSUE_FILTER_COMMENT_IGNORED}">
+        <span>${esc(t("tagissue.comment_ignored"))}</span><span class="genrecount">(${cmIgn})</span></span>` : "") : "");
   row.querySelectorAll("[data-code]").forEach(el => el.onclick = ev => {
     if (ev.target.closest("[data-issueedit]")) return;
     const code = el.dataset.code;
@@ -24989,6 +26066,7 @@ function renderIssueBubbles() {
 // bleiben stehen); alles andere oeffnet den bestehenden Sammel-Tags-Dialog
 // fuer genau diese Zeilen, weil es dort kein automatisierbares "richtig" gibt.
 function editAllWithIssueCode(code) {
+  if (code === COMMENT_CODE) { openCommentPreview(); return; }
   let rows = live().filter(r => rowIssues(r).some(i => i.code === code));
   if (!rows.length) return;
   if (ALBUM_COVER_CODES.has(code)) {
@@ -24996,6 +26074,9 @@ function editAllWithIssueCode(code) {
     const fixable = rows.filter(r => albumCoverIssueOf(r)?.source);
     if (!fixable.length) { openTagsPopupBulk(rows, false); return; }
     rows = fixable;
+  } else if (PREVIEW_ONLY_CODES.has(code)) {
+    openQuickFixPreview(rows, {codes: new Set([code]), unchecked: true});
+    return;
   } else if (!isAutoFixCode(code)) {
     openTagsPopupBulk(rows, false);
     return;
@@ -25614,7 +26695,7 @@ async function loadRekordboxSyncCounts() {
   RB_SYNC_COUNTS = "loading";
   renderRekordboxWrite();
   const get = url => fetch(url, {cache: "no-store"}).then(r => r.json()).catch(() => null);
-  const [d, st] = await Promise.all([get("/api/rekordbox-sync-counts"), get("/api/rekordbox-status")]);
+  const [d, st] = await Promise.all([get("/api/rekordbox-sync-counts"), rbFetchStatus().catch(() => null)]);
   if (seq !== RB_SYNC_COUNT_SEQ) return;
   RB_SYNC_COUNTS = {...(d && d.ok ? d : {}),
                     running: !!(st && st.ok && st.running), agent: !!(st && st.ok && st.agent)};
@@ -25627,6 +26708,8 @@ function rekordboxWriteRows() {
   const c = RB_SYNC_COUNTS && !loading ? RB_SYNC_COUNTS : {};
   const cnt = v => loading ? t("rbsync.count_loading") : typeof v === "number" ? t("rbsync.count", {count: num(v)}) : "";
   return [
+    {key: "jobs", disabled: !RB_PLAN.length,
+     label: t("rbsync.jobs_label", {count: num(RB_PLAN.length)}), help: t("rbsync.jobs_help")},
     {key: "pending", disabled: RB_PENDING === 0,
      label: t("rbsync.pending_label", {count: num(RB_PENDING)}), help: t("rbsync.pending_help")},
     // Nichts abweichend: der Schritt haette nichts zu tun (wie "Vorgemerkte Tags").
@@ -25638,18 +26721,33 @@ function rekordboxWriteRows() {
 function renderRekordboxWrite() {
   if (!RB_WRITE_DLG) return;
   const on = RB_WRITE_DLG.on, rows = rekordboxWriteRows();
-  rows.forEach(r => { if (!(r.key in on) || r.disabled) on[r.key] = false; });
+  // Playlisten-Aenderungen sind vorab angehakt, dafuer oeffnet man das Fenster meist.
+  rows.forEach(r => { if (!(r.key in on)) on[r.key] = r.key === "jobs"; if (r.disabled) on[r.key] = false; });
+  // Neue Pfade zuerst: sonst legte ein vorgemerkter Track einen Doppelgaenger in der Sammlung an.
+  if (on.jobs && RB_PENDING > 0) on.pending = true;
   const rb = RB_SYNC_COUNTS && RB_SYNC_COUNTS !== "loading" ? RB_SYNC_COUNTS : null;
   let html = `<p class="scanintro">${esc(t("rbwrite.intro"))}</p>`;
   if (rb && rb.running) html += `<p class="confirmnote confirmnote-music">${esc(t(rb.agent ? "rbwrite.agent" : "rbwrite.running"))}</p>`;
   html += `<div class="optlist">` + rows.map(r =>
-    scanOptRowHtml("rbwOpt_" + r.key, r.label, r.help, r.count, on[r.key], false, r.disabled, "rbwopt")).join("") + `</div>`;
+    scanOptRowHtml("rbwOpt_" + r.key, r.label, r.help, r.count, on[r.key], false,
+      r.disabled || (r.key === "pending" && on.jobs), "rbwopt") + (r.key === "jobs" ? rbPlanListHtml() : "")).join("") + `</div>`;
   document.getElementById("rbWriteBody").innerHTML = html;
-  // Alle Schritte hier schreiben -- solange Rekordbox (oder sein Agent) laeuft, schluege jeder fehl.
-  // Gesperrt auch, solange der Status noch geladen wird (sonst Start mit laufendem Rekordbox moeglich).
+  // Alle Schritte hier schreiben -- solange Rekordbox (oder sein Agent) laeuft, schluege jeder fehl
+  // (Schloss). Gesperrt auch, solange der Status noch geladen wird (sonst Start mit laufendem
+  // Rekordbox moeglich).
+  rbLockButton("rbWriteStart", t("rbwrite.start"));
   document.getElementById("rbWriteStart").disabled = SOURCE_SYNC_BUSY.rekordbox
-    || RB_SYNC_COUNTS === "loading" || RB_SYNC_COUNTS === null || !!(rb && rb.running)
+    || RB_SYNC_COUNTS === "loading" || RB_SYNC_COUNTS === null
     || !Object.values(on).some(Boolean);
+}
+
+// Liste der Vormerkungen, jede einzeln verwerfbar.
+function rbPlanListHtml() {
+  if (!RB_PLAN.length) return "";
+  return `<div class="rbplan"><ul>` + RB_PLAN.map(j => `<li><span class="rbplan-t">${esc(rbPlanLabel(j))}` +
+    `${j.error ? `<em>${esc(j.error)}</em>` : ""}</span>` +
+    `<button type="button" class="iconbtn plain" data-rbdiscard="${j.id}" title="${esc(t("rbplan.discard_one"))}">${ICONS.close}</button></li>`).join("") +
+    `</ul><button type="button" class="act small" data-rbdiscard="all">${esc(t("rbplan.discard_all"))}</button></div>`;
 }
 
 function openRekordboxWriteDialog() {
@@ -25659,8 +26757,15 @@ function openRekordboxWriteDialog() {
   renderRekordboxWrite();
   loadRekordboxSyncCounts();
   refreshRekordboxPending();
+  rbLoadPlan();
   ov.style.display = "flex";
   const done = () => { ov.style.display = "none"; document.onkeydown = null; RB_WRITE_DLG = null; };
+  document.getElementById("rbWriteBody").onclick = ev => {
+    const el = ev.target.closest("[data-rbdiscard]");
+    if (!el || RB_PLAN_BUSY) return;
+    el.disabled = true;
+    rbDiscardPlan(el.dataset.rbdiscard === "all" ? RB_PLAN.map(j => j.id) : [+el.dataset.rbdiscard]);
+  };
   document.getElementById("rbWriteBody").onchange = ev => {
     const el = ev.target.closest("[data-rbwopt]");
     if (!el || !RB_WRITE_DLG) return;
@@ -25710,10 +26815,17 @@ async function runRekordboxPresenceSync() {
   // indeterminate: der Server liefert erst am Ende ein Ergebnis, keine
   // Zwischenstaende -- siehe progressToast().
   const pt = progressToast(t("sync.rekordbox.running"), {indeterminate: true});
-  try {
-    const res = await fetch("/api/rekordbox-sync", {method: "POST"});
+  const run = async body => {
+    const res = await fetch("/api/rekordbox-sync", {method: "POST", body: JSON.stringify(body)});
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || t("error.unknown"));
+    return data;
+  };
+  try {
+    let data = await run({});
+    // Auf einmal sehr viele weg: aufgeraeumt oder Rekordbox neu installiert, das weiss nur der Nutzer.
+    if (data.kept && await askConfirmSimple(t("sync.rekordbox.lost_title", {count: data.kept}),
+        t("sync.rekordbox.lost_note"), t("sync.rekordbox.lost_yes"))) data = await run({confirmed_loss: data.kept});
     await syncMarks();
     render();
     pt.done(t("sync.rekordbox.done", {matched: data.matched, checked: data.checked}));
@@ -26218,6 +27330,8 @@ function askRekordboxFixPreview(data) {
 
     const onResize = () => paint(listEl.querySelector(".rbfixpane:not([hidden])"));
     window.addEventListener("resize", onResize);
+    rbLockButton("rbFixApply", t("rbfix.apply_button"));
+    refreshRbRunning();
     ov.style.display = "flex";
     show(0);
     const done = answer => {
@@ -26342,14 +27456,17 @@ async function runGridSeed() {
 // "Schritt n von m", die Toasts zeigen den Fortschritt im Schritt.
 async function runRekordboxSync(choice) {
   if (SOURCE_SYNC_BUSY.rekordbox) { note(t("sync.already_running"), "soft"); return; }
-  if (!choice.presence && !choice.fixPaths && !choice.pending && !choice.load && !choice.tags) return;
+  if (!choice.presence && !choice.fixPaths && !choice.pending && !choice.load && !choice.tags && !choice.jobs) return;
   SOURCE_SYNC_BUSY.rekordbox = true;
   // Zuerst die Music.app-Pfade auffrischen: Music.app benennt geaenderte Dateien
   // erst beim naechsten Aufruf um. Das Lesen der Bibliothek loest das gezielt aus,
   // TrackTab zieht die Pfade nach, und die folgenden Schritte sehen sie richtig.
+  // Nur Playlisten-Aenderungen: die ~20 s dafuer sparen.
+  const onlyJobs = choice.jobs && !Object.entries(choice).some(([k, on]) => on && k !== "jobs");
   const steps = [
-    MUSIC_NAME && ["sync.step_name.music_paths", runMusicRefreshPaths],
+    MUSIC_NAME && !onlyJobs && ["sync.step_name.music_paths", runMusicRefreshPaths],
     choice.pending && ["sync.step_name.pending", runRekordboxPendingApply],
+    choice.jobs && ["sync.step_name.jobs", runRekordboxJobs],
     choice.presence && ["sync.step_name.presence", runRekordboxPresenceSync],
     choice.tags && ["sync.step_name.tags", runRekordboxTagsSync],
     choice.load && ["sync.step_name.load", async () => { await runRekordboxImport(); runGridSeed(); }],
@@ -26539,6 +27656,8 @@ function reloadAfterQuit() {
 
 document.getElementById("btnQuit").onclick = async () => {
   const btn = document.getElementById("btnQuit");
+  const open = rbOpenJobs().length;
+  if (open && !confirm(t("quit.confirm_rb_queue", {count: open}))) return;
   btn.disabled = true;
   try {
     let data = await quitServer(false);
@@ -26549,6 +27668,7 @@ document.getElementById("btnQuit").onclick = async () => {
       btn.disabled = true;
       data = await quitServer(true);
     }
+    if (data.blocked) { btn.disabled = false; showQuitBlocker(data); return; }
     if (!data.ok) throw new Error(data.error || t("error.unknown"));
     reloadAfterQuit();
   } catch (err) {

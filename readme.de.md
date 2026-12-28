@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <b>Das Tool analysiert und korrigiert Bitraten, bearbeitet ID3-Tags, erkennt neue Dateien in deinen Musikordnern von selbst und bietet eine Anbindung an Music.app und Rekordbox inklusive Auto-Relocate. Zudem umfasst es eine DJ-Ansicht mit Beatgrid-, Phrasen- und Cue-Editor samt Auto Cue und Rekordbox-Abgleich, eine lokale Stem-Trennung, einen Playlist-Generator, eine Duplikatsuche, einen MP3-, AAC- und AIFF-Konverter, Merk-, Play- und Smart-Playlists, Statistiken, ein Genre-, Album- und Künstler-Clean-up sowie einen Mediaplayer.</b>
+  <b>Das Tool analysiert und korrigiert Bitraten, bearbeitet ID3-Tags, erkennt neue Dateien in deinen Musikordnern von selbst und bietet eine Anbindung an Music.app und Rekordbox inklusive Auto-Relocate. Zudem umfasst es eine DJ-Ansicht mit Beatgrid-, Phrasen- und Cue-Editor samt Auto Cue und Rekordbox-Abgleich, eine lokale Stem-Trennung, einen Playlist-Generator, eine Duplikatsuche, einen Formatkonverter, Merk-, Play- und Smart-Playlists, Statistiken, ein Genre-, Album- und Künstler-Clean-up, einen Mediaplayer sowie ein komplettes Backup samt Umzug auf einen neuen Mac.</b>
 </p>
 
 > **Hinweis zur Sprache:** Die Dokumentation wird zweisprachig gepflegt. Diese Datei und das [Handbuch](manual.de.md) sind die deutschen Fassungen; [readme.md](readme.md) und [manual.md](manual.md) sind die englischen (Standard online).
@@ -96,11 +96,11 @@ Eigene Ansicht für TrackTab-, Music- und Rekordbox-Listen: Hot Cues, Memory Cue
 </details>
 
 <details>
-<summary><b>Konverter</b> — MP3 320, AAC 256 oder AIFF, ohne „Hochrechnen“</summary>
+<summary><b>Konverter</b> — MP3, AAC, AIFF, WAV, FLAC und ALAC, ohne „Hochrechnen“</summary>
 
-Wandelt ausgewählte Tracks (auch mehrere gebündelt) nach MP3 320 kbit/s CBR, AAC 256 kbit/s (Apples Encoder) oder AIFF (verlustfrei, Bittiefe der Quelle bleibt erhalten). Verhindert "Hochrechnen": eine bereits verlustbehaftete Datei lässt sich nicht zu AIFF konvertieren, eine MP3 unter 320 kbit/s nicht zu 320 kbit/s hochkodieren — solche Tracks werden übersprungen und am Ende gemeldet. Tags und Cover werden übernommen, die konvertierte Datei wird in der Haupttabelle immer automatisch zu Music.app hinzugefügt (unabhängig davon, ob das Original dort schon war — in der Einzelprüfung nicht). Ein Schalter im Popup bestimmt, ob das Original danach in den Papierkorb wandert und dabei in Music.app/Rekordbox ersetzt wird (Standard), oder ob es unangetastet liegen bleibt und die konvertierte Datei stattdessen als eigener, zusätzlicher Track zur Bibliothek hinzukommt.
+Wandelt ausgewählte Tracks (auch mehrere gebündelt) nach MP3 320 kbit/s CBR, AAC 256 kbit/s (Apples Encoder) oder verlustfrei nach AIFF, WAV, FLAC und ALAC (Bittiefe der Quelle bleibt erhalten). Welche Formate der Dialog anbietet, ist einstellbar. Verhindert "Hochrechnen": eine bereits verlustbehaftete Datei lässt sich nicht in ein verlustfreies Format konvertieren, eine MP3 unter 320 kbit/s nicht zu 320 kbit/s hochkodieren — solche Tracks werden übersprungen und am Ende gemeldet. Tags und Cover werden übernommen, die konvertierte Datei wird in der Haupttabelle immer automatisch zu Music.app hinzugefügt (unabhängig davon, ob das Original dort schon war — in der Einzelprüfung nicht). Ein Schalter im Popup bestimmt, ob das Original danach in den Papierkorb wandert und dabei in Music.app/Rekordbox ersetzt wird (Standard), oder ob es unangetastet liegen bleibt und die konvertierte Datei stattdessen als eigener, zusätzlicher Track zur Bibliothek hinzukommt.
 
-→ [Details im Handbuch](manual.de.md#konverter-mp3-aac-aiff) · [Screenshot](docs/011-konverter.png)
+→ [Details im Handbuch](manual.de.md#konverter) · [Screenshot](docs/011-konverter.png)
 
 </details>
 
@@ -111,7 +111,7 @@ Titel, Interpret, Album, Albumkünstler, Komponist, Genre, Jahr, BPM, Tonart, Ko
 
 Über einen Klick können anhand des Dateinamens passende Online-Vorschläge von iTunes, Deezer und MusicBrainz abgerufen und übernommen werden. Alternativ ist auch eine manuelle Suche möglich.
 
-Die Änderungen werden direkt in die Datei geschrieben und anschließend mit der Music.app-Mediathek synchronisiert. Mehrere Tracks lassen sich auf einmal taggen (wie in Music.app). **Suchen & Ersetzen** ändert Begriffe in vielen Tags gleichzeitig mit Vorschau; als Ersetzungsregel gespeichert, meldet TrackTab künftige Treffer selbst.
+Die Änderungen werden direkt in die Datei geschrieben und anschließend mit der Music.app-Mediathek synchronisiert. Mehrere Tracks lassen sich auf einmal taggen (wie in Music.app). **Suchen & Ersetzen** ändert Begriffe in vielen Tags gleichzeitig mit Vorschau; als Ersetzungsregel gespeichert, meldet TrackTab künftige Treffer selbst. Regeln gegen Promo-Wörter, Video-Zusätze („(Official Video)“) und Unterstriche sind schon dabei.
 
 → [Details im Handbuch](manual.de.md#tags-bearbeiten) · [Suchen & Ersetzen](manual.de.md#suchen--ersetzen) · [Screenshot](docs/006-metadaten-edit.png) · [Screenshot: Genre-Vorschläge](docs/027-genre-vorschlag.png)
 
@@ -165,7 +165,7 @@ Identifiziert doppelte Tracks am gleichen Ton (auch wenn sich die Tags untersche
 <details>
 <summary><b>Playlist-Generator</b> — Sets entlang einer Energiekurve bauen</summary>
 
-Baut ein Set entlang einer ziehbaren Energiekurve. Dazu kommen Stimmungsregler (Düster, Deep, Groovy, Melodisch …), Übergangsregeln für BPM (±0/±3, halbes/doppeltes Tempo) und Tonart (Camelot locker/streng) sowie ein Liederpool, der wie die Suche funktioniert (z. B. `/Genre House /BPM 120-128 /Add 30d`, auch als Eingabefelder über „Erweitert“), plus Quell-Playlist. Gesperrte Slots bleiben beim Neu-Würfeln stehen; die geschätzte Set-Spielzeit steht dabei. Das Ergebnis ist eine echte Playlist (M3U-Export, Ziehen auf andere Listen). Braucht die Genre-/Stimmungsanalyse.
+Baut ein Set entlang einer ziehbaren Energiekurve. Dazu kommen Stimmungsregler (Düster, Deep, Groovy, Melodisch …), Übergangsregeln für BPM (±0 bis ±7, halbes/doppeltes Tempo) und Tonart (ähnliche, nur sicher passende oder Harmonic Mixing mit vereinzelten Sprüngen) sowie ein Liederpool, der wie die Suche funktioniert (z. B. `/Genre House /BPM 120-128 /Add 30d`, auch als Eingabefelder über „Erweitert“), plus Quell-Playlist. Trägst du eine Wunschzeit ein, bestimmt der Generator die Zahl der Tracks selbst. Gesperrte Slots bleiben beim Neu-Würfeln stehen; die geschätzte Set-Spielzeit steht dabei. Das Ergebnis ist eine echte Playlist (M3U-Export, Ziehen auf andere Listen). Braucht die Genre-/Stimmungsanalyse.
 
 → [Details im Handbuch](manual.de.md#playlist-generator) · [Screenshot: Einstellungen](docs/036-playlist-builder.png) · [Screenshot: Ergebnis](docs/037-playlist-builder-output.png)
 
@@ -225,7 +225,7 @@ Zifferntasten **1–8** springen zu Hot Cue A–H. In Bearbeiten und Player werd
 <details>
 <summary><b>Stems (Acapella & Instrumental)</b> — Gesang und Begleitung lokal trennen</summary>
 
-Trennt einen Track lokal in Gesang und Begleitung (Demucs, ohne Upload). Erst nach einer Hörprobe und deiner Freigabe wird gespeichert: Tags und Cover vom Haupttrack, Titel-Zusatz und Genre „Acapella“/„Instrumental“, danach Eintrag in TrackTab, Music und — mit Beatgrid des Haupttracks — Rekordbox. Nur auf Apple-Silicon-Macs. Das Modell (Gewichte nur für wissenschaftliche/nicht-kommerzielle Nutzung) ist nicht Teil der App und wird in den Einstellungen einmalig geladen.
+Trennt einen Track lokal in Gesang und Begleitung (Demucs, ohne Upload). Erst nach einer Hörprobe und deiner Freigabe wird gespeichert, im Format des Originals: Tags und Cover vom Haupttrack, Titel-Zusatz und Genre „Acapella“/„Instrumental“, danach Eintrag in TrackTab, Music und — mit Beatgrid des Haupttracks — Rekordbox. Nur auf Apple-Silicon-Macs. Das Modell (Gewichte nur für wissenschaftliche/nicht-kommerzielle Nutzung) ist nicht Teil der App und wird in den Einstellungen einmalig geladen.
 
 → [Details im Handbuch](manual.de.md#stems-erzeugen-acapella--instrumental) · [Screenshot: Einstellungen](docs/035-settings-stems.png) · [Screenshot: Dialog](docs/038-stem-generieren.png) · [Screenshot: Hörprobe](docs/039-stem-speichern.png)
 
@@ -259,7 +259,7 @@ Schnellaktionen lassen sich in den Einstellungen individuell festlegen. Die hint
 <details>
 <summary><b>Playlisten & Ordner</b> — eigene Playlisten und verschachtelte Ordner</summary>
 
-Seitenleiste mit Listen-Baum, in der Breite verstellbar und in allen Ansichten gleich. Eigene Playlisten und verschachtelte Ordner, Tracks per Drag & Drop oder über einen Auswahldialog hinein, freie Reihenfolge per Ziehen, Rückgängig/Wiederherstellen je Playlist (auch Cmd+Z), Duplizieren und Warteschlange. Export als **CSV** und **M3U8** aus ganzen Listen, Filterungen oder einzelnen Tracks.
+Seitenleiste mit Listen-Baum, in der Breite verstellbar und in allen Ansichten gleich. Eigene Playlisten und verschachtelte Ordner, Tracks per Drag & Drop oder über einen Auswahldialog hinein, freie Reihenfolge per Ziehen, Rückgängig/Wiederherstellen je Playlist (auch Cmd+Z), Duplizieren (auch ganze Ordner mit Inhalt) und Warteschlange. Export als **CSV** und **M3U8** aus ganzen Listen, Filterungen oder einzelnen Tracks.
 
 → [Details im Handbuch](manual.de.md#playlisten-und-ordner) · [Screenshot](docs/015-neue-plalist.png)
 
@@ -277,7 +277,7 @@ Für jeden Status (Korrekt, Verdächtig, Fake, Unklar, Manuell korrigiert) bring
 <details>
 <summary><b>Music.app- & Rekordbox-Playlisten</b> — im selben Baum anzeigen, bearbeiten und verknüpfen</summary>
 
-Playlisten-Bäume aus Music.app und Rekordbox stehen im selben Baum (Ordner und Smart Playlists inklusive). Playlisten lassen sich dort anlegen, umbenennen, verschieben und löschen, Tracks per Drag & Drop hineinziehen — neue Rekordbox-Tracks bringen TrackTabs Beatgrid, Phrasen und Cues gleich mit. **Verknüpfte Playlisten** halten eine TrackTab-Liste mit je einer Playlist in Music.app und Rekordbox auf demselben Stand. Tracks ohne Datei in TrackTab (z. B. Apple-Music-Cloud-Titel) stehen an ihrer Stelle und sind gekennzeichnet.
+Playlisten-Bäume aus Music.app und Rekordbox stehen im selben Baum (Ordner und Smart Playlists inklusive). Playlisten lassen sich dort anlegen, duplizieren, umbenennen, verschieben und löschen, Tracks per Drag & Drop hineinziehen — neue Rekordbox-Tracks bringen TrackTabs Beatgrid, Phrasen und Cues gleich mit. Ist Rekordbox gerade geöffnet, merkt TrackTab die meisten Änderungen vor und überträgt sie nach dem Schließen auf Knopfdruck. **Verknüpfte Playlisten** halten eine TrackTab-Liste mit je einer Playlist in Music.app und Rekordbox auf demselben Stand. Tracks ohne Datei in TrackTab (z. B. Apple-Music-Cloud-Titel) stehen an ihrer Stelle und sind gekennzeichnet.
 
 → [Details im Handbuch](manual.de.md#fremde-playlisten) · [Screenshot](docs/021-playlisten-baum.png)
 
@@ -313,7 +313,7 @@ Sichtbare Spalten, ihre Reihenfolge und ihre Breite lassen sich unter eigenen Na
 <details>
 <summary><b>Deutsch & Englisch</b> — zwei Sprachen, automatisch oder fest</summary>
 
-Die Oberfläche ist auf Deutsch und Englisch verfügbar. Die Sprache lässt sich in den Einstellungen unter „Darstellung" fest wählen oder auf „Automatisch" stellen – dann folgt TrackTab der Spracheinstellung deines Browsers. Ist diese weder Deutsch noch Englisch, wird Deutsch angezeigt.
+Die Oberfläche ist auf Deutsch und Englisch verfügbar. Die Sprache lässt sich in den Einstellungen unter „Darstellung und Suche" fest wählen oder auf „Automatisch" stellen – dann folgt TrackTab der Spracheinstellung deines Browsers. Ist diese weder Deutsch noch Englisch, wird Deutsch angezeigt.
 
 → [Details im Handbuch](manual.de.md#einstellungen)
 
@@ -338,13 +338,17 @@ Nur Browser, die TrackTab selbst öffnet oder die du freigibst, sehen deine Bibl
 </details>
 
 <details>
-<summary><b>Backup</b> — automatische Sicherungen</summary>
+<summary><b>Backup & Umzug</b> — automatische Sicherungen, komplettes Backup, neuer Mac</summary>
 
-Nach jedem Beenden des Tools wird automatisch ein gepacktes Backup der TrackTab-Datenbank erstellt. Aufbewahrt werden die letzten 10 Backups (je Stunde zählt nur das neueste) und zusätzlich je eines pro Tag für 7 Tage; ältere werden automatisch entfernt.
+Nach jedem Beenden des Tools wird automatisch ein gepacktes Backup der TrackTab-Datenbank erstellt. Aufbewahrt werden die letzten 3 Backups (je Stunde zählt nur das neueste) und zusätzlich je eines pro Tag für 3 Tage; ältere werden automatisch entfernt.
 
 In die Rekordbox-Bibliothek schreibt TrackTab nur, wenn Rekordbox geschlossen ist — und erst nach einem vollständigen Backup der Rekordbox-Datenbank, einmal je Aktion.
 
-→ [Details im Handbuch](manual.de.md#backup)
+**Komplettes Backup:** Sichert TrackTab, auf Wunsch auch Rekordbox und die Musikordner, in einen Ordner deiner Wahl, am besten auf eine externe Platte. Backup-Pläne laufen täglich, wöchentlich, monatlich oder von Hand, solange TrackTab läuft; jeder Stand wird nach dem Sichern geprüft. Das Backup ist nicht verschlüsselt.
+
+**Umzug auf einen neuen Mac:** TrackTab liest das Backup ein, ordnet die Tracks auch bei anderem Benutzerkonto oder Musikordner wieder zu und korrigiert auf Wunsch die Dateipfade in Rekordbox (getestet mit Rekordbox 7.3.0).
+
+→ [Details im Handbuch](manual.de.md#backup) · [Komplettes Backup](manual.de.md#komplettes-backup) · [Umzug](manual.de.md#umzug-auf-einen-neuen-mac)
 
 </details>
 
@@ -367,7 +371,7 @@ Zwei Reiter mit Karten und Ring-Diagrammen. **Nutzung:** Auswertung aus dem Log 
 <details>
 <summary><b>Aufräumen</b> — Genre, Album und Künstler vereinheitlichen</summary>
 
-Eigener Seitenleisten-Ordner mit Listen für Genre, Album und Künstler, gruppiert nach dem jeweiligen Wert, samt Bubble-Übersicht und automatischen Zusammenführungs-Vorschlägen (Leerzeichen, Groß-/Kleinschreibung, Tippfehler, Varianten). Ein Wert lässt sich für alle betroffenen Tracks auf einmal umbenennen — geschrieben wird in die Datei-Tags sowie, sofern zutreffend, in Music.app und Rekordbox, damit alle drei Orte im Gleichschritt bleiben.
+Eigene Listen für Genre, Album und Künstler in der Seitenleiste, gruppiert nach dem jeweiligen Wert, samt Bubble-Übersicht und automatischen Zusammenführungs-Vorschlägen (Leerzeichen, Groß-/Kleinschreibung, Tippfehler, Varianten). Ein Wert lässt sich für alle betroffenen Tracks auf einmal umbenennen — geschrieben wird in die Datei-Tags sowie, sofern zutreffend, in Music.app und Rekordbox, damit alle drei Orte im Gleichschritt bleiben.
 
 → [Details im Handbuch](manual.de.md#genre-album-künstler--korrekturvorschläge)
 

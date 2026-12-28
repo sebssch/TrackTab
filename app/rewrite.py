@@ -114,9 +114,10 @@ def _strip_junk_comment(tags_obj) -> None:
     try:
         from mutagen.id3 import ID3
         if isinstance(tags_obj, ID3):
-            frames = tags_obj.getall("COMM")
-            if frames and any(tags_mod.is_junk_comment(str(f)) for f in frames):
-                tags_obj.delall("COMM")
+            # Benannte Felder (iTunNORM/iTunSMPB) gehoeren Music.app und bleiben.
+            frame = tags_mod.comment_frame(tags_obj)
+            if frame is not None and tags_mod.is_junk_comment(str(frame)):
+                tags_mod.drop_comment_frames(tags_obj)
             return
         from mutagen.mp4 import MP4
         if isinstance(tags_obj, MP4) and tags_obj.tags is not None:

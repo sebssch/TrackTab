@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <b>The tool analyses and corrects bitrates, edits ID3 tags, notices new files in your music folders by itself and connects to Music.app and Rekordbox including auto-relocate. It also includes a DJ view with beat grid, phrase and cue editor plus Auto Cue and Rekordbox sync, local stem separation, a playlist generator, duplicate finder, an MP3, AAC and AIFF converter, favorite, normal and smart playlists, statistics, a genre, album and artist clean-up, and a media player.</b>
+  <b>The tool analyses and corrects bitrates, edits ID3 tags, notices new files in your music folders by itself and connects to Music.app and Rekordbox including auto-relocate. It also includes a DJ view with beat grid, phrase and cue editor plus Auto Cue and Rekordbox sync, local stem separation, a playlist generator, duplicate finder, a format converter, favorite, normal and smart playlists, statistics, a genre, album and artist clean-up, a media player, and a full backup including moving to a new Mac.</b>
 </p>
 
 > **Language note:** The documentation is kept in two languages. This README and the [manual](manual.md) are the English versions (default); [readme.de.md](readme.de.md) and [manual.de.md](manual.de.md) are the German versions. All documents exist in both languages: `*.md` is English, `*.de.md` is German (e.g. [installation.md](installation.md) / [installation.de.md](installation.de.md), [changelog.md](changelog.md) / [changelog.de.md](changelog.de.md)). Only the [technical reference](technical_functions.de.md) is currently German only.
@@ -96,11 +96,11 @@ A view of its own for TrackTab, Music and Rekordbox lists: edit hot cues, memory
 </details>
 
 <details>
-<summary><b>Converter</b> — MP3 320, AAC 256 or AIFF, without “upscaling”</summary>
+<summary><b>Converter</b> — MP3, AAC, AIFF, WAV, FLAC and ALAC, without “upscaling”</summary>
 
-Converts selected tracks (also several at once) to MP3 320 kbit/s CBR, AAC 256 kbit/s (Apple’s encoder) or AIFF (lossless, bit depth of the source is kept). Prevents “upscaling”: an already lossy file cannot be converted to AIFF, an MP3 below 320 kbit/s cannot be re-encoded up to 320 kbit/s — such tracks are skipped and reported at the end. Tags and cover are carried over, the converted file is always automatically added to Music.app in the main table (regardless of whether the original was already there — not in the single check). A switch in the popup determines whether the original then goes to the Trash and is replaced in Music.app/Rekordbox (default), or stays untouched and the converted file is added to the library as a separate, additional track.
+Converts selected tracks (also several at once) to MP3 320 kbit/s CBR, AAC 256 kbit/s (Apple’s encoder) or losslessly to AIFF, WAV, FLAC and ALAC (bit depth of the source is kept). You choose which formats the dialog offers. Prevents “upscaling”: an already lossy file cannot be converted to a lossless format, an MP3 below 320 kbit/s cannot be re-encoded up to 320 kbit/s — such tracks are skipped and reported at the end. Tags and cover are carried over, the converted file is always automatically added to Music.app in the main table (regardless of whether the original was already there — not in the single check). A switch in the popup determines whether the original then goes to the Trash and is replaced in Music.app/Rekordbox (default), or stays untouched and the converted file is added to the library as a separate, additional track.
 
-→ [Details in the manual](manual.md#converter-mp3-aac-aiff) · [Screenshot](docs/011-konverter.png)
+→ [Details in the manual](manual.md#converter) · [Screenshot](docs/011-konverter.png)
 
 </details>
 
@@ -111,7 +111,7 @@ Title, artist, album, album artist, composer, genre, year, BPM, key, comment and
 
 With one click, matching online suggestions from iTunes, Deezer and MusicBrainz can be fetched based on the file name and applied. Alternatively, a manual search is possible too.
 
-Changes are written directly to the file and then synchronised with the Music.app library. Several tracks can be tagged at once (like in Music.app). **Find & replace** changes terms in many tags at once, with a preview; saved as a replace rule, TrackTab reports future matches by itself.
+Changes are written directly to the file and then synchronised with the Music.app library. Several tracks can be tagged at once (like in Music.app). **Find & replace** changes terms in many tags at once, with a preview; saved as a replace rule, TrackTab reports future matches by itself. Rules for promo words, video additions (“(Official Video)”) and underscores are included.
 
 → [Details in the manual](manual.md#editing-tags) · [Find & replace](manual.md#find--replace) · [Screenshot](docs/006-metadaten-edit.png) · [Screenshot: genre suggestions](docs/027-genre-vorschlag.png)
 
@@ -165,7 +165,7 @@ Identifies duplicate tracks by identical audio (even if their tags differ) or th
 <details>
 <summary><b>Playlist generator</b> — build sets along an energy curve</summary>
 
-Builds a set along a draggable energy curve. In addition there are mood dials (Dark, Deep, Groovy, Melodic …), transition rules for BPM (±0/±3, half/double tempo) and key (Camelot loose/strict) and a track pool that works like the search (e.g. `/Genre House /BPM 120-128 /Add 30d`, also as input fields via “Advanced”), plus a source playlist. Locked slots stay in place on re-roll; the estimated set playing time is shown alongside. The result is a real playlist (M3U export, drag onto other lists). Needs the genre/mood analysis.
+Builds a set along a draggable energy curve. In addition there are mood dials (Dark, Deep, Groovy, Melodic …), transition rules for BPM (±0 to ±7, half/double tempo) and key (similar, safe matches only, or Harmonic Mixing with occasional jumps) and a track pool that works like the search (e.g. `/Genre House /BPM 120-128 /Add 30d`, also as input fields via “Advanced”), plus a source playlist. If you enter a target time, the generator determines the number of tracks itself. Locked slots stay in place on re-roll; the estimated set playing time is shown alongside. The result is a real playlist (M3U export, drag onto other lists). Needs the genre/mood analysis.
 
 → [Details in the manual](manual.md#playlist-generator) · [Screenshot: settings](docs/036-playlist-builder.png) · [Screenshot: result](docs/037-playlist-builder-output.png)
 
@@ -225,7 +225,7 @@ Number keys **1–8** jump to hot cue A–H. In Edit and Player, cues are only d
 <details>
 <summary><b>Stems (acapella & instrumental)</b> — separate vocals and accompaniment locally</summary>
 
-Separates a track locally into vocals and accompaniment (Demucs, no upload). Only after a listening preview and your approval is it saved: tags and cover from the main track, title suffix and genre “Acapella”/“Instrumental”, then entry in TrackTab, Music and — with the main track’s beat grid — Rekordbox. Apple Silicon Macs only. The model (weights for scientific/non-commercial use only) is not part of the app and is loaded once in the settings.
+Separates a track locally into vocals and accompaniment (Demucs, no upload). Only after a listening preview and your approval is it saved, in the format of the original: tags and cover from the main track, title suffix and genre “Acapella”/“Instrumental”, then entry in TrackTab, Music and — with the main track’s beat grid — Rekordbox. Apple Silicon Macs only. The model (weights for scientific/non-commercial use only) is not part of the app and is loaded once in the settings.
 
 → [Details in the manual](manual.md#creating-stems-acapella--instrumental) · [Screenshot: settings](docs/035-settings-stems.png) · [Screenshot: dialog](docs/038-stem-generieren.png) · [Screenshot: listening preview](docs/039-stem-speichern.png)
 
@@ -259,7 +259,7 @@ Quick actions can be set individually in the settings. The stored programs are t
 <details>
 <summary><b>Playlists & folders</b> — your own playlists and nested folders</summary>
 
-Sidebar with list tree, adjustable in width and the same in all views. Your own playlists and nested folders, tracks in via drag & drop or a selection dialog, free order by dragging, undo/redo per playlist (also Cmd+Z), duplicate and queue. Export as **CSV** and **M3U8** from whole lists, filtered results or individual tracks.
+Sidebar with list tree, adjustable in width and the same in all views. Your own playlists and nested folders, tracks in via drag & drop or a selection dialog, free order by dragging, undo/redo per playlist (also Cmd+Z), duplicate (including whole folders with their contents) and queue. Export as **CSV** and **M3U8** from whole lists, filtered results or individual tracks.
 
 → [Details in the manual](manual.md#playlists-and-folders) · [Screenshot](docs/015-neue-plalist.png)
 
@@ -277,7 +277,7 @@ For every status (OK, Suspicious, Fake, Unclear, Manually corrected), TrackTab b
 <details>
 <summary><b>Music.app & Rekordbox playlists</b> — show, edit and link them in the same tree</summary>
 
-Playlist trees from Music.app and Rekordbox appear in the same tree (folders and smart playlists included). Playlists can be created, renamed, moved and deleted there, and tracks dragged in — new Rekordbox tracks bring TrackTab’s beat grid, phrases and cues along. **Linked playlists** keep a TrackTab list in step with one playlist each in Music.app and Rekordbox. Tracks without a file in TrackTab (e.g. Apple Music cloud titles) appear at their place and are marked.
+Playlist trees from Music.app and Rekordbox appear in the same tree (folders and smart playlists included). Playlists can be created, duplicated, renamed, moved and deleted there, and tracks dragged in — new Rekordbox tracks bring TrackTab’s beat grid, phrases and cues along. If Rekordbox is open, TrackTab queues most changes and transfers them at the push of a button once it is closed. **Linked playlists** keep a TrackTab list in step with one playlist each in Music.app and Rekordbox. Tracks without a file in TrackTab (e.g. Apple Music cloud titles) appear at their place and are marked.
 
 → [Details in the manual](manual.md#playlists-from-other-apps) · [Screenshot](docs/021-playlisten-baum.png)
 
@@ -313,7 +313,7 @@ Visible columns, their order and their width can be saved under your own names a
 <details>
 <summary><b>German & English</b> — two languages, automatic or fixed</summary>
 
-The interface is available in German and English. The language can be fixed in the settings under “Appearance” or set to “Automatic” – then TrackTab follows your browser’s language setting. If that is neither German nor English, German is shown.
+The interface is available in German and English. The language can be fixed in the settings under “Appearance and search” or set to “Automatic” – then TrackTab follows your browser’s language setting. If that is neither German nor English, German is shown.
 
 → [Details in the manual](manual.md#settings)
 
@@ -338,13 +338,17 @@ Only browsers that TrackTab opens itself or that you approve can see your librar
 </details>
 
 <details>
-<summary><b>Backup</b> — automatic backups</summary>
+<summary><b>Backup & moving</b> — automatic backups, full backup, new Mac</summary>
 
-Every time the tool is quit, a compressed backup of the TrackTab database is created automatically. The last 10 backups (only the newest per hour counts) and in addition one per day for 7 days are kept; older ones are removed automatically.
+Every time the tool is quit, a compressed backup of the TrackTab database is created automatically. The last 3 backups (only the newest per hour counts) and in addition one per day for 3 days are kept; older ones are removed automatically.
 
 TrackTab only writes to the Rekordbox library while Rekordbox is closed — and only after a full backup of the Rekordbox database, once per action.
 
-→ [Details in the manual](manual.md#backup)
+**Full backup:** backs up TrackTab, and if you like also Rekordbox and the music folders, to a folder of your choice, ideally on an external drive. Backup plans run daily, weekly, monthly or manually while TrackTab is running; every backup is verified afterwards. The backup is not encrypted.
+
+**Moving to a new Mac:** TrackTab reads the backup, matches the tracks again even with a different user account or music folder, and corrects the file paths in Rekordbox if you like (tested with Rekordbox 7.3.0).
+
+→ [Details in the manual](manual.md#backup) · [Full backup](manual.md#full-backup) · [Moving](manual.md#moving-to-a-new-mac)
 
 </details>
 
@@ -367,7 +371,7 @@ Two tabs with cards and ring charts. **Usage:** evaluation from the log and the 
 <details>
 <summary><b>Clean-up</b> — unify genre, album and artist</summary>
 
-A sidebar folder of its own with lists for genre, album and artist, grouped by the respective value, including a bubble overview and automatic merge suggestions (spaces, upper/lower case, typos, variants). A value can be renamed for all affected tracks at once — written into the file tags as well as, where applicable, into Music.app and Rekordbox, so that all three places stay in step.
+Lists of their own for genre, album and artist in the sidebar, grouped by the respective value, including a bubble overview and automatic merge suggestions (spaces, upper/lower case, typos, variants). A value can be renamed for all affected tracks at once — written into the file tags as well as, where applicable, into Music.app and Rekordbox, so that all three places stay in step.
 
 → [Details in the manual](manual.md#genre-album-artist--correction-suggestions)
 

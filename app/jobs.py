@@ -25,11 +25,17 @@ from .analyzer import SPECTRAL_SKIPPED_REASON, analyse_file, blank_row
 
 _BATCH = 200
 
-# Schutz vor Massenloeschung beim Aufraeumen (siehe _safe_prune): fehlen mehr
-# Dateien als das, wird nicht automatisch aufgeraeumt. Gleiche Idee wie
-# playlistsync.GUARD_MIN/GUARD_SHARE.
-_PRUNE_GUARD_MIN = 25
-_PRUNE_GUARD_SHARE = 0.25
+
+def prune_risk(conn, cfg: dict) -> dict:
+    """Was /api/prune entfernen wuerde und ob das nach einem Versehen aussieht:
+    {"gone": [Pfade], "total": n, "offline": [nicht erreichbare Bibliotheksordner],
+    "risky": bool}. Dieselben Schwellen wie _safe_prune(), nur fragt der Knopf nach,
+    statt still stehen zu lassen."""
+    known = [r["path"] for r in conn.execute("SELECT path FROM files")]
+    gone = [p for p in known if not os.path.isfile(p)]
+    offline = [d.rstrip(os.sep) for d in _dead_roots(cfg) if any(p.startswith(d) for p in gone)]
+    return {"gone": gone, "total": len(known), "offline": offline,
+            "risky": bool(offline) or db_mod.mass_loss(len(gone), len(known))}
 
 
 def _dead_roots(cfg: dict, existing: set[str] | None = None) -> list[str]:
@@ -122,7 +128,7 @@ def _safe_prune(conn, cfg: dict, all_files: list, result: dict) -> None:
     - Liegt eine fehlende Datei unter einem Bibliotheksordner, der nicht da
       ist oder in dem der Scan keine einzige Datei gefunden hat, bleibt ihre
       Zeile stehen.
-    - Fehlen ausserhalb davon mehr als max(_PRUNE_GUARD_MIN, 25 %) der
+    - Fehlen ausserhalb davon mehr als db.mass_loss() erlaubt (max(25, 25 %)) der
       bekannten Dateien wirklich auf der Platte, bleibt auch das stehen.
     Stehengebliebene Zeilen zeigt die Oberflaeche als "Datei fehlt"; dort
     raeumt der Knopf der Hinweisleiste (/api/prune) sie ausdruecklich ab.
@@ -145,7 +151,7 @@ def _safe_prune(conn, cfg: dict, all_files: list, result: dict) -> None:
     keep = {p for p in gone if any(p.startswith(d) for d in dead)}
 
     missing = [p for p in gone if p not in keep and not os.path.exists(p)]
-    if len(missing) > max(_PRUNE_GUARD_MIN, _PRUNE_GUARD_SHARE * len(known)):
+    if db_mod.mass_loss(len(missing), len(known)):
         keep.update(missing)
 
     result["removed"] = len(db_mod.prune_missing(conn, existing | keep))
@@ -353,6 +359,11 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
         if not result["cancelled"]:
             _analyse_genremood(conn, cfg, result, genremood, report, cancelled, force,
                                on_tags_written, parts=genremood_parts)
+            # Kommentar ergaenzen, wo ein Wert dazukam -- nur geaenderte Dateien.
+            if not force:
+                from . import commentfield
+                result["comments_completed"] = commentfield.complete_paths(
+                    conn, cfg, [job[0] for job in todo], on_tags_written)
         return result
     finally:
         conn.close()
@@ -642,7 +653,7 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
       nie ueberschreiben) und nur, wenn die Einstellung bpmkey_write_bpm bzw.
       bpmkey_write_key es erlaubt -- sonst haette ein Messwert keinen Ort.
     Ob etwas in die DATEI geschrieben wird, entscheiden allein die
-    Einstellungen (genremood_write_*, bpmkey_write_*, bpmkey_comment_*), genau
+    Einstellungen (genremood_write_*, bpmkey_write_*, comment_*), genau
     wie bei den Aktionen in der Tabelle (plan_fields()). Das Ergebnis der
     Genre-/Stimmungs-Analyse geht immer in die Datenbank.
 
@@ -661,7 +672,7 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
     result["tags_written"] = 0
     if not enabled:
         return
-    from . import audit_log, bpmkey, genremood, taganomaly
+    from . import audit_log, bpmkey, commentfield, genremood, taganomaly
     plan = _genremood_plan(conn, cfg, force, paths, parts)
     if plan is None:
         return
@@ -722,11 +733,11 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
                     # Gesperrtes Beatgrid (DJ-Ansicht): BPM bleibt wie in der
                     # Datei, auch im Kommentar -- nur die Tonart zaehlt.
                     bk = {**bk, "bpm": int(round(float(existing.get("bpm") or 0)))}
-                energy = gm["energy"] if gm is not None \
-                    else db_mod.genremood_energy(conn, path)
-                # Der Kommentar der BPM-/Tonart-Planung enthaelt die Energie
-                # bereits und ersetzt den der Genre-Planung.
-                fields.update(bpmkey.plan_fields(bk_cfg, bk, existing, energy))
+                fields.update(bpmkey.plan_fields(bk_cfg, bk, existing))
+            # Kommentar nach dem Muster, einmal fuer beide Analysen.
+            entry = commentfield.after_analysis(
+                conn, cfg, path, existing, fields, *((bk["camelot"], bk["bpm"]) if bk else ("", 0)),
+                *((gm["energy"], gm["moods"]) if gm else (0, None)))
             if not fields:
                 return
             tags_mod.write_tags(path, fields)
@@ -744,6 +755,8 @@ def _analyse_genremood(conn, cfg: dict, result: dict, enabled: bool,
         db_mod.update_tag_issues(conn, path, taganomaly.detect(
             path, (row["codec_family"] if row else "") or ""))
         db_mod.refresh_stat(conn, path)
+        if "comment" in fields:
+            commentfield.remember(conn, path, entry)
         result["tags_written"] += 1
         # Music.app behielte sonst den alten Stand (BPM, Tonart, Kommentar, Mood).
         if on_tags_written is not None:

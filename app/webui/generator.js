@@ -117,6 +117,7 @@ function genDefaultConfig() {
     query: genHiddenDefault(""), filters: {source: null},
     gates: {bpm: "3", half: true, key: "loose"},
     knobs: genDefaultKnobs(), mode: "lean", cohesion: 0.5,
+    duration: null,      // Wunschzeit in Minuten, null = Slotzahl von Hand
   };
   genResample(cfg, 16);
   return cfg;
@@ -146,6 +147,7 @@ function genParseConfig(node) {
     e: genClampE(Number(s && s.e) || 5), lock: !!(s && s.lock), filled: !!(s && s.filled),
   })) : base.slots;
   cfg.cohesion = Math.min(1, Math.max(0, Number(cfg.cohesion) || 0));
+  cfg.duration = genCleanDuration(cfg.duration);
   return cfg;
 }
 
@@ -320,14 +322,80 @@ function genCamelot(ky) {
 // Harmonische Nachbarschaft auf dem Camelot-Rad.
 //   streng: gleiche Tonart, +-1 gleicher Buchstabe, gleiche Zahl A<->B
 //   locker: zusaetzlich +-2 gleicher Buchstabe und +-1 diagonal
+//   harmonic: die Schritte aus genKeyMove(), mit Richtung
 // Ohne gueltige Tonart besteht kein Track ein aktives Tonart-Gate.
 function genKeyOk(a, b, mode) {
   if (mode === "off") return true;
+  if (mode === "harmonic") return genKeyMove(a, b) !== null;
   const x = genCamelot(a.ky), y = genCamelot(b.ky);
   if (!x || !y) return false;
   const d = Math.min((x.n - y.n + 12) % 12, (y.n - x.n + 12) % 12);
   if (x.l === y.l) return d <= (mode === "strict" ? 1 : 2);
   return d === 0 || (mode === "loose" && d === 1);
+}
+
+// Harmonic Mixing: Art des Schritts a -> b oder null (passt nicht). Die Richtung
+// zaehlt: +2 hebt die Energie, -2 nicht. +7 und -5 sind auf dem Rad derselbe
+// Schritt, ebenso -3 und +9; +3 und +5 (= -7) gehoeren bewusst nicht dazu.
+//   safe: gleiche Tonart, +-1, A<->B · boost: +2 · drama: -5 · surprise: -3
+function genKeyMove(a, b) {
+  const x = genCamelot(a.ky), y = genCamelot(b.ky);
+  if (!x || !y) return null;
+  const up = (y.n - x.n + 12) % 12;
+  if (x.l !== y.l) return up === 0 ? "safe" : null;
+  return {0: "safe", 1: "safe", 11: "safe", 2: "boost", 7: "drama", 9: "surprise"}[up] || null;
+}
+
+function genIsJump(move) { return !!move && move !== "safe"; }
+
+// Zwischen zwei Spruengen liegen mindestens so viele sichere Uebergaenge
+// (rund 20 Minuten Set) -- in Folge verlieren sie ihre Wirkung.
+function genJumpRest() { return 4; }
+
+// Slots, in die ein Sprung hineinfuehrt, ohne die Uebergaenge an Slot i (der
+// wird gerade belegt).
+function genJumpSlots(tracks, i) {
+  const out = [];
+  let prev = -1;
+  tracks.forEach((r, k) => {
+    if (!r || k === i) return;
+    if (prev >= 0 && !(prev < i && i < k) && genIsJump(genKeyMove(tracks[prev], r))) out.push(k);
+    prev = k;
+  });
+  return out;
+}
+
+// Steigt die Soll-Energie vom vorigen belegten Slot zu Slot i?
+function genRises(g, i) {
+  for (let j = i - 1; j >= 0; j--) if (g.tracks[j]) return g.cfg.slots[i].e > g.cfg.slots[j].e;
+  return false;
+}
+
+// Welcher Sprung in Slot i erwuenscht ist (null = keiner). Ausgewuerfelt, weil
+// in einer grossen Bibliothek sonst immer ein sicherer Uebergang vorne laege.
+function genJumpWish(g, i, rnd) {
+  const x = rnd();
+  if (x < 0.05) return "surprise";
+  if (!genRises(g, i)) return null;
+  return x < 0.4 ? "boost" : x < 0.5 ? "drama" : null;
+}
+
+// Auf-/Abschlag eines Schritts in der Bewertung (kleiner = besser). Der
+// gewuenschte Sprung geht vor, solange Energie und Stimmung etwa gleich gut passen.
+// null = Clash, kommt nur in den gelockerten Stufen vor: teurer als jeder Sprung.
+function genMoveCost(move, rises, wish) {
+  if (!move) return 0.6;
+  if (move === "safe") return 0;
+  if (move === wish) return -0.15;
+  return rises && move !== "surprise" ? 0.1 : 0.3;
+}
+
+// Sichere Schritte, die a mindestens von b trennen (hoechstens 7). Ohne Tonart 7.
+function genSafeSteps(a, b) {
+  const x = genCamelot(a.ky), y = genCamelot(b.ky);
+  if (!x || !y) return 7;
+  const d = (y.n - x.n + 12) % 12;
+  return Math.min(d, 12 - d) + (x.l === y.l ? 0 : 1);
 }
 
 // Uebergang a -> b: Endtempo von a gegen Anfangstempo von b (tempoEnds() in app.js). Ein
@@ -389,15 +457,23 @@ function genRng(seed) {
 
 // Kandidaten fuer Slot i, beste zuerst ({r, s}). Prueft die Gates gegen den
 // vorigen belegten Slot und -- ist der naechste Slot gesperrt -- auch gegen
-// ihn. Findet sich nichts, wird stufenweise gelockert (erst ohne Tonart-,
-// dann ohne BPM-Gate); der Hinweis in der Liste zeigt das dann an.
+// ihn (bei Harmonic Mixing gegen jeden belegten naechsten Slot). Findet sich
+// nichts, wird stufenweise gelockert (erst ohne Tonart-, dann ohne BPM-Gate);
+// der Hinweis in der Liste zeigt das dann an.
 // avoid: Pfade, die beim Neu-Wuerfeln schon im Set standen -- leichter Malus,
 // damit "Neu wuerfeln" auch wirklich andere Tracks bringt.
-function genCandidates(g, i, pool, ranks, used, avoid) {
+// Harmonic Mixing: hoechstens ein Sprung im Abstand von genJumpRest(). Geht das
+// nicht auf, faellt erst der Abstand, dann das Tonart-Gate -- ein Sprung zu viel
+// klingt besser als ein Clash. wish: siehe genJumpWish(). Weiter vorn belegte
+// Slots werden rechtzeitig angesteuert: je Schritt, der bis dorthin fehlt, ein
+// Aufschlag -- sonst bliebe kurz davor nur noch ein Sprung.
+function genCandidates(g, i, pool, ranks, used, avoid, wish) {
   const cfg = g.cfg;
   let prev = null;
   for (let j = i - 1; j >= 0; j--) if (g.tracks[j]) { prev = g.tracks[j]; break; }
-  const next = cfg.slots[i + 1] && cfg.slots[i + 1].lock ? g.tracks[i + 1] : null;
+  const harmonic = cfg.gates.key === "harmonic";
+  const after = cfg.slots[i + 1];
+  const next = after && (after.lock || harmonic) ? g.tracks[i + 1] : null;
   const recent = new Set();
   for (let j = i - 1, seen = 0; j >= 0 && seen < 3; j--) {
     if (g.tracks[j]) { recent.add(String(g.tracks[j].a || "").toLowerCase()); seen++; }
@@ -405,8 +481,19 @@ function genCandidates(g, i, pool, ranks, used, avoid) {
   const target = cfg.slots[i].e;
   const knobs = Object.entries(cfg.knobs).filter(([, v]) => v);
   const lean = cfg.mode !== "all";
+  const rises = harmonic && genRises(g, i);
+  const ahead = harmonic && !next ? g.tracks.findIndex((r, k) => k > i && r) : -1;
+  const jumps = harmonic ? genJumpSlots(g.tracks, i) : [];
+  const jumpFree = slot => jumps.every(k => Math.abs(k - slot) > genJumpRest());
+  const restOk = r => {
+    const into = !!prev && genIsJump(genKeyMove(prev, r)), out = !!next && genIsJump(genKeyMove(r, next));
+    return !(into && out) && (!into || jumpFree(i)) && (!out || jumpFree(i + 1));
+  };
   const score = r => {
     let s = Math.abs(r.eg - target) / 9;
+    if (harmonic && prev) s += genMoveCost(genKeyMove(prev, r), rises, wish);
+    if (harmonic && next) s += genMoveCost(genKeyMove(r, next), after.e > cfg.slots[i].e, null);
+    if (ahead > 0) s += 0.3 * Math.max(0, genSafeSteps(r, g.tracks[ahead]) - (ahead - i));
     if (lean) for (const [m, v] of knobs) s -= v * (ranks[m].get(r) - 0.5) * 0.6;
     if (prev && cfg.cohesion) s += cfg.cohesion * (1 - genStyleSim(prev, r)) * 0.5;
     if (r.a && recent.has(String(r.a).toLowerCase())) s += 0.3;
@@ -414,9 +501,11 @@ function genCandidates(g, i, pool, ranks, used, avoid) {
     return s;
   };
   const steps = [cfg.gates, {...cfg.gates, key: "off"}, {...cfg.gates, key: "off", bpm: "any"}];
+  if (harmonic) steps.unshift({...cfg.gates, rest: true});
   for (const gates of steps) {
     const ok = r => (!prev || (genBpmOk(prev, r, gates) && genKeyOk(prev, r, gates.key)))
-                 && (!next || (genBpmOk(r, next, gates) && genKeyOk(r, next, gates.key)));
+                 && (!next || (genBpmOk(r, next, gates) && genKeyOk(r, next, gates.key)))
+                 && (!gates.rest || restOk(r));
     const list = [];
     for (const r of pool) if (!used.has(r.p) && ok(r)) list.push({r, s: score(r)});
     if (list.length) return list.sort((a, b) => a.s - b.s);
@@ -425,22 +514,33 @@ function genCandidates(g, i, pool, ranks, used, avoid) {
 }
 
 // Slots fuellen. which: "empty" (nur leere), "all" (alle ungesperrten neu)
-// oder eine Slot-Nummer.
+// oder eine Slot-Nummer. Mit Wunschzeit bestimmt genFillToTime() die Slotzahl mit.
 function genFill(which) {
   const g = GEN;
   if (!g) return;
   const pool = genPool(g.cfg);
   if (!pool.length) { note(t("gen.pool_empty"), "soft"); return; }
+  if (g.cfg.duration && typeof which !== "number") return genFillToTime(g, which, pool);
+  const missing = genFillSlots(g, which, pool);
+  if (missing) note(t("gen.pool_exhausted", {count: missing}), "soft");
+  genScheduleSave();
+  genRender();
+}
+
+// Liefert, wie viele Slots mangels passender Tracks leer blieben.
+// old: Pfade, die schon vor dem Leeren im Set standen (Neu wuerfeln mit Wunschzeit).
+function genFillSlots(g, which, pool, old = []) {
   const ranks = genRanks(pool, g.cfg.knobs);
   const idx = typeof which === "number" ? [which]
     : g.cfg.slots.map((s, i) => i).filter(i => !g.cfg.slots[i].lock && (which === "all" || !g.tracks[i]));
-  const avoid = new Set(idx.map(i => g.tracks[i]).filter(Boolean).map(r => r.p));
+  const avoid = new Set([...old, ...idx.map(i => g.tracks[i]).filter(Boolean).map(r => r.p)]);
   for (const i of idx) g.tracks[i] = null;
   const used = new Set(g.tracks.filter(Boolean).map(r => r.p));
   const rnd = genRng(g.seed++);
   let missing = 0;
   for (const i of idx) {
-    const cands = genCandidates(g, i, pool, ranks, used, avoid).slice(0, 5);
+    const wish = g.cfg.gates.key === "harmonic" ? genJumpWish(g, i, rnd) : null;
+    const cands = genCandidates(g, i, pool, ranks, used, avoid, wish).slice(0, 5);
     if (!cands.length) { missing++; continue; }
     // Zufaellig gewichtet unter den besten fuenf: naeher am Besten = wahrscheinlicher.
     const w = cands.map(c => Math.exp(-(c.s - cands[0].s) * 12));
@@ -449,9 +549,119 @@ function genFill(which) {
     g.tracks[i] = pick.r;
     used.add(pick.r.p);
   }
-  if (missing) note(t("gen.pool_exhausted", {count: missing}), "soft");
-  genScheduleSave();
-  genRender();
+  return missing;
+}
+
+// ── Wunschzeit ────────────────────────────────────────────────────────────
+// Nutzervorgabe: rund 10 % mehr Spielzeit als gewuenscht, damit beim Auflegen Auswahl
+// bleibt. Gemessen wird mit genPlaytime().full, derselben Zahl wie in der Anzeige.
+function genCleanDuration(v) {
+  const n = Math.round(Number(v));
+  return n >= 1 ? Math.min(1440, n) : null;
+}
+function genGoalSeconds(cfg) { return cfg.duration ? cfg.duration * 60 * 1.1 : 0; }
+
+function genTrackSeconds(r) {
+  const known = GEN_PHRASES && GEN_PHRASES.has(r.p);
+  // Phrasen noch nicht geladen: Intro und Outro grob abziehen.
+  return known || !apiMode ? genPlaytime(r, known ? GEN_PHRASES.get(r.p) : null).full : (Number(r.du) || 0) * 0.8;
+}
+
+function genMeanSeconds(rows) {
+  const lens = rows.map(genTrackSeconds).filter(x => x > 0);
+  return lens.length ? lens.reduce((a, b) => a + b, 0) / lens.length : 300;
+}
+// Slotzahl nach der Wunschzeit schaetzen (mean = Sekunden je Track). keep(i) = Slot
+// bleibt, wie er ist; gekuerzt wird nie davor.
+function genEstimateCount(g, mean, keep) {
+  let time = 0, held = 0, last = 0;
+  g.cfg.slots.forEach((s, i) => {
+    if (!keep(i)) return;
+    held++; last = i + 1;
+    if (g.tracks[i]) time += genTrackSeconds(g.tracks[i]);
+  });
+  const open = Math.max(0, Math.round((genGoalSeconds(g.cfg) - time) / mean));
+  return Math.max(1, last, held + open);
+}
+
+// Phrasen aller belegten Slots abwarten (ohne sie zaehlt die volle Laenge).
+async function genPhrasesReady(g) {
+  for (let k = 0; k < 5 && GEN === g && apiMode; k++) {
+    genLoadPlaytimePhrases();
+    if (!GEN_PHRASES_LOADING) return;
+    await GEN_PHRASES_LOADING;
+  }
+}
+
+// Fuellen, messen, Slotzahl nachziehen. Zweimal wird dabei neu gewaehlt (die Kurve
+// verteilt sich ja auf andere Slots), danach nur noch einzeln ergaenzt oder gestrichen.
+// Gesperrtes und (bei "empty") schon Belegtes bleibt immer stehen.
+async function genFillToTime(g, which, pool) {
+  if (g.filling) return;
+  g.filling = true;
+  document.querySelectorAll('#generatorPane [data-act="fill"], #generatorPane [data-act="reroll"]')
+    .forEach(b => { b.disabled = true; });
+  const mine = new Set();          // Pfade, die dieser Lauf gewaehlt hat
+  const old = which === "all" ? g.tracks.filter((r, i) => r && !g.cfg.slots[i].lock).map(r => r.p) : [];
+  const isMine = i => !g.cfg.slots[i].lock && !!g.tracks[i] && mine.has(g.tracks[i].p);
+  const fill = () => {
+    const before = new Set(g.tracks.filter(Boolean));
+    const missing = genFillSlots(g, "empty", pool, old);
+    g.tracks.forEach(r => { if (r && !before.has(r)) mine.add(r.p); });
+    return missing;
+  };
+  const drop = i => {
+    g.cfg.slots.splice(i, 1); g.tracks.splice(i, 1);
+    if (g.cfg.preset !== "custom") genResample(g.cfg, g.cfg.slots.length);
+  };
+  const estimate = mean => genSetCount(genEstimateCount(g, mean, i => !!g.tracks[i] || g.cfg.slots[i].lock), g);
+  let missing = 0, short = false;
+  try {
+    if (which === "all") g.tracks.forEach((r, i) => { if (r && !g.cfg.slots[i].lock) g.tracks[i] = null; });
+    estimate(genMeanSeconds(pool));
+    missing = fill();
+    for (let round = 0; round < 12; round++) {
+      await genPhrasesReady(g);
+      if (GEN !== g || !g.cfg.duration) return;
+      const rows = g.tracks.filter(Boolean), own = g.tracks.map((r, i) => i).filter(isMine);
+      if (!rows.length) { short = true; break; }
+      const mean = genMeanSeconds(rows);
+      let diff = genGoalSeconds(g.cfg) - rows.reduce((a, r) => a + genTrackSeconds(r), 0);
+      if (Math.abs(diff) <= mean / 2) break;
+      if (diff > 0 && (missing || g.cfg.slots.length >= 200)) { short = true; break; }
+      if (round < 2 && own.length && Math.abs(diff) > mean * 1.5) {
+        for (const i of own) g.tracks[i] = null;
+        estimate(mean);
+        missing = fill();
+      } else if (diff > 0) {
+        genSetCount(g.cfg.slots.length + 1, g);
+        missing = fill();
+      } else {
+        // Streichen, solange es naeher ans Ziel bringt: jeweils den Track, dessen
+        // Laenge dem Ueberhang am naechsten kommt.
+        for (;;) {
+          const left = g.tracks.map((r, i) => i).filter(isMine);
+          if (!left.length) break;
+          const off = i => Math.abs(genTrackSeconds(g.tracks[i]) + diff);
+          const best = left.reduce((a, b) => (off(b) < off(a) ? b : a));
+          if (off(best) >= Math.abs(diff)) break;
+          diff += genTrackSeconds(g.tracks[best]);
+          drop(best);
+        }
+        break;
+      }
+    }
+    // Nicht belegbare Slots nicht stehen lassen: ihre Zahl war nur geschaetzt.
+    if (missing) {
+      for (let i = g.tracks.length - 1; i >= 0 && g.tracks.length > 1; i--) {
+        if (!g.tracks[i] && !g.cfg.slots[i].lock) drop(i);
+      }
+    }
+    if (short) note(t("gen.duration_short", {duration: g.cfg.duration}), "soft");
+  } finally {
+    g.filling = false;
+    if (GEN === g) { genScheduleSave(); genRender(); }
+  }
 }
 
 // ── Darstellung ───────────────────────────────────────────────────────────
@@ -475,9 +685,7 @@ function genSeg(group, value, options) {
 function genRender() {
   const pane = document.getElementById("generatorPane");
   if (!pane || !GEN) return;
-  const total = DATA.filter(r => !r.removed && !r.ext && !r.gone).length;
-  const analysed = DATA.filter(genAnalysed).length;
-  if (!analysed) {
+  if (!DATA.some(genAnalysed)) {
     pane.innerHTML = `<div class="genempty">
       <div class="genempty-icon">${genIcon("chart-spline")}</div>
       <p>${esc(t("gen.none_analysed"))}</p>
@@ -485,21 +693,22 @@ function genRender() {
     return;
   }
   const filled = GEN.tracks.filter(Boolean).length;
+  // Knopfleiste zwischen Kurve und Slots (Ende der Einstellungen, Anfang des
+  // Ergebnisses). Sie klebt oben bzw. ueber dem Player-Balken (.gentools), ist
+  // also auch beim Einstellen und in der Liste erreichbar.
   pane.innerHTML = `
+    ${genSettingsHtml()}
+    <div class="genplan">
+      ${genPlanHeadHtml()}
+      <div class="genarc" id="genArc">${genArcSvg()}</div>
+    </div>
     <div class="gentools">
       <button type="button" class="act" data-act="fill" title="${esc(t("gen.fill_title"))}">${genIcon("wand-sparkles")}<span>${esc(t("gen.fill"))}</span></button>
       <button type="button" class="act" data-act="reroll" title="${esc(t("gen.reroll_title"))}">${genIcon("dices")}<span>${esc(t("gen.reroll"))}</span></button>
       <button type="button" class="act" data-act="clear" title="${esc(t("gen.clear_title"))}">${genIcon("eraser")}<span>${esc(t("gen.clear"))}</span></button>
       <span class="genspacer"></span>
-      <span class="gencover" title="${esc(t("gen.analysed_title"))}">${esc(t("gen.analysed", {
-        count: analysed.toLocaleString("de-DE"), total: total.toLocaleString("de-DE")}))}</span>
       <button type="button" class="act" data-act="m3u" ${filled ? "" : "disabled"}>${ICONS.fileMusic}<span>${esc(t("gen.export_m3u"))}</span></button>
       <button type="button" class="act" data-act="save-playlist" ${filled && apiMode ? "" : "disabled"} title="${esc(t("gen.save_playlist_title"))}">${genIcon("list-plus")}<span>${esc(t("gen.save_playlist"))}</span></button>
-    </div>
-    ${genSettingsHtml()}
-    <div class="genplan">
-      ${genPlanHeadHtml()}
-      <div class="genarc" id="genArc">${genArcSvg()}</div>
     </div>
     <div class="genslots" id="genSlots">${genSlotsHtml()}</div>
     <button type="button" class="act small genaddslot" data-act="addslot">${genIcon("plus")}<span>${esc(t("gen.add_slot"))}</span></button>`;
@@ -538,8 +747,15 @@ function genPlanHeadHtml() {
         <input type="number" class="gennum" id="genCount" min="1" max="200" value="${cfg.slots.length}">
         <button type="button" data-act="count-inc" title="${esc(t("gen.slot_more"))}"${cfg.slots.length >= 200 ? " disabled" : ""}>+</button>
       </span>
-      <span class="genfill"><b>${filled}</b>/${cfg.slots.length}</span>
-      ${genPlaytimeHtml()}
+      <label class="genpair" title="${esc(t("gen.duration_title"))}">
+        <span class="genlbl">${esc(t("gen.duration"))}</span>
+        <input type="number" class="geninput genminutes" id="genDuration" min="1" max="1440" step="5" placeholder="–"
+               value="${cfg.duration || ""}">
+      </label>
+      <span class="gentiles">
+        ${genTileHtml(t("gen.slots_filled"), `<span class="genfill"><b>${filled}</b>/${cfg.slots.length}</span>`, t("gen.slots_filled_title"))}
+        ${genPlaytimeHtml()}
+      </span>
     </div>`;
 }
 
@@ -586,30 +802,31 @@ function genPlaytimeSum() {
   return sum;
 }
 
-function genPlaytimeInner(sum) {
-  return `${genIcon("clock")}<span class="genlbl">${esc(t("gen.playtime_label"))}</span>` +
-    `<span>${esc(t("gen.playtime", {full: statsFmtDuration(sum.full), half: statsFmtDuration(sum.half)}))}</span>`;
+function genTileHtml(label, value, title, cls = "") {
+  return `<span class="gentile${cls}" title="${esc(title)}"><span class="gentile-l">${esc(label)}</span>` +
+    `<span class="gentile-v">${value}</span></span>`;
 }
 
-function genPlaytimeTitle(sum) {
-  let title = t("gen.playtime_title", {a: statsFmtDuration(sum.a), b: statsFmtDuration(sum.b)});
-  if (sum.missing) title += " " + t("gen.playtime_missing", {missing: sum.missing, total: sum.total});
-  return title;
+// Je Wert ein Kaestchen: Ziel (nur mit Wunschzeit), volle und halbe Zeit.
+function genPlaytimeInner(sum) {
+  const goal = genGoalSeconds(GEN.cfg);
+  const missing = sum.missing ? " " + t("gen.playtime_missing", {missing: sum.missing, total: sum.total}) : "";
+  return (goal ? genTileHtml(t("gen.playtime_goal"), esc(statsFmtDuration(goal)),
+      t("gen.playtime_goal_title", {duration: GEN.cfg.duration})) : "") +
+    genTileHtml(t("gen.playtime_full"), esc(statsFmtDuration(sum.full)), t("gen.playtime_full_title") + missing, " main") +
+    genTileHtml(t("gen.playtime_half"), esc(statsFmtDuration(sum.half)),
+      t("gen.playtime_half_title", {a: statsFmtDuration(sum.a), b: statsFmtDuration(sum.b)}) + missing);
 }
 
 function genPlaytimeHtml() {
-  const sum = genPlaytimeSum();
-  return `<span class="genplaytime${GEN_PHRASES_LOADING ? " loading" : ""}" title="${esc(genPlaytimeTitle(sum))}">` +
-    genPlaytimeInner(sum) + `</span>`;
+  return `<span class="genplaytime${GEN_PHRASES_LOADING ? " loading" : ""}">${genPlaytimeInner(genPlaytimeSum())}</span>`;
 }
 
 // Nur den Wert neu setzen, ohne Kopf oder Liste neu zu bauen.
 function genUpdatePlaytime() {
   const el = document.querySelector("#generatorPane .genplaytime");
   if (!el || !GEN) return;
-  const sum = genPlaytimeSum();
-  el.innerHTML = genPlaytimeInner(sum);
-  el.title = genPlaytimeTitle(sum);
+  el.innerHTML = genPlaytimeInner(genPlaytimeSum());
   el.classList.toggle("loading", !!GEN_PHRASES_LOADING);
 }
 
@@ -742,7 +959,10 @@ function genSettingsHtml() {
                   title="${esc(t("advsearch.button_title"))}">${genIcon("sliders-horizontal")}<span>${esc(t("advsearch.button"))}</span>
             <span class="countbadge" hidden></span></button>
         </span>
-        <span class="genpoolcount gendim" id="genPoolCount"></span>
+        <span class="genpoolcount gendim"><span id="genPoolCount"></span> ·
+          <span title="${esc(t("gen.analysed_title"))}">${esc(t("gen.analysed", {
+            count: DATA.filter(genAnalysed).length.toLocaleString("de-DE"),
+            total: DATA.filter(r => !r.removed && !r.ext && !r.gone).length.toLocaleString("de-DE")}))}</span></span>
       </div>
       <label class="genfield">
         <span class="genlbl">${esc(t("gen.filter_source"))}</span>
@@ -763,10 +983,9 @@ function genSettingsHtml() {
             <button type="button" data-act="half-off"${g.half ? "" : ` class="on"`}>${esc(t("gen.gate_off"))}</button>
             <button type="button" data-act="half-on"${g.half ? ` class="on"` : ""}>½ · 2×</button>
           </span></div>
-        <label class="genfield" title="${esc(t("gen.gate_" + g.key + "_title"))}"><span class="genlbl">${esc(t("gen.gate_key"))}</span>
-          ${genSelect("genGateKey", g.key, [["off", t("gen.gate_off"), t("gen.gate_off_title")],
-            ["loose", t("gen.gate_loose"), t("gen.gate_loose_title")],
-            ["strict", t("gen.gate_strict"), t("gen.gate_strict_title")]])}</label>
+        <label class="genfield" title="${esc(t(`gen.gate_key_${g.key}_title`))}"><span class="genlbl">${esc(t("gen.gate_key"))}</span>
+          ${genSelect("genGateKey", g.key, ["off", "loose", "strict", "harmonic"].map(m => [m, t(`gen.gate_key_${m}`)]))}
+          <span class="gengatehint gendim" id="genKeyHint">${esc(t(`gen.gate_key_${g.key}_hint`))}</span></label>
       </div>
     </div>
     <div class="genmood">
@@ -877,6 +1096,8 @@ function genSlotsHtml() {
     if (r && prev) {
       const conf = genConflict(prev, r, cfg.gates);
       if (conf.length) out.push(`<div class="genconf">${genIcon("triangle-alert")}<span>${esc(conf.join(" · "))}</span></div>`);
+      const move = cfg.gates.key === "harmonic" ? genKeyMove(prev, r) : null;
+      if (genIsJump(move)) out.push(`<div class="genconf genjump" title="${esc(t(`gen.move_${move}_title`))}">${genIcon("zap")}<span>${esc(t("gen.move_" + move))}</span></div>`);
     }
     const nr = String(i + 1).padStart(2, "0");
     const target = `<span class="gentarget" title="${esc(t("gen.target_title"))}">${esc(t("gen.target", {energy: String(s.e).replace(".", ",")}))}</span>`;
@@ -936,6 +1157,14 @@ function genRenderBody() {
 }
 
 // ── Bedienung ─────────────────────────────────────────────────────────────
+// Slotzahl von Hand gesetzt: die Wunschzeit gilt nicht mehr, sonst stellte das naechste
+// Fuellen die Zahl gleich wieder um.
+function genSetCountByHand(n) {
+  GEN.cfg.duration = null;
+  genSetCount(n);
+  genScheduleSave(); genRender();
+}
+
 function genSetCount(n, g = GEN) {
   const cfg = g.cfg;
   n = Math.max(1, Math.min(200, Math.round(n) || 1));
@@ -1174,9 +1403,9 @@ function genOnClick(ev) {
       return;
     }
     case "save-playlist": genSaveAsPlaylist(); return;
-    case "addslot": genSetCount(cfg.slots.length + 1); genScheduleSave(); genRender(); return;
-    case "count-inc": genSetCount(cfg.slots.length + 1); genScheduleSave(); genRender(); return;
-    case "count-dec": genSetCount(cfg.slots.length - 1); genScheduleSave(); genRender(); return;
+    case "addslot": genSetCountByHand(cfg.slots.length + 1); return;
+    case "count-inc": genSetCountByHand(cfg.slots.length + 1); return;
+    case "count-dec": genSetCountByHand(cfg.slots.length - 1); return;
     case "toggle-settings": GEN_SETTINGS_CLOSED = !GEN_SETTINGS_CLOSED; genRender(); return;
     case "adv-toggle": GEN_ADV_OPEN = !GEN_ADV_OPEN; genRender(); return;
     case "curve-save": genSaveCurve(); return;
@@ -1195,6 +1424,7 @@ function genOnClick(ev) {
     case "slot-roll": GEN.seed++; genFill(slot); return;
     case "slot-alt": ev.stopPropagation(); genOpenAlternatives(slot, el); return;
     case "slot-del":
+      cfg.duration = null;        // sonst ergaenzt das naechste Fuellen den Slot wieder
       cfg.slots.splice(slot, 1); GEN.tracks.splice(slot, 1);
       if (cfg.preset !== "custom") genResample(cfg, cfg.slots.length);
       genScheduleSave(); genRender(); return;
@@ -1209,8 +1439,11 @@ function genOnChange(ev) {
   if (el.id === "genSource") { cfg.filters.source = el.value || null; genSyncPool(); }
   else if (el.id === "genGateBpm" || el.id === "genGateKey") {
     cfg.gates[el.id === "genGateBpm" ? "bpm" : "key"] = el.value;
-    // Tooltip am Tonart-Feld beschreibt die gewaehlte Stufe.
-    if (el.id === "genGateKey") el.closest("label").title = t("gen.gate_" + el.value + "_title");
+    // Tooltip und Zeile unter dem Tonart-Feld beschreiben die gewaehlte Stufe.
+    if (el.id === "genGateKey") {
+      el.closest("label").title = t(`gen.gate_key_${el.value}_title`);
+      document.getElementById("genKeyHint").textContent = t(`gen.gate_key_${el.value}_hint`);
+    }
     genScheduleSave(); genRenderBody(); return;
   }
   else if (el.id === "genPreset") {
@@ -1218,7 +1451,11 @@ function genOnChange(ev) {
     if (cfg.preset !== "custom") genResample(cfg, cfg.slots.length);
     genScheduleSave(); genRender(); return;
   } else if (el.id === "genCount") {
-    genSetCount(Number(el.value));
+    genSetCountByHand(Number(el.value)); return;
+  } else if (el.id === "genDuration") {
+    cfg.duration = genCleanDuration(el.value);
+    // Slotzahl gleich passend schaetzen, genau wird sie beim Fuellen.
+    if (cfg.duration) genSetCount(genEstimateCount(GEN, genMeanSeconds(genPool(cfg)), i => !!GEN.tracks[i] || cfg.slots[i].lock));
     genScheduleSave(); genRender(); return;
   } else return;
   genScheduleSave();

@@ -9,6 +9,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -17,9 +18,17 @@ import uuid
 import zlib
 from pathlib import Path
 
+from . import __version__
 from . import config as cfgmod
 
 _SCHEMA = """
+-- Angaben zur Datenbank selbst. 'version' = neueste TrackTab-Version, die sie
+-- geoeffnet hat (_stamp_version()); steckt damit in jedem Backup.
+CREATE TABLE IF NOT EXISTS app_info (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+
 CREATE TABLE IF NOT EXISTS files (
     path            TEXT PRIMARY KEY,
     size            INTEGER,
@@ -118,6 +127,24 @@ CREATE TABLE IF NOT EXISTS ignored_issues (
     code TEXT,
     ts   REAL,
     PRIMARY KEY (path, code)
+);
+
+-- Zuletzt von TrackTab geschriebener Kommentar-Eintrag (commentfield.py): der ganze
+-- Kommentar, der eigene Text darin und die Werte je Platzhalter (JSON).
+CREATE TABLE IF NOT EXISTS comment_entry (
+    path    TEXT PRIMARY KEY,
+    written TEXT NOT NULL,
+    text    TEXT NOT NULL,
+    vals    TEXT NOT NULL,
+    ts      REAL
+);
+
+-- Energie von Mixed In Key aus der Datei (TXXX:EnergyLevel), nur gefuellt, wenn das
+-- Kommentar-Muster {energy_mik} enthaelt. mtime = Stand der Datei beim Lesen.
+CREATE TABLE IF NOT EXISTS mik_energy (
+    path  TEXT PRIMARY KEY,
+    mtime REAL,
+    value REAL
 );
 
 -- Dauerhaft ausgeblendete Zusammenfuehrungs-Vorschlaege (Genre/Album/
@@ -250,6 +277,38 @@ CREATE TABLE IF NOT EXISTS rekordbox_replace_pending (
     content_id TEXT,
     ts         REAL
 );
+
+-- Aenderungen am Playlisten-Baum in Rekordbox, die warten, weil es beim Bearbeiten
+-- lief (app/rbjobs.py). Reihenfolge = id. op: add / create / rename / duplicate / move.
+-- node_id/parent_id/before_id sind Rekordbox-IDs oder die vorlaeufige Kennung
+-- (tmp_id, "tmp-...") einer selbst noch wartenden Playlist. node_name = Name beim
+-- Vormerken. started_ts: Anlegen wurde begonnen (Absturz dazwischen, siehe rbjobs.adopt()),
+-- known_ids: gleichnamige Playlisten, die es da schon gab (JSON-Liste von Rekordbox-IDs).
+CREATE TABLE IF NOT EXISTS rekordbox_jobs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    op         TEXT NOT NULL,
+    node_id    TEXT,
+    parent_id  TEXT,
+    before_id  TEXT,
+    name       TEXT,
+    node_name  TEXT,
+    folder     INTEGER NOT NULL DEFAULT 0,
+    tmp_id     TEXT,
+    started_ts REAL,
+    known_ids  TEXT,
+    error      TEXT,
+    ts         REAL
+);
+-- Tracks eines wartenden "add". Als Zeilen, damit umbenannte Dateien mitwandern
+-- (move_path()); bewusst nicht in _PRUNE_TABLES, fehlende Dateien werden beim
+-- Uebertragen gemeldet statt still zu verschwinden.
+CREATE TABLE IF NOT EXISTS rekordbox_job_items (
+    job_id INTEGER NOT NULL,
+    pos    INTEGER NOT NULL,
+    path   TEXT NOT NULL,
+    PRIMARY KEY (job_id, pos)
+);
+CREATE INDEX IF NOT EXISTS idx_rekordbox_job_items_path ON rekordbox_job_items(path);
 
 -- Datum, an dem ein Track laut Music.app zur Bibliothek hinzugefuegt wurde.
 -- Eigener Cache wie 'rekordbox', bewusst getrennt davon (kein gemeinsamer
@@ -563,6 +622,9 @@ def _ensure_playlist_columns(conn: sqlite3.Connection) -> None:
         # Vom Nutzer gesetzte Sperre (Name, Ort, Inhalt), nicht zu verwechseln
         # mit 'system' (feste Listen).
         conn.execute("ALTER TABLE playlists ADD COLUMN locked INTEGER DEFAULT 0")
+    rb_jobs = {row["name"] for row in conn.execute("PRAGMA table_info(rekordbox_jobs)")}
+    if rb_jobs and "known_ids" not in rb_jobs:
+        conn.execute("ALTER TABLE rekordbox_jobs ADD COLUMN known_ids TEXT")
     dj_track = {row["name"] for row in conn.execute("PRAGMA table_info(dj_track)")}
     if "rb_base" not in dj_track:
         conn.execute("ALTER TABLE dj_track ADD COLUMN rb_base TEXT")
@@ -676,6 +738,62 @@ _SETUP_DONE: set[str] = set()
 _SETUP_LOCK = threading.Lock()
 
 
+def _migrate_ignored_to_rules(conn: sqlite3.Connection) -> None:
+    """Einmalig (Merker: user_version): drei eingebaute Titel-Pruefungen sind jetzt
+    Standardregeln (config.standard_replace_rules()). Was der Nutzer dort je Track
+    ignoriert hat, bleibt an der Nachfolge-Regel ignoriert."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 1:
+        return
+    follow = {"web_junk": ("rule:std_promo",),
+              "video_words": ("rule:std_video",),
+              "underscore_spaces": ("rule:std_underscore2", "rule:std_underscore", "multi_spaces")}
+    for old, codes in follow.items():
+        conn.executemany(
+            "INSERT OR IGNORE INTO ignored_issues (path, code, ts) "
+            "SELECT path, ?, ts FROM ignored_issues WHERE code = ?", [(c, old) for c in codes])
+    conn.execute("DELETE FROM ignored_issues WHERE code IN ('video_words', 'underscore_spaces')")
+    conn.execute("PRAGMA user_version = 1")
+    conn.commit()
+
+
+def version_key(text: str) -> tuple[int, ...]:
+    """TrackTab-Version zum Vergleichen, () wenn unbekannt."""
+    return tuple(int(n) for n in re.findall(r"\d+", text or "")[:3])
+
+
+def stored_version(conn: sqlite3.Connection) -> str:
+    """Neueste TrackTab-Version, die diese Datenbank geoeffnet hat, "" bei
+    Staenden von vor diesem Vermerk. Geht auch ohne vorheriges connect()."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_info'").fetchone():
+        return ""
+    row = conn.execute("SELECT value FROM app_info WHERE key = 'version'").fetchone()
+    return str(row[0] or "") if row else ""
+
+
+def writer_version(conn: sqlite3.Connection) -> str:
+    """Version, die zuletzt mit dieser Datenbank gearbeitet hat. Nach einem Downgrade ist
+    sie aelter als stored_version(): was die aeltere danach sichert, darf sie auch wieder
+    einspielen. Ohne den Vermerk gilt stored_version()."""
+    newest = stored_version(conn)
+    if not newest:
+        return ""
+    row = conn.execute("SELECT value FROM app_info WHERE key = 'writer'").fetchone()
+    return str(row[0] or "") if row else newest
+
+
+def _stamp_version(conn: sqlite3.Connection) -> None:
+    """'version' nie zuruecksetzen: was eine neuere Version angelegt hat, bleibt in der
+    Datei, auch wenn danach wieder eine aeltere laeuft. 'writer' = wer sie zuletzt oeffnete."""
+    newer = version_key(stored_version(conn)) < version_key(__version__)
+    if not newer and writer_version(conn) == __version__ and conn.execute(
+            "SELECT 1 FROM app_info WHERE key = 'writer'").fetchone():
+        return
+    if newer:
+        conn.execute("INSERT OR REPLACE INTO app_info (key, value) VALUES ('version', ?)", (__version__,))
+    conn.execute("INSERT OR REPLACE INTO app_info (key, value) VALUES ('writer', ?)", (__version__,))
+    conn.commit()
+
+
 def _setup_once(conn: sqlite3.Connection, db_path: str) -> None:
     if db_path in _SETUP_DONE:
         return
@@ -687,7 +805,9 @@ def _setup_once(conn: sqlite3.Connection, db_path: str) -> None:
         _ensure_playlist_columns(conn)
         _migrate_solved_to_favorites(conn)
         _migrate_favorites_to_playlists(conn)
+        _migrate_ignored_to_rules(conn)
         _seed_system_playlists(conn)
+        _stamp_version(conn)
         _SETUP_DONE.add(db_path)
 
 
@@ -1128,7 +1248,7 @@ _PATH_TABLES = ("files", "ignored", "corrected", "waveform",
                 "rekordbox", "rekordbox_ids", "rekordbox_pending", "rekordbox_stem_pending",
                 "rekordbox_replace_pending", "music_added", "cover_cache", "playlist_items", "dup_dismissed", "ignored_issues", "genremood", "user_tags", "mood_edit",
                 "phrases", "dj_track", "waveform_color", "grid_tempo", "rb_snapshot", "autocue_log", "autocue_proposal",
-                "playlist_link_items", "vocals", "mytag_base")
+                "playlist_link_items", "vocals", "mytag_base", "comment_entry", "mik_energy")
 
 
 def move_path(conn: sqlite3.Connection, old_path: str, new_path: str) -> bool:
@@ -1165,6 +1285,8 @@ def move_path(conn: sqlite3.Connection, old_path: str, new_path: str) -> bool:
     # 'events' bewusst nicht in _PATH_TABLES: das Delete-vor-Update darueber
     # wuerde bei mehreren Zeilen je Pfad Verlauf am Zielpfad vernichten.
     conn.execute("UPDATE events SET path = ? WHERE path = ?", (new_path, old_path))
+    # Ebenso: ein Track kann in mehreren wartenden Rekordbox-Auftraegen stehen.
+    conn.execute("UPDATE rekordbox_job_items SET path = ? WHERE path = ?", (new_path, old_path))
     if moved_file_row:
         # Groesse/mtime nachziehen: der Cache-Schluessel ist (Pfad, Groesse,
         # mtime), und beim Kopieren aendert Music.app die mtime -- sonst
@@ -1172,6 +1294,112 @@ def move_path(conn: sqlite3.Connection, old_path: str, new_path: str) -> bool:
         refresh_external(conn, new_path)
     conn.commit()
     return moved_file_row
+
+
+# Alle Spalten, in denen ein Dateipfad steht -- fuer den Umzug auf einen anderen
+# Mac (migrate.py), wo JEDER Pfad mit muss. Mehr als _PATH_TABLES: auch Verlauf,
+# Loeschvormerkungen und die zweiten Pfadspalten der Vormerkungen (Pfad, unter dem
+# Rekordbox den Track noch kennt). Neue Pfadspalte -> hier dazu; tests/test_migrate.py
+# vergleicht die Liste mit dem Schema.
+PATH_COLUMNS = tuple((t, "path") for t in _PATH_TABLES) + (
+    ("events", "path"),
+    ("rekordbox_job_items", "path"),
+    ("rekordbox_remove_pending", "path"),
+    ("rekordbox_pending", "prior_path"),
+    ("rekordbox_replace_pending", "prior_path"),
+    ("rekordbox_stem_pending", "source_path"),
+)
+
+# Zwischenname waehrend move_paths(): kommt in keinem Dateipfad vor (beginnt nicht mit "/").
+_MOVING = "umzug:"
+
+
+def all_paths(conn: sqlite3.Connection) -> set[str]:
+    """Jeder Pfad, der irgendwo in der Datenbank steht (PATH_COLUMNS)."""
+    out: set[str] = set()
+    for table, col in PATH_COLUMNS:
+        out.update(r[0] for r in conn.execute(
+            f"SELECT DISTINCT {col} FROM {table} WHERE {col} IS NOT NULL AND {col} != ''"))
+    return out
+
+
+def move_paths(conn: sqlite3.Connection, moves: dict[str, str],
+               stats: dict[str, tuple[int, float]] | None = None,
+               replaced: dict[str, int] | None = None) -> int:
+    """Viele Pfade auf einmal umschreiben, alles oder nichts (eine Transaktion).
+
+    Anders als move_path() in einer Schleife: jede Spalte aus PATH_COLUMNS, und
+    Ketten (A->B, B->C) ueberschreiben sich nicht -- erst bekommen alle betroffenen
+    Zeilen einen Zwischennamen, dann den neuen Pfad. Haengt am Ziel schon eine
+    fremde Zeile mit demselben Schluessel, weicht sie wie bei move_path() dem
+    umgezogenen Track. Zwei alte Pfade duerfen nie auf denselben neuen zeigen
+    (ValueError), sonst ginge einer verloren.
+
+    stats: {neuer Pfad: (Groesse, mtime)} fuer Dateien, die sicher denselben Inhalt
+    haben. Zieht den Cache-Schluessel nach (files, waveform, waveform_color), sonst
+    wuerde eine nur kopierte Datei komplett neu gemessen.
+
+    replaced: wird mit {Tabelle: Zahl der gewichenen Zeilen} gefuellt.
+
+    Liefert die Zahl der umgeschriebenen Zeilen in 'files'."""
+    moves = {a: b for a, b in moves.items() if a and b and a != b}
+    if len(set(moves.values())) != len(moves):
+        raise ValueError("Zwei Tracks zeigen auf dieselbe neue Datei")
+    conn.commit()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("CREATE TEMP TABLE IF NOT EXISTS _moves (old TEXT PRIMARY KEY, new TEXT UNIQUE)")
+        conn.execute("DELETE FROM temp._moves")
+        conn.executemany("INSERT INTO temp._moves VALUES (?, ?)", list(moves.items()))
+        moved = 0
+        for table, col in PATH_COLUMNS:
+            conn.execute(f"UPDATE {table} SET {col} = ? || {col} "
+                         f"WHERE {col} IN (SELECT old FROM temp._moves)", (_MOVING,))
+            keys = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})") if r["pk"]]
+            if replaced is not None and col in keys:
+                # Zeilen am Ziel, denen gleich eine umziehende mit demselben Schluessel folgt.
+                same = "".join(f" AND b.{k} IS a.{k}" for k in keys if k != col)
+                n = conn.execute(
+                    f"SELECT COUNT(*) FROM {table} a JOIN temp._moves m ON a.{col} = m.new "
+                    f"WHERE EXISTS (SELECT 1 FROM {table} b WHERE b.{col} = ? || m.old{same})",
+                    (_MOVING,)).fetchone()[0]
+                if n:
+                    replaced[table] = replaced.get(table, 0) + n
+            cur = conn.execute(
+                f"UPDATE OR REPLACE {table} SET {col} = "
+                f"(SELECT new FROM temp._moves WHERE old = substr({table}.{col}, ?)) "
+                f"WHERE {col} >= ? AND {col} < ?",
+                (len(_MOVING) + 1, _MOVING, _MOVING[:-1] + ";"))
+            if table == "files":
+                moved = cur.rowcount
+        for path, (size, mtime) in (stats or {}).items():
+            row = conn.execute("SELECT mtime FROM files WHERE path = ?", (path,)).fetchone()
+            if row is None:
+                continue
+            for table in ("waveform", "waveform_color"):
+                conn.execute(f"UPDATE {table} SET mtime = ? WHERE path = ? AND mtime = ?",
+                             (mtime, path, row["mtime"]))
+            conn.execute("UPDATE files SET size = ?, mtime = ? WHERE path = ?", (size, mtime, path))
+        conn.commit()
+        return moved
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def expire_measurements(conn: sqlite3.Connection, path: str, fresh_hash: str) -> bool:
+    """Unter 'path' liegt womoeglich eine andere Aufnahme als die gemessene (fresh_hash =
+    deren Audio-Kennung, "" = unbekannt). True = sie muss neu gemessen werden: der Zeitstempel
+    der Zeile gilt dann nicht mehr, sodass auch der naechste Scan sie misst. Messungen aus
+    _AUDIO_TABLES fallen wie bei drop_replaced_measurements() nur weg, wenn beide Kennungen
+    bekannt sind und sich unterscheiden."""
+    row = conn.execute("SELECT audio_hash FROM files WHERE path = ?", (path,)).fetchone()
+    if row is None or (fresh_hash and fresh_hash == row["audio_hash"]):
+        return False
+    drop_replaced_measurements(conn, [{"path": path, "audio_hash": fresh_hash}])
+    conn.execute("UPDATE files SET mtime = 0 WHERE path = ?", (path,))
+    conn.commit()
+    return True
 
 
 def refresh_external(conn: sqlite3.Connection, path: str) -> bool:
@@ -1287,7 +1515,7 @@ def reconcile_case_renames(conn: sqlite3.Connection,
 # sich jederzeit neu berechnen bzw. abgleichen.
 _PRUNE_TABLES = ("files", "waveform", "rekordbox", "rekordbox_ids", "rekordbox_pending",
                   "rekordbox_stem_pending", "rekordbox_replace_pending", "music_added", "genremood", "phrases", "waveform_color", "grid_tempo", "rb_snapshot",
-                  "vocals", "mytag_base", "autocue_proposal")
+                  "vocals", "mytag_base", "autocue_proposal", "comment_entry", "mik_energy")
 
 
 def prune_missing(conn: sqlite3.Connection, existing: set[str]) -> list[str]:
@@ -2273,6 +2501,57 @@ def save_playlist(conn: sqlite3.Connection, node: dict) -> dict:
     return fields
 
 
+def _remap_playlist_refs(rules: str | None, ids: dict[str, str]) -> str | None:
+    """Verweise auf andere Listen in 'rules' auf deren Kopien umschreiben (Smart-Regel
+    "In Playlist" und Quelle eines Generators). Was nicht mitkopiert wurde, zeigt
+    weiter auf das Original."""
+    if not rules:
+        return rules
+    try:
+        data = json.loads(rules)
+    except ValueError:
+        return rules
+    if not isinstance(data, dict):
+        return rules
+    items = data.get("rules")
+    for rule in items if isinstance(items, list) else []:
+        if isinstance(rule, dict) and rule.get("field") == "pl" and isinstance(rule.get("value"), str):
+            rule["value"] = ids.get(rule["value"], rule["value"])
+    filters = data.get("filters")
+    if isinstance(filters, dict) and isinstance(filters.get("source"), str):
+        filters["source"] = ids.get(filters["source"], filters["source"])
+    return json.dumps(data, ensure_ascii=False)
+
+
+def duplicate_playlist_tree(conn: sqlite3.Connection, playlist_id: str, name: str,
+                            new_id, names: dict[str, str] | None = None) -> dict[str, str]:
+    """Kopiert einen Knoten samt allen Nachfahren und deren Tracks in EINER
+    Transaktion (ganz oder gar nicht). Liefert {alte id: neue id}.
+
+    'new_id' vergibt die ids, 'names' ersetzt einzelne Namen (feste Listen heissen in
+    der Oberflaeche anders als in der DB). Die Kopie traegt dieselbe 'seq' und steht
+    durch die Sortierung nach Name hinter dem Original. Nicht mitkopiert: Merklisten-
+    Slot (nur vier), Verknuepfung mit Music.app/Rekordbox (eine fremde Playlist darf
+    nur an einer Liste haengen), Sperre und 'system'."""
+    nodes = {n["id"]: n for n in playlists_all(conn)}
+    ids = {old: new_id() for old in playlist_descendants(conn, playlist_id) if old in nodes}
+    now = time.time()
+    with conn:
+        for old, new in ids.items():
+            n = nodes[old]
+            top = old == playlist_id
+            conn.execute(
+                "INSERT INTO playlists (id, parent_id, kind, name, icon, color, rules, system, seq, ts) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                (new, n["parent_id"] if top else ids[n["parent_id"]], n["kind"],
+                 name if top else (names or {}).get(old) or n["name"], n["icon"], n["color"],
+                 _remap_playlist_refs(n["rules"], ids), n["seq"] or 0, now))
+            conn.execute(
+                "INSERT INTO playlist_items (playlist_id, path, pos, ts) "
+                "SELECT ?, path, pos, ? FROM playlist_items WHERE playlist_id = ?", (new, now, old))
+    return ids
+
+
 def delete_playlist(conn: sqlite3.Connection, playlist_id: str) -> list[str]:
     """Loescht den Knoten mitsamt allen Nachfahren und deren Zuordnungen.
     Liefert die entfernten ids. Beruehrt keine Datei und keine 'files'-Zeile.
@@ -2490,7 +2769,30 @@ def _store_content_ids(conn: sqlite3.Connection, ids: dict, now: float) -> None:
         [(p, str(cid), now) for p, cid in ids.items() if cid])
 
 
-def sync_rekordbox_presence(conn: sqlite3.Connection, present) -> int:
+# Ab wann ein Schwund nicht mehr nach normaler Arbeit aussieht, sondern nach
+# "Platte nicht da", "App neu installiert", "falscher Ordner".
+MASS_LOSS_MIN = 25
+MASS_LOSS_SHARE = 0.25
+
+
+def mass_loss(lost: int, total: int) -> bool:
+    """Mehr als 25 Eintraege und mehr als ein Viertel auf einmal weg?"""
+    return lost > max(MASS_LOSS_MIN, MASS_LOSS_SHARE * total)
+
+
+def _dead_rekordbox_ids(conn: sqlite3.Connection, present: dict) -> tuple[list[str], int]:
+    """(Pfade, deren gemerkte ID Rekordbox nicht mehr fuehrt, Zahl aller gemerkten)."""
+    live = {str(c) for c in present.values() if c is not None}
+    stored = rekordbox_content_ids(conn)
+    return [p for p, cid in stored.items() if cid not in live], len(stored)
+
+
+def rekordbox_kept_ids(conn: sqlite3.Connection, present: dict) -> int:
+    """Wie viele IDs der letzte Abgleich trotz Schwund stehen liess (Rueckfrage im Client)."""
+    return len(_dead_rekordbox_ids(conn, present)[0])
+
+
+def sync_rekordbox_presence(conn: sqlite3.Connection, present, confirmed_loss: int = 0) -> int:
     """
     Voller Abgleich: ersetzt den Cache-Inhalt durch alle Pfade aus 'present'
     (Menge von Pfaden oder {pfad: content_id}), die auch in 'files' bekannt
@@ -2501,6 +2803,10 @@ def sync_rekordbox_presence(conn: sqlite3.Connection, present) -> int:
     Mit IDs: gefundene Pfade bekommen ihre ID in rekordbox_ids; gemerkte IDs,
     die Rekordbox nicht mehr als lebende Zeile fuehrt, fallen weg. IDs von
     Tracks, deren Pfad in Rekordbox veraltet ist, bleiben dagegen stehen.
+    Fehlen auf einmal mehr als mass_loss() erlaubt, bleiben alle IDs stehen: dann
+    ist Rekordbox leer oder neu installiert (neuer Mac, Bibliothek noch nicht
+    zurueckgespielt), und ohne die IDs liesse sich nichts mehr zuordnen. Hat der Nutzer
+    wirklich so viel entfernt, bestaetigt er genau diese Zahl (confirmed_loss).
     Gibt die Trefferzahl zurueck.
     """
     ids = present if isinstance(present, dict) else {p: None for p in present}
@@ -2517,10 +2823,9 @@ def sync_rekordbox_presence(conn: sqlite3.Connection, present) -> int:
         [(p, now) for p in matched],
     )
     if isinstance(present, dict):
-        live = {str(c) for c in present.values() if c is not None}
-        stored = rekordbox_content_ids(conn)
-        conn.executemany("DELETE FROM rekordbox_ids WHERE path = ?",
-                         [(p,) for p, cid in stored.items() if cid not in live])
+        dead, stored = _dead_rekordbox_ids(conn, present)
+        if not mass_loss(len(dead), stored) or len(dead) == confirmed_loss:
+            conn.executemany("DELETE FROM rekordbox_ids WHERE path = ?", [(p,) for p in dead])
         _store_content_ids(conn, {p: c for p, c in matched.items() if c}, now)
     conn.commit()
     return len(matched)
@@ -2657,6 +2962,117 @@ def rekordbox_stem_pending_clear(conn: sqlite3.Connection, paths: list[str]) -> 
     conn.commit()
 
 
+# ── Wartende Aenderungen am Rekordbox-Playlistenbaum (app/rbjobs.py) ─────────
+def rekordbox_jobs(conn: sqlite3.Connection) -> list[dict]:
+    """Alle Auftraege in ihrer Reihenfolge, "add" mit seinen Pfaden."""
+    paths: dict[int, list[str]] = {}
+    for r in conn.execute("SELECT job_id, path FROM rekordbox_job_items ORDER BY job_id, pos"):
+        paths.setdefault(r["job_id"], []).append(r["path"])
+    return [{**dict(r), "folder": bool(r["folder"]), "paths": list(dict.fromkeys(paths.get(r["id"], [])))}
+            for r in conn.execute("SELECT * FROM rekordbox_jobs ORDER BY id")]
+
+
+def rekordbox_job_count(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) FROM rekordbox_jobs").fetchone()[0]
+
+
+def rekordbox_jobs_rev(conn: sqlite3.Connection) -> str:
+    """Kennung des Stands: aendert sich, sobald ein Auftrag dazukommt, wegfaellt, Tracks
+    verliert oder einen Fehler bekommt -- auch wenn die Anzahl gleich bleibt."""
+    row = conn.execute("SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(id), 0), COUNT(error), "
+                       "(SELECT COUNT(*) FROM rekordbox_job_items) FROM rekordbox_jobs").fetchone()
+    return ".".join(str(v) for v in row)
+
+
+def rekordbox_job_add(conn: sqlite3.Connection, job: dict) -> int:
+    cur = conn.execute(
+        "INSERT INTO rekordbox_jobs (op, node_id, parent_id, before_id, name, node_name, folder, tmp_id, ts) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (job["op"], job.get("node_id"), job.get("parent_id"), job.get("before_id"), job.get("name"),
+         job.get("node_name"), int(bool(job.get("folder"))), job.get("tmp_id"), time.time()))
+    conn.executemany("INSERT INTO rekordbox_job_items (job_id, pos, path) VALUES (?, ?, ?)",
+                     [(cur.lastrowid, i, p) for i, p in enumerate(job.get("paths") or [])])
+    conn.commit()
+    return cur.lastrowid
+
+
+def rekordbox_job_mark(conn: sqlite3.Connection, job_id: int, started_ts: float | None = None,
+                       error: str | None = None, known_ids: list[str] | None = None) -> None:
+    conn.execute("UPDATE rekordbox_jobs SET started_ts = ?, error = ?, known_ids = ? WHERE id = ?",
+                 (started_ts, error, json.dumps(known_ids) if known_ids else None, job_id))
+    conn.commit()
+
+
+def rekordbox_job_postpone(conn: sqlite3.Connection, job_id: int, paths: list[str]) -> None:
+    """Pfade eines "add" ans Ende stellen: der naechste Schritt nimmt erst die uebrigen."""
+    for path in paths:
+        cur = conn.execute("DELETE FROM rekordbox_job_items WHERE job_id = ? AND path = ?", (job_id, path))
+        if cur.rowcount:
+            conn.execute("INSERT INTO rekordbox_job_items (job_id, pos, path) SELECT ?, "
+                         "COALESCE(MAX(pos), -1) + 1, ? FROM rekordbox_job_items WHERE job_id = ?",
+                         (job_id, path, job_id))
+    conn.commit()
+
+
+def rekordbox_job_drop_paths(conn: sqlite3.Connection, job_id: int, paths: list[str]) -> bool:
+    """Erledigte Pfade eines "add" streichen. True = Auftrag fertig (und geloescht)."""
+    conn.executemany("DELETE FROM rekordbox_job_items WHERE job_id = ? AND path = ?", [(job_id, p) for p in paths])
+    left = conn.execute("SELECT COUNT(*) FROM rekordbox_job_items WHERE job_id = ?", (job_id,)).fetchone()[0]
+    if not left:
+        conn.execute("DELETE FROM rekordbox_jobs WHERE id = ?", (job_id,))
+    conn.commit()
+    return not left
+
+
+def rekordbox_job_done(conn: sqlite3.Connection, job_id: int, tmp_id: str | None = None,
+                       real_id: str | None = None) -> None:
+    """Auftrag erledigt. Hat er eine Playlist angelegt, zeigen die uebrigen ab jetzt
+    auf deren echte ID -- in derselben Transaktion, sonst liefe ein Abbruch dazwischen ins Leere."""
+    if tmp_id and real_id:
+        for col in ("node_id", "parent_id", "before_id"):
+            conn.execute(f"UPDATE rekordbox_jobs SET {col} = ? WHERE {col} = ?", (real_id, tmp_id))
+    conn.execute("DELETE FROM rekordbox_job_items WHERE job_id = ?", (job_id,))
+    conn.execute("DELETE FROM rekordbox_jobs WHERE id = ?", (job_id,))
+    conn.commit()
+
+
+def rekordbox_jobs_discard(conn: sqlite3.Connection, ids: list[int]) -> list[int]:
+    """Auftraege verwerfen, samt allem, was auf einer damit nie angelegten Playlist
+    aufbaut. Liefert die IDs aller verworfenen."""
+    jobs = {j["id"]: j for j in rekordbox_jobs(conn)}
+    drop = {i for i in ids if i in jobs}
+    while True:
+        tmps = {jobs[i]["tmp_id"] for i in drop if jobs[i]["tmp_id"]}
+        more = {i for i, j in jobs.items() if i not in drop and (j["node_id"] in tmps or j["parent_id"] in tmps)}
+        if not more:
+            break
+        drop |= more
+    for i in sorted(drop):
+        job = jobs[i]
+        if job["op"] == "rename":
+            # Ein spaeteres Umbenennen derselben Playlist erwartet jetzt wieder den Namen davor.
+            later = next((j for k, j in jobs.items() if k > i and k not in drop
+                          and j["op"] == "rename" and j["node_id"] == job["node_id"]), None)
+            if later:
+                conn.execute("UPDATE rekordbox_jobs SET node_name = ? WHERE id = ?", (job["node_name"], later["id"]))
+                later["node_name"] = job["node_name"]
+        if job["tmp_id"]:
+            conn.execute("UPDATE rekordbox_jobs SET before_id = NULL WHERE before_id = ?", (job["tmp_id"],))
+        conn.execute("DELETE FROM rekordbox_job_items WHERE job_id = ?", (i,))
+        conn.execute("DELETE FROM rekordbox_jobs WHERE id = ?", (i,))
+    conn.commit()
+    return sorted(drop)
+
+
+def rekordbox_unsettled(conn: sqlite3.Connection, paths: list[str]) -> set[str]:
+    """Pfade, die Rekordbox noch unter einem anderen Pfad fuehrt (vorgemerkte Pfadkorrektur
+    oder Ersetzen). Sie jetzt hinzuzufuegen legte einen Doppelgaenger in der Sammlung an."""
+    moved = {r[0] for r in conn.execute(
+        "SELECT path FROM rekordbox_pending WHERE prior_path IS NOT NULL AND prior_path != path "
+        "UNION SELECT path FROM rekordbox_replace_pending")}
+    return moved & set(paths)
+
+
 def forget_rekordbox_tracks(conn: sqlite3.Connection, paths: list[str]) -> None:
     """Raeumt alles ab, was nach einem Entfernen aus der Rekordbox-Sammlung noch an deren
     Stand haengt: Praesenz, Warteschlangen, festgehaltener Stand, Abgleich-Pruefsummen und
@@ -2690,6 +3106,12 @@ def sync_music_added(conn: sqlite3.Connection, dates: dict[str, float]) -> int:
     Voller Abgleich: ersetzt den Cache-Inhalt durch alle Pfade aus dates, die
     auch in 'files' bekannt sind. Gibt die Trefferzahl zurueck. Analog zu
     sync_rekordbox_presence(), aber mit einem Datumswert statt nur Anwesenheit.
+
+    Zwei Schutzregeln fuer eine neu aufgebaute Mediathek (neuer Mac), beide greifen
+    nur bei einem Massenbefund (mass_loss()):
+    - Passt kein einziger Track mehr, bleibt der bisherige Stand stehen.
+    - Sind auf einmal viele Daten juenger als gemerkt, gilt das gemerkte: Music.app
+      traegt beim Neuimport das heutige Datum ein, "Hinzugefuegt" waere sonst weg.
     """
     known = {r["path"] for r in conn.execute("SELECT path FROM files")}
     # Music.app-Pfade kommen NFC (server.MUSIC_INDEX), die DB fuehrt den Pfad so,
@@ -2700,6 +3122,12 @@ def sync_music_added(conn: sqlite3.Connection, dates: dict[str, float]) -> int:
         hit = p if p in known else by_key.get(path_norm_key(p))
         if hit is not None:
             matched[hit] = min(matched.get(hit, ts), ts)
+    old = music_added_map(conn)
+    if not matched and mass_loss(len(old), len(old)):
+        return 0
+    younger = [p for p, ts in matched.items() if p in old and ts > old[p] + 86400]
+    if mass_loss(len(younger), len(old)):
+        matched.update((p, old[p]) for p in younger)
     now = time.time()
     conn.execute("DELETE FROM music_added")
     conn.executemany(

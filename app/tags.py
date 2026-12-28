@@ -14,10 +14,24 @@ Audio-Stream nicht an, betrifft also auch verlustfreie Formate.
 """
 from __future__ import annotations
 
+import io
 import re
 from pathlib import Path
 
-from . import safewrite
+# mutagen gleich ganz laden, nicht erst in den Funktionen: seine Module importieren sich
+# gegenseitig. Taten das nach dem Start mehrere Anfragen gleichzeitig fuer verschiedene
+# Formate, brach Python mit _DeadlockError ab, und die Datei galt als ohne Cover/Tags.
+import mutagen
+import mutagen.aiff
+import mutagen.flac
+import mutagen.id3
+import mutagen.mp3
+import mutagen.mp4
+import mutagen.wave
+
+from . import errlog, safewrite
+
+mutagen.File(io.BytesIO(bytes(64)), easy=True)          # laedt die uebrigen Formate nach
 
 # Manche Konverter uebernehmen ein iTunSMPB-Gapless-Feld (eigentlich ein
 # MP4-Atom fuer Encoder-Delay/Padding/Samplezahl, z.B. bei einer
@@ -27,6 +41,34 @@ from . import safewrite
 # Hex-Gruppen, je mindestens 6 Ziffern), nicht am genauen Wert -- deckt damit
 # auch verwandte Varianten (z.B. iTunNORM) ab.
 _JUNK_COMMENT_RE = re.compile(r"^[0-9A-Fa-f]{6,}(?:\s+[0-9A-Fa-f]{6,})+$")
+
+
+# ID3 erlaubt mehrere Kommentarfelder (COMM, Schluessel = Sprache + Beschreibung). Der
+# Kommentar, den Music.app & Co. zeigen, ist das OHNE Beschreibung. Benannte Felder
+# gehoeren anderen Programmen: iTunNORM (Lautstaerkeanpassung), iTunSMPB/iTunPGAP
+# (lueckenlose Wiedergabe), iTunes_CDDB_*, Songs-DB_* ... -- nie als Kommentar lesen,
+# nie loeschen. Ausnahme "ID3v1 Comment": dieselbe Angabe, von mutagen/Taggern aus dem
+# alten ID3v1-Block uebernommen, sie bliebe sonst veraltet stehen.
+_ID3V1_COMMENT = "ID3v1 Comment"
+
+
+def comment_frame(id3):
+    """Das COMM-Feld mit dem sichtbaren Kommentar oder None. Vorrang: ohne
+    Beschreibung und Sprache "eng" (so schreiben TrackTab und Music.app), dann
+    ohne Beschreibung, zuletzt die ID3v1-Kopie."""
+    frames = id3.getall("COMM")
+    plain = [f for f in frames if not f.desc]
+    return next((f for f in plain if f.lang == "eng"), None) \
+        or (plain[0] if plain else None) \
+        or next((f for f in frames if f.desc == _ID3V1_COMMENT), None)
+
+
+def drop_comment_frames(id3) -> None:
+    """Entfernt den Kommentar, laesst die benannten Felder anderer Programme stehen."""
+    keep = [f for f in id3.getall("COMM") if f.desc and f.desc != _ID3V1_COMMENT]
+    id3.delall("COMM")
+    for frame in keep:
+        id3.add(frame)
 
 
 def is_junk_comment(text: str) -> bool:
@@ -116,120 +158,6 @@ def key_file_value(camelot: str, cfg: dict) -> str:
     der Schreibweise und Einstellung zusammenkommen -- Tags-Dialog, "Schreibweise
     angleichen" und BPM-/Tonart-Analyse gehen alle hier durch."""
     return format_key(camelot, cfg.get("key_notation", "camelot"))
-
-
-# ── Eigener Kommentar-Eintrag der Analysen ───────────────────────────────────
-# BPM-/Tonart-Analyse (bpmkey.py) und Genre-/Stimmungs-Analyse (genremood.py)
-# schreiben EINEN gemeinsamen Eintrag in den Kommentar, z. B. "8A - 128 - E7".
-# Welche Teile, steuert cfg["bpmkey_comment_content"]; wie mit einem
-# vorhandenen Kommentar umgegangen wird, cfg["bpmkey_comment_existing"].
-# Jede Analyse liefert die Teile, die sie selbst misst, die uebrigen kommen
-# aus Datei bzw. DB -- so sieht der Eintrag gleich aus, egal welche Analyse
-# zuletzt lief.
-COMMENT_PARTS = {
-    "none": (), "key": ("key",), "key_bpm": ("key", "bpm"),
-    "key_bpm_energy": ("key", "bpm", "energy"), "key_energy": ("key", "energy"),
-    "energy": ("energy",),
-}
-_COMMENT_SEP = " - "
-_BPM_TOKEN_RE = re.compile(r"^\d{2,3}(?:[.,]\d)?$")
-_ENERGY_TOKEN_RE = re.compile(r"^E(?:10|[1-9])$")
-
-
-def comment_parts(cfg: dict) -> tuple[str, ...]:
-    return COMMENT_PARTS.get(str(cfg.get("bpmkey_comment_content", "none")), ())
-
-
-def _token_kind(token: str) -> str:
-    """Art eines Kommentar-Teils: "key" (Tonart, jede Schreibweise), "bpm"
-    (40-250), "energy" ("E7") oder "" fuer freien Text."""
-    token = token.strip()
-    if _ENERGY_TOKEN_RE.match(token):
-        return "energy"
-    if normalize_key(token) in KEY_TABLE:
-        return "key"
-    if _BPM_TOKEN_RE.match(token) and 40 <= float(token.replace(",", ".")) <= 250:
-        return "bpm"
-    return ""
-
-
-def _split_own_entry(comment: str, parts: tuple[str, ...]) -> tuple[str, dict, str]:
-    """Trennt einen eigenen Eintrag am Anfang oder Ende vom uebrigen Text
-    ("8A - 128 - E7 - Lieblingsmix" -> ("Lieblingsmix", {key, bpm, energy}, "front")).
-    Als eigener Eintrag zaehlen nur Teile der Arten, die laut Einstellung
-    (`parts`) hineingehoeren -- bei "nur Energie" bleiben "8A - 128" also
-    freier Text und gehen nicht verloren. Rueckgabe: (Rest, gefundene Werte,
-    Lage des Eintrags "front"/"back"/"" -- "Fehlendes ergaenzen" fuellt ihn
-    an derselben Stelle auf)."""
-    tokens = comment.split(_COMMENT_SEP) if comment else []
-    found: dict = {}
-    i, j = 0, len(tokens)
-    while i < j and _token_kind(tokens[i]) in parts:
-        found.setdefault(_token_kind(tokens[i]), tokens[i].strip())
-        i += 1
-    front = i > 0
-    while j > i and _token_kind(tokens[j - 1]) in parts:
-        found.setdefault(_token_kind(tokens[j - 1]), tokens[j - 1].strip())
-        j -= 1
-    where = "front" if front else ("back" if j < len(tokens) else "")
-    return _COMMENT_SEP.join(tokens[i:j]).strip(), found, where
-
-
-def plan_comment(cfg: dict, current: str, key_txt: str, bpm: int,
-                 energy: float, measured: set[str]) -> str | None:
-    """Neuer Kommentar nach den Einstellungen -- None, wenn nichts zu tun ist.
-
-    key_txt/bpm/energy sind die besten bekannten Werte (0/"" = unbekannt, der
-    Teil entfaellt dann). `measured` sind die Teile, die die aufrufende Analyse
-    gerade selbst gemessen hat: enthaelt die Einstellung keinen davon, bleibt
-    der Kommentar unangetastet (die Genre-Analyse soll keinen Kommentar
-    umschreiben, wenn nur Tonart/BPM darin stehen sollen, und umgekehrt).
-
-    Ein frueherer eigener Eintrag (vorn oder hinten) zaehlt bei "nur wenn
-    leer" als leer und wird bei "voranstellen"/"anhaengen" ersetzt statt
-    doppelt geschrieben.
-    """
-    parts = comment_parts(cfg)
-    if not parts or not measured.intersection(parts):
-        return None
-    current = (current or "").strip()
-    if is_junk_comment(current):
-        current = ""
-    rest, found, where = _split_own_entry(current, parts)
-    # Fehlt ein Wert in den Tag-Feldern, steht aber schon im bisherigen
-    # Eintrag (z. B. "8A - 128" von Hand oder aus einem anderen Programm),
-    # bleibt er erhalten statt still zu verschwinden.
-    values = {"key": key_txt or found.get("key", ""),
-              "bpm": str(int(bpm)) if bpm and int(bpm) > 0 else found.get("bpm", ""),
-              "energy": f"E{int(round(energy))}" if energy and 1 <= round(energy) <= 10
-                        else found.get("energy", "")}
-    text = _COMMENT_SEP.join(values[p] for p in parts if values[p])
-    if not text:
-        return None
-    mode = cfg.get("bpmkey_comment_existing", "overwrite")
-    if mode == "complete":
-        # Fehlendes ergaenzen: was im Eintrag schon steht, bleibt wortgleich
-        # (auch wenn die Messung etwas anderes ergibt), nur fehlende Teile
-        # kommen in der Reihenfolge des Schemas dazu -- am selben Ende wie
-        # der vorhandene Eintrag, ohne Eintrag hinten an den Kommentar.
-        entry = _COMMENT_SEP.join(found.get(p) or values[p] for p in parts
-                                  if found.get(p) or values[p])
-        if not rest:
-            new = entry
-        elif where == "front":
-            new = f"{entry}{_COMMENT_SEP}{rest}"
-        else:
-            new = f"{rest}{_COMMENT_SEP}{entry}"
-        return new if new != current else None
-    if mode == "if_empty":
-        new = text if not rest else current
-    elif mode == "prepend":
-        new = f"{text}{_COMMENT_SEP}{rest}" if rest else text
-    elif mode == "append":
-        new = f"{rest}{_COMMENT_SEP}{text}" if rest else text
-    else:
-        new = text
-    return new if new != current else None
 
 
 def key_aliases() -> dict[str, str]:
@@ -329,6 +257,7 @@ def _id3_tags(path: str, suffix: str):
 # v2.3-Entsprechung, die Mp3tag/MusicBrainz Picard ebenso lesen.
 _ID3_MOOD_FRAME = "TXXX:MOOD"
 _MP4_MOOD_ATOM = "----:com.apple.iTunes:MOOD"
+_MP4_MIK_ENERGY_ATOM = "----:com.apple.itunes:energylevel"     # klein, Vergleich ohne Gross/Klein
 
 
 def _raw_id3(tags) -> str:
@@ -355,7 +284,8 @@ def _read_extra_id3(path: str, suffix: str) -> dict:
         year = _parse_year(str(tags.getall("TYER")[0]))
     elif tags.getall("TDRC"):
         year = _parse_year(str(tags.getall("TDRC")[0]))
-    comment = str(tags.getall("COMM")[0]) if tags.getall("COMM") else ""
+    comm = comment_frame(tags)
+    comment = str(comm) if comm is not None else ""
     has_cover = 1 if tags.getall("APIC") else 0
     trck = str(tags.getall("TRCK")[0]) if tags.getall("TRCK") else ""
     track_no = _parse_track_no(trck)
@@ -418,7 +348,7 @@ def _write_tags_id3(path: str, suffix: str, fields: dict) -> None:
         comment = fields["comment"] or ""
         if is_junk_comment(comment):
             comment = ""
-        tags.delall("COMM")
+        drop_comment_frames(tags)
         if comment:
             tags.add(COMM(encoding=3, lang="eng", desc="", text=[comment]))
     if "mood" in fields:
@@ -745,6 +675,19 @@ def read_extra(path: str) -> dict:
             "cover_hash": "", "compilation": 0}
 
 
+def read_id3_comment(path: str) -> str | None:
+    """Nur der Kommentar einer Datei mit ID3-Tags. None = anderes Format oder nicht
+    lesbar (dann den gespeicherten Wert behalten)."""
+    suffix = Path(path).suffix.lower()
+    if suffix not in _ID3_LIKE_SUFFIXES:
+        return None
+    try:
+        frame = comment_frame(_id3_tags(path, suffix)[0])
+    except Exception:                                  # noqa: BLE001
+        return None
+    return str(frame) if frame is not None else ""
+
+
 def read_compilation(path: str) -> int:
     """Sampler-Markierung (ID3 TCMP, MP4 cpil, Vorbis COMPILATION) -- reiner
     Tag-Read fuer das Nachtragen alter Zeilen. 0 bei jedem Fehler."""
@@ -853,6 +796,29 @@ def read_mood(path: str) -> str:
     return ""
 
 
+def read_mik_energy(path: str) -> str:
+    """Energie von Mixed In Key aus deren eigenem Feld (TXXX:EnergyLevel, M4A-Freiform und
+    FLAC "energylevel"), leer ohne Wert. Eigene Skala: nie mit der Energie der
+    Genre-/Stimmungs-Analyse mischen. TrackTab schreibt das Feld nicht. Wirft, wenn sich
+    die Datei nicht lesen laesst: "kein Wert" und "nicht lesbar" sind zweierlei."""
+    suffix = Path(path).suffix.lower()
+    value = None
+    if suffix in _ID3_LIKE_SUFFIXES:
+        tags, _ = _id3_tags(path, suffix)
+        value = next((f.text[0] for f in tags.getall("TXXX")
+                      if f.desc.lower() == "energylevel" and f.text), None)
+    elif suffix in _MP4_SUFFIXES:
+        from mutagen.mp4 import MP4
+        value = next((v[0] for k, v in (MP4(path).tags or {}).items()
+                      if k.lower() == _MP4_MIK_ENERGY_ATOM and v), None)
+    elif suffix in _FLAC_SUFFIXES:
+        from mutagen.flac import FLAC
+        value = (FLAC(path).get("energylevel") or [None])[0]
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "replace")
+    return str(value or "").strip()[:12]
+
+
 def write_blocker(path: str) -> str:
     """Grund, warum TrackTab die Datei nicht beschreiben kann, sonst "".
 
@@ -934,7 +900,6 @@ def read_identity(path: str) -> dict:
     Best effort wie read_extra(): bei jedem Fehler leere Werte statt einer
     Ausnahme, eine unlesbare Datei faellt einfach als Kandidat aus.
     """
-    import mutagen
     out = {"duration_s": 0.0, "artist": "", "title": "", "album": ""}
     try:
         audio = mutagen.File(path, easy=True)
@@ -969,8 +934,8 @@ def read_cover(path: str) -> tuple[bytes, str] | None:
             return _read_cover_mp4(path)
         if suffix in _FLAC_SUFFIXES:
             return _read_cover_flac(path)
-    except Exception:                                  # noqa: BLE001
-        pass
+    except Exception as exc:                           # noqa: BLE001
+        errlog.quiet("tags.read_cover", exc)
     return None
 
 

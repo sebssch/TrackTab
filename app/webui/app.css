@@ -11,6 +11,8 @@
        SVG-Ressource nicht, deshalb als eigenes Token je Theme statt fest
        verdrahteter Farbe im Chevron. */
     --select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    /* Schloss fuer [data-rblock] (Maske, die Farbe kommt aus background). */
+    --lock-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='18' height='11' x='3' y='11' rx='2'/%3E%3Cpath d='M7 11V7a5 5 0 0 1 10 0v4'/%3E%3C/svg%3E");
     /* 12 Vorgabefarben, gemeinsam genutzt von Designfarbe (accent_color),
        Merklisten und Playlisten -- ein Satz statt getrennter Paletten, damit
        alle drei Stellen dieselben Toene zeigen. Ueberschneidet sich bewusst
@@ -746,8 +748,9 @@
      Klickverhalten, nur Text. */
   .treenode.hint { color:var(--dim); font-style:italic; cursor:default; }
   .treenode.hint:hover { background:none; }
-  /* Laufende Aenderung an Rekordbox/Music.app (withExtBusy() in app.js): Ast
-     ausgegraut und gesperrt, der betroffene Knoten pulsiert leicht. */
+  /* Laufende Aenderung an Music.app (withExtBusy() in app.js): Ast ausgegraut und
+     gesperrt. Der betroffene Knoten pulsiert leicht, bei Rekordbox nur das: dort
+     bleibt der Ast bedienbar (rbEnqueue()). */
   .treenode.extbusy { opacity:.45; pointer-events:none; cursor:progress; }
   .treenode.extpulse { opacity:1; animation:extpulse 1.1s ease-in-out infinite; }
   @keyframes extpulse { 0%, 100% { opacity:1; } 50% { opacity:.45; } }
@@ -765,7 +768,6 @@
        color:var(--accent); }
 
   .treenode.dropinto { outline:2px solid var(--accent); outline-offset:-2px; }
-  .treenode.dropblocked { outline:2px dashed var(--fake); outline-offset:-2px; cursor:not-allowed; }
   .treenode.dropbefore { box-shadow:inset 0 2px 0 0 var(--accent); }
   .treenode.dropafter { box-shadow:inset 0 -2px 0 0 var(--accent); }
   /* Waehrend Tracks gezogen werden, heben sich die moeglichen Ziele ab --
@@ -1619,6 +1621,10 @@ tr.albumgroup .genrerename { margin-left:6px; }
   border:1px solid var(--line); border-radius:7px; padding:6px 9px; }
 .folderrow span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13.5px; }
 .folderrow button { flex:none; }
+.setfield .btnrow input.foldername { width:180px; margin-left:auto; padding:4px 9px; font-size:13px; }
+/* Hilfetext gross (openSettingHelp()) */
+.confirmbox.helpbox { max-width:520px; width:92vw; max-height:80vh; overflow-y:auto; }
+.helpbox #helpBody p { margin:0 0 10px; font-size:14px; line-height:1.6; }
 
 /* ── Dateiauswahl-Feld (z.B. Ableton-Vorlage) ─────────────────────────── */
 .filepick { display:flex; align-items:center; gap:8px; }
@@ -1660,7 +1666,7 @@ tr.albumgroup .genrerename { margin-left:6px; }
 .sethelp.reqhint .linkbtn { flex:none; white-space:nowrap; }
 .sethelp.reqhint .hinticon { flex:none; display:inline-flex; color:var(--accent); margin-top:1px; }
 .sethelp.reqhint .hinticon svg { width:14px; height:14px; }
-.sethelp.reqhint .linkbtn { background:none; border:0; padding:0; font:inherit; color:var(--accent);
+.sethelp.reqhint .linkbtn, .setcmprev .linkbtn { background:none; border:0; padding:0; font:inherit; color:var(--accent);
   cursor:pointer; text-decoration:underline; text-underline-offset:2px; }
 .chg { color:var(--accent); font-size:11px; font-weight:600; }
 #settingsStatus { margin-top:14px; font-size:13px; color:var(--dim); }
@@ -1679,7 +1685,7 @@ tr.albumgroup .genrerename { margin-left:6px; }
 .setfootbox div + div { margin-top:6px; }
 .setnavicon { display:inline-flex; flex:none; width:16px; height:16px; }
 .setnavicon svg { width:16px; height:16px; }
-.setnavgroup { font-size:11px; color:var(--dim); padding:12px 8px 4px; }
+.setnavgroup { font-size:11px; color:var(--dim); padding:9px 8px 3px; }
 .setnavgroup:first-child { padding-top:2px; }
 .setnavitem { display:flex; align-items:center; gap:9px; width:100%; text-align:left;
   background:none; border:0; color:var(--dim); font:inherit; font-size:13.5px;
@@ -1704,6 +1710,7 @@ tr.albumgroup .genrerename { margin-left:6px; }
   padding:0; margin:0 0 16px; overflow:hidden; }
 .settingsbox .sethead { margin:0; padding:8px 14px; background:var(--bg); border-bottom:1px solid var(--line); }
 .settingsbox .sethead-top { cursor:default; user-select:auto; gap:10px; }
+.settingsbox .sethead-top .sethelpq { margin:0 auto 0 -4px; }
 .settingsbox .setchevron { display:none; }
 .settingsbox .setgroup.collapsed .setbody,
 .settingsbox .setsubgroup.collapsed .setbody { display:block; }
@@ -1745,6 +1752,7 @@ tr.albumgroup .genrerename { margin-left:6px; }
 .setgroup[data-sg="columnviews"] .setrows { margin:0 -14px; }
 .setgroup[data-sg="columnviewstd"] .setrows { margin:0 -14px -14px; }
 .setgroup[data-sg="columnviewstd"] .sethint { margin-bottom:0; }
+.setgroup[data-sg="backup"] #backupList { padding-top:12px; }
 /* Standards: Symbol + Name links, Auswahl rechts (wie .setfield.inline) */
 .settingsbox .setfield.cvstd > label { display:flex; align-items:center; gap:10px; }
 .settingsbox .setfield.cvstd .cvstdicon { display:inline-flex; color:var(--dim); }
@@ -1752,6 +1760,7 @@ tr.albumgroup .genrerename { margin-left:6px; }
 .settingsbox .setfield.cvstd > select { width:240px; max-width:45vw; }
 .settingsbox .setfield.cvstd > .sethelp { padding-left:26px; }
 .settingsbox .setsubgroups { margin:0; gap:0; padding:14px 14px 0; border-top:1px solid var(--line); }
+.settingsbox .setsubgroups:first-child { border-top:0; }
 
 .settingsbox .setrows { gap:0; border:0; }
 .settingsbox .setrow { gap:0; }
@@ -1761,6 +1770,18 @@ tr.albumgroup .genrerename { margin-left:6px; }
 .settingsbox .setrow > .setfield.full { flex:1 1 100%; max-width:100%; padding:11px 14px;
   border-bottom:1px solid var(--line); box-sizing:border-box; }
 .settingsbox .setrows > .setrow:last-child > .setfield:last-child { border-bottom:0; }
+/* Schalter mit abhaengigen Werten (Feld "box" in settings.py): eine Unterbox wie
+   .setsubgroup, der Schalter ist der graue Kopf. */
+.settingsbox .setrow > .setbox { flex:1 1 100%; max-width:100%; box-sizing:border-box; padding:12px 14px;
+  border-bottom:1px solid var(--line); }
+.settingsbox .setrows > .setrow:last-child > .setbox:last-child { border-bottom:0; }
+/* Zwei Unterboxen hintereinander: Abstand statt Trennlinie. */
+.settingsbox .setrow:has(+ .setrow > .setbox) > .setbox { border-bottom:0; padding-bottom:0; }
+/* Suche: eine Unterbox ohne Treffer hinterlaesst keinen leeren Rahmen. */
+.settingsbox .setbox:not(:has(.setfield:not(.sq-off))) { display:none; }
+.settingsbox .setboxin { border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+.settingsbox .setboxin > .setfield { padding:10px 14px; background:var(--bg); }
+.settingsbox .setboxsub > .setfield { padding:11px 14px; border-top:1px solid var(--line); }
 .settingsbox .setfield label { font-weight:500; }
 .settingsbox .setfield label.toggle { margin:0; }
 .settingsbox .sethelp { line-height:1.45; margin-top:3px; }
@@ -1773,6 +1794,7 @@ tr.albumgroup .genrerename { margin-left:6px; }
 .settingsbox .setfield.inline > select,
 .settingsbox .setfield.inline > label.toggle { grid-column:2; grid-row:1 / span 2; align-self:center; justify-self:end; }
 .settingsbox .setfield.inline > select { width:210px; }
+.settingsbox .setfield.inline > .appctl { grid-column:2; grid-row:1 / span 2; align-self:center; width:210px; }
 .settingsbox .setfield.inline > .sethelp.reqhint { grid-column:1 / -1; grid-row:3; margin-top:8px; }
 .settingsbox .setfield.inline > input[type=number] { width:110px; text-align:right; }
 .settingsbox .setfield.inline > input[type=checkbox] { width:18px; }
@@ -1892,9 +1914,119 @@ body.overlay-open { overflow:hidden; }
 /* "Nach Rekordbox schreiben": gleiche Optik, aber Hoehe nach Inhalt (nur drei Zeilen). */
 .scanbox.rbwritebox { height:auto; max-height:calc(100vh - 64px); }
 .rbwritebox #rbWriteBody { flex:1 1 auto; min-height:0; overflow-y:auto; margin-bottom:14px; }
+/* Komplettes Backup und Umzug (backup.js): Zeile = farbiges Quadrat, Text, Knoepfe,
+   randlos wie .setfield bzw. gerahmt in .fbcard. */
+.fbrow { display:flex; align-items:center; gap:12px; padding:11px 14px; border-top:1px solid var(--line); }
+.fbcard > .fbrow:first-child, #fbPlans > .fbrow:first-child, #fbMove > .fbrow:first-child { border-top:0; }
+.fbtile { flex:none; display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px;
+  border-radius:7px; background:rgba(127,127,127,.14); color:var(--dim); }
+.fbtile svg { width:17px; height:17px; }
+.fbtile.ok { background:var(--ok-bg); color:var(--ok); }
+.fbtile.warn { background:var(--susp-bg); color:var(--susp); }
+.fbtile.bad { background:var(--fake-bg); color:var(--fake); }
+.fbtile.info { background:var(--accent-bg); color:var(--accent); }
+.fbtile.spin svg { animation:fbspin 1.6s linear infinite; }
+@keyframes fbspin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) { .fbtile.spin svg { animation:none; } }
+.fbtext { flex:1 1 auto; min-width:0; font-size:12px; line-height:1.45; color:var(--dim); overflow-wrap:anywhere; }
+.fbtext > b { display:block; font-size:13px; font-weight:500; color:var(--fg); }
+.fbtext .badge { margin-top:3px; }
+.fbacts { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; flex:none; max-width:55%; }
+.fbparts { display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px; margin-top:2px; }
+.fbparts .badge { margin:0; padding:1px 8px; font-weight:500; }
+.fbjob .toast-bar { margin-top:7px; background:rgba(127,127,127,.2); }
+.fbjob .toast-bar i { background:var(--accent); }
+.fbnote { display:flex; gap:9px; align-items:flex-start; padding:10px 14px; font-size:13px; line-height:1.5;
+  border-top:1px solid var(--line); overflow-wrap:anywhere; }
+.fbnote > div { min-width:0; flex:1 1 auto; }
+.fbnote .hinticon { flex:none; display:inline-flex; margin-top:2px; }
+.fbnote .hinticon svg { width:16px; height:16px; }
+.fbnote.info { background:var(--accent-bg); } .fbnote.info .hinticon { color:var(--accent); }
+.fbnote.ok { background:var(--ok-bg); } .fbnote.ok .hinticon { color:var(--ok); }
+.fbnote.warn { background:var(--susp-bg); } .fbnote.warn .hinticon { color:var(--susp); }
+.fbnote.bad { background:var(--fake-bg); } .fbnote.bad .hinticon { color:var(--fake); }
+.fbnote .act { margin-top:6px; }
+.fbnote ul, .movebox ul { margin:4px 0; padding-left:20px; overflow-wrap:anywhere; }
+.fbnote summary, .fbmore > summary { cursor:pointer; }
+.fbcard { border:1px solid var(--line); border-radius:12px; overflow:hidden; margin-top:12px; }
+.fbbtns { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+/* Backup-Plaene und die Staende je Plan. */
+#fbPlans > .fbbtns { margin:0; padding:11px 14px; border-top:1px solid var(--line); }
+.fbempty { padding:12px 14px; font-size:13px; color:var(--dim); }
+.fbhead { padding:9px 14px; font-size:12px; color:var(--dim); border-top:1px solid var(--line); }
+.fbhead:first-child { border-top:0; }
+.fbhead b { font-weight:500; color:var(--fg); }
+.confirmbox.planbox { max-width:600px; width:92vw; max-height:calc(100vh - 64px); box-sizing:border-box;
+  display:flex; flex-direction:column; }
+#planBody { flex:1 1 auto; min-height:0; overflow-y:auto; }
+.planrow { display:grid; grid-template-columns:130px minmax(0,1fr); gap:12px; align-items:start; padding:11px 0;
+  border-top:1px solid var(--line); font-size:13px; }
+.planrow:first-child { border-top:0; }
+.planrow > label, .planrow > span { padding-top:6px; color:var(--dim); }
+.planrow small, .planparts small { display:block; font-size:12px; line-height:1.4; color:var(--dim); margin-top:3px; }
+.planrow input[type=number] { width:90px; }
+.planpath { display:block; padding:6px 0; overflow-wrap:anywhere; }
+.planparts { display:flex; flex-direction:column; gap:9px; padding-top:3px; }
+.setfield label.plancheck { display:flex; gap:9px; align-items:flex-start; margin:0; cursor:pointer; }
+.plancheck input { flex:none; margin-top:2px; }
+.planfoot { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:16px; }
+.planfoot .confirmbtns { margin-top:0; }
+#planError .fbnote { border:1px solid var(--line); border-radius:12px; margin-top:4px; }
+.fbcard > .fbbtns { margin:0; padding:0 14px 12px 58px; }
+/* Rueckfragen des Umzugs liegen ueber dessen Dialog. */
+#askOverlay { z-index:61; }
+.scanbox.movebox { max-width:760px; }
+/* Schritte sehen aus wie die Reiter im Scan-Dialog, sind aber nur Anzeige. */
+.movesteps .lsbtn { cursor:default; }
+.movesteps .lsbtn:not(.on) { color:var(--dim); }
+.movesteps .lsbtn:hover:not(.on) { background:none; }
+.movesteps .lsbtn.done .scantabicon { color:var(--ok); }
+.movebox #moveBody { flex:1 1 auto; min-height:0; overflow-y:auto; margin-right:-8px; padding-right:8px; }
+.movebox .fbnote { border:1px solid var(--line); border-radius:12px; margin-top:12px; }
+.mvcounts { display:grid; grid-template-columns:repeat(auto-fit,minmax(126px,1fr)); gap:8px; margin-top:12px; }
+.mvcount { display:flex; align-items:center; gap:10px; border:1px solid var(--line); border-radius:12px; padding:10px; }
+.mvcount > div { min-width:0; }
+.mvcount b { display:block; font-size:18px; line-height:1.2; font-variant-numeric:tabular-nums; }
+.mvcount.zero b { color:var(--dim); font-weight:500; }
+.mvcount > div > span { display:block; font-size:12px; line-height:1.3; color:var(--dim); }
+.mvsec { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.mvreview { align-items:flex-start; }
+.mvreview select { width:100%; min-width:0; margin-top:6px; appearance:none; -webkit-appearance:none; background:var(--bg) var(--select-arrow) no-repeat right 10px center / 13px;
+  color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:7px 30px 7px 9px; font-size:13px; font-family:inherit; }
+.movebox label.fbrow { cursor:pointer; }
+.fbmore { margin-top:12px; font-size:13px; }
+.fbmore > summary { color:var(--accent); }
+@media (max-width:720px) {
+  .fbrow { flex-wrap:wrap; }
+  .fbrow > .fbacts { max-width:none; justify-content:flex-start; padding-left:44px; }
+  .movesteps { flex-wrap:wrap; }
+}
 /* Punkt am Rekordbox-Ast: offene Arbeit (vorgemerkte Aenderungen, geaenderte My Tags). */
 #tree .treenode.root .tdot { width:7px; height:7px; border-radius:50%; background:var(--fake);
   margin:0 6px; flex:none; }
+/* Offene Auftraege der Rekordbox-Warteschlange (rbQueueBadgeHtml()). */
+#tree .treenode.root .rbqueue { flex:none; min-width:17px; margin:0 6px; padding:0 5px; box-sizing:border-box; border-radius:9px;
+  background:var(--accent); color:var(--on-accent, #fff); font-size:10.5px; line-height:17px; text-align:center; }
+/* Solange der Zaehler steht, macht "Ausblenden" Platz: sonst kuerzt er "Rekordbox" ab. */
+#tree .treenode.root:has(.rbqueue) .tsectoggle, #tree .treenode.root:has(.rbopen) .tsectoggle { display:none; }
+#tree .treenode.root .rbqueue:hover { filter:brightness(1.12); }
+/* Rekordbox laeuft: Aenderungen werden vorgemerkt (rbOpenPillHtml()). Punkt am Logo wie im
+   Dock, daneben ruhiger Text; Rot (.tdot) und Blau (.rbqueue) bleiben fuer offene Arbeit. */
+#tree .treenode.root .rbopen { flex:none; margin:0; color:var(--dim); font-size:11.5px; font-weight:500; line-height:17px; }
+#tree .treenode.root .ticon { position:relative; }
+#tree .treenode.root .rbdot { position:absolute; right:-3px; bottom:-3px; width:8px; height:8px; border-radius:50%;
+  background:var(--dc-yellow); box-shadow:0 0 0 2px var(--card); }
+#tree .treenode.root:has(.rbopen) { gap:6px; }
+#tree .treenode.root .rbopen + .rbqueue { margin:0; }
+#tree .tqueued { flex:none; display:inline-flex; color:var(--accent); }
+#tree .tqueued svg { width:12px; height:12px; }
+/* Vorgemerkte Aenderungen im Fenster "Nach Rekordbox schreiben" (rbPlanListHtml()). */
+.rbplan { margin:0 0 12px; }
+.rbplan ul { list-style:none; margin:0 0 8px; padding:0; max-height:190px; overflow-y:auto; border:1px solid var(--line); border-radius:8px; }
+.rbplan li { display:flex; align-items:center; gap:8px; padding:4px 6px 4px 11px; font-size:13px; }
+.rbplan li + li { border-top:1px solid var(--line); }
+.rbplan-t { flex:1; min-width:0; overflow-wrap:anywhere; }
+.rbplan-t em { display:block; font-style:normal; font-size:12px; color:var(--fake); }
 .scantabs { display:flex; width:100%; margin:4px 0 6px; }
 .scantabs .lsbtn { flex:1 1 0; justify-content:center; white-space:nowrap; }
 .scantabs .scantabicon { display:inline-flex; margin-right:6px; }
@@ -1975,13 +2107,14 @@ body.overlay-open { overflow:hidden; }
 
 .confirmbtns { display:flex; gap:10px; justify-content:flex-end; margin-top:18px; }
 
-/* Zwei-Optionen-Umschalter im Konverter-Popup (Ziel MP3 320/AIFF) -- gleiche
+/* Zielwahl im Konverter-Popup (bis zu sechs Formate, zwei Reihen) -- gleiche
    Optik wie .layoutswitch (Ansicht Bearbeiten/Player), nur volle Breite im
    Popup statt neben "Einstellungen"; es gibt sonst keine Radio-/Segmented-
    Choice-Optik im Projekt. */
-.convertswitch { display:flex; background:var(--bg); border:1px solid var(--line);
+.convertswitch { display:grid; grid-template-columns:repeat(3, 1fr); background:var(--bg); border:1px solid var(--line);
                  border-radius:9px; padding:3px; gap:2px; margin:14px 0; }
-.csbtn { flex:1; border:none; background:none; color:var(--fg); cursor:pointer;
+.convertinfo { margin:-4px 0 12px; font-size:12px; color:var(--dim); }
+.csbtn { border:none; background:none; color:var(--fg); cursor:pointer;
          border-radius:7px; padding:12px 14px; font-size:14px; font-weight:500;
          text-align:center; }
 .csbtn:hover:not(.on) { background:rgba(127,127,127,.12); }
@@ -2469,6 +2602,11 @@ table.trk :is(th, td).sel input[type=checkbox] { width:15px; height:15px; margin
 .shoprow input[type=color] { width:28px; height:28px; padding:0; border:1px solid var(--line);
   border-radius:6px; background:none; flex:0 0 auto; }
 .shoprow input[type=checkbox] { flex:0 0 auto; }
+.shoprow { border-top:2px solid transparent; border-bottom:2px solid transparent; margin-bottom:4px; }
+.shoprow.dropbefore { border-top-color:var(--accent); }
+.shoprow.dropafter { border-bottom-color:var(--accent); }
+.shopgrip { flex:0 0 auto; display:inline-flex; padding:4px 0; background:none; border:0;
+  color:var(--dim); cursor:grab; }
 
 /* Designfarbe (Einstellungen -> Darstellung), gleiche Optik wie die
    Icon/Farbwahl in askPlaylistProps() (.stylerow/.swatch). */
@@ -2621,6 +2759,7 @@ button.view.on span { color:var(--accent); }
                         border-radius:6px; cursor:pointer; color:var(--fg);
                         font-size:13.5px; font-family:inherit; }
 .rowmore-menu button:hover { background:rgba(127,127,127,.14); }
+.rowmore-menu button:disabled { opacity:.4; cursor:not-allowed; background:none; }
 .rowmore-menu button svg { flex:none; }
 .rowmore-menu button.ig { color:var(--dim); }
 .rowmore-menu button.corr:hover { background:var(--accent-bg); }
@@ -2656,6 +2795,7 @@ button.view.on span { color:var(--accent); }
 .tiptip p { margin:0; }
 /* Statistik-Balken: mehrere Zeilen "Aktion: Anzahl". */
 .tiptip.wide { max-width:380px; }
+.tiptip.side::after { display:none; }
 .tiptip.below::after { top:auto; bottom:100%; border-top-color:transparent; border-bottom-color:var(--fg); }
 
 /* ── Tracklisten als Karten-Zeilen (Vorbild: Playlist-Generator, .genslot) ──
@@ -3207,12 +3347,16 @@ body[data-gen] #plUndo, body[data-gen] #plRedo { display:none !important; }
 .genpane { display:flex; flex-direction:column; gap:12px; margin-bottom:16px; }
 .genpane[hidden] { display:none; }
 .genpane svg { flex:0 0 auto; }
-.gentools { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+/* Klebt in beide Richtungen: ueber dem Player-Balken (72px), solange ihr Platz
+   weiter unten liegt, und oben, sobald man in die Slots scrollt. */
+.gentools { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 10px;
+            position:sticky; top:1rem; bottom:84px; z-index:4;
+            background:var(--card); border:1px solid var(--line); border-radius:10px;
+            box-shadow:0 2px 10px rgba(0,0,0,.12); }
 .genspacer { flex:1 1 auto; }
-.gencover { color:var(--dim); font-size:12.5px; }
 .gendim { color:var(--dim); }
-.genlbl { font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
-          color:var(--dim); }
+/* Beschriftungen in normaler Schreibung, keine Grossbuchstaben (Nutzervorgabe). */
+.genlbl { font-size:12px; font-weight:500; color:var(--dim); }
 .genempty { padding:48px 16px; text-align:center; color:var(--dim); border:1px dashed var(--line);
             border-radius:10px; }
 .genempty-icon svg { width:32px; height:32px; }
@@ -3220,8 +3364,8 @@ body[data-gen] #plUndo, body[data-gen] #plRedo { display:none !important; }
 
 .gensettings { background:var(--card); border:1px solid var(--line); border-radius:10px; }
 .genhead { display:flex; align-items:center; gap:8px; width:100%; padding:10px 14px;
-           background:none; border:none; color:var(--dim); cursor:pointer; font-size:12px;
-           font-weight:700; letter-spacing:.06em; text-transform:uppercase; }
+           background:none; border:none; color:var(--fg); cursor:pointer; font-size:13px;
+           font-weight:600; }
 .genhead .twist { margin-left:auto; }
 /* Filter nebeneinander, Beschriftung ueber dem Feld. */
 .genfilters { display:flex; flex-wrap:wrap; align-items:flex-start; gap:12px 18px; padding:4px 14px 12px; }
@@ -3239,6 +3383,7 @@ select.geninput { appearance:none; -webkit-appearance:none; background-image:var
                   background-repeat:no-repeat; background-position:right 10px center;
                   background-size:13px; padding-right:30px; }
 .gennum { width:92px; -moz-appearance:textfield; }
+.genminutes { width:76px; }
 .gennum::-webkit-inner-spin-button, .gennum::-webkit-outer-spin-button { -webkit-appearance:none; margin:0; }
 /* Liederpool: Suchfeld wie die Suchleiste (Autovervollstaendigung ueber
    .searchwrap/.ac-list), daneben der Knopf fuer die erweiterte Suche. */
@@ -3262,13 +3407,18 @@ select.geninput { appearance:none; -webkit-appearance:none; background-image:var
 .genseg button.on { background:var(--accent); color:var(--on-accent); }
 .genmove { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:10px 14px;
            border-top:1px solid var(--line); }
-.genfill { margin-left:auto; color:var(--dim); font-variant-numeric:tabular-nums; }
-.genfill b { color:var(--accent); font-size:15px; }
-.genplaytime { display:inline-flex; align-items:center; gap:6px; color:var(--dim);
-               font-variant-numeric:tabular-nums; white-space:nowrap; }
-.genplaytime svg { width:15px; height:15px; }
-.genplaytime span:last-child { color:var(--fg); }
+/* Kennzahlen des Sets als Kaestchen (genTileHtml()). */
+.gentiles { margin-left:auto; display:flex; flex-wrap:wrap; gap:8px; }
+.genplaytime { display:flex; flex-wrap:wrap; gap:8px; }
 .genplaytime.loading { opacity:.55; }
+.gentile { display:flex; flex-direction:column; gap:1px; min-width:74px; padding:5px 11px; box-sizing:border-box;
+           border:1px solid var(--line); border-radius:8px; background:var(--bg); white-space:nowrap; }
+.gentile-l { font-size:11px; color:var(--dim); }
+.gentile-v { font-size:15px; font-weight:650; font-variant-numeric:tabular-nums; }
+.gentile.main { border-color:var(--accent); background:var(--accent-bg); }
+.genfill { color:var(--dim); }
+.genfill b { color:var(--accent); }
+.gengatehint { font-size:12px; }
 /* Uebergaenge: neutral wie die uebrigen Abschnitte, nur durch eine Linie
    abgesetzt -- keine eigene Signalfarbe mehr. */
 /* Uebergaenge und Stimmung als eigene Abschnitte: Titel links oben, darunter
@@ -3276,8 +3426,7 @@ select.geninput { appearance:none; -webkit-appearance:none; background-image:var
    Suche). Neutral, nur durch eine Linie abgesetzt. */
 .gengates { margin:0 14px; padding:12px 0; border-top:1px solid var(--line); }
 .gengates .genfilters { padding:0; }
-.gensection { font-size:12px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
-              color:var(--fg); margin-bottom:10px; }
+.gensection { font-size:13px; font-weight:600; color:var(--fg); margin-bottom:10px; }
 .gensel { width:auto; min-width:110px; }
 .genhalfseg { height:34px; min-width:150px; }
 .genhalfseg button.on[data-act="half-on"] { background:var(--accent); color:var(--on-accent); }
@@ -3299,8 +3448,7 @@ select.geninput { appearance:none; -webkit-appearance:none; background-image:var
             margin-top:10px; }
 .genknob { position:relative; display:flex; flex-direction:column; align-items:center; gap:2px;
            cursor:ns-resize; user-select:none; touch-action:none; padding:4px 0; }
-.genknob-name { font-size:11px; font-weight:700; letter-spacing:.05em; text-transform:uppercase;
-                color:var(--dim); }
+.genknob-name { font-size:12px; font-weight:600; color:var(--dim); }
 .genknob-state { font-size:11.5px; color:var(--dim); }
 .genknob.active .genknob-name, .genknob.active .genknob-state { color:var(--accent); }
 .genknob.active.neg .genknob-name, .genknob.active.neg .genknob-state { color:var(--dc-crimson); }
@@ -3384,6 +3532,8 @@ canvas.wave.genwave { flex:1 1 220px; min-width:120px; height:40px; border-radiu
            padding:2px 9px; border-radius:6px; border:1px solid var(--dc-red); color:var(--dc-red);
            background:var(--dc-red-bg); font-size:11.5px; font-weight:600; }
 .genconf svg { width:13px; height:13px; }
+/* Sprung beim Harmonic Mixing: gewollt, deshalb kein Rot. */
+.genconf.genjump { border-color:var(--line); color:var(--accent); background:transparent; }
 .genaddslot { align-self:flex-start; }
 
 /* ── Spektrogramm-Overlay (ffmpeg-PNG, Achsen und Cutoff-Linie im Client) ── */
@@ -3735,6 +3885,19 @@ canvas.dj-zoom { height:220px; cursor:grab; }
 .dj-rbbtn { display:inline-flex; align-items:center; justify-content:center; gap:4px; min-width:0; height:34px; padding:0 4px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); font:inherit; font-size:11px; cursor:pointer; white-space:nowrap; }
 .dj-rbbtn:hover { background:color-mix(in srgb, var(--fg) 8%, var(--card)); }
 .dj-rbbtn svg { width:13px; height:13px; flex:none; }
+/* Wegen Rekordbox gesperrt (rbLockAttr()): ueberall dasselbe Schloss. Beschriftete Knoepfe
+   tragen es statt ihres Symbols, Menueeintraege rechts, Icon-Knoepfe unten in der Ecke. */
+[data-rblock][aria-disabled="true"], [data-rblock][aria-disabled="true"]:hover { cursor:not-allowed; color:var(--dim); }
+[data-rblock][aria-disabled="true"]::before { content:""; flex:none; width:14px; height:14px; background:var(--susp);
+  -webkit-mask:var(--lock-mask) center / contain no-repeat; mask:var(--lock-mask) center / contain no-repeat; }
+:is(.dj-rbbtn, button.act)[data-rblock][aria-disabled="true"], :is(.dj-rbbtn, button.act)[data-rblock][aria-disabled="true"]:hover {
+  border:1px dashed var(--line); background:transparent; }
+:is(.dj-rbbtn, button.act)[data-rblock][aria-disabled="true"] > :is(svg, .btnicon) { display:none; }
+.rowmore-menu button[data-rblock][aria-disabled="true"], .rowmore-menu button[data-rblock][aria-disabled="true"]:hover { background:none; color:var(--dim); }
+.rowmore-menu button[data-rblock][aria-disabled="true"]::before { order:9; margin-left:auto; }
+.iconbtn[data-rblock][aria-disabled="true"], .iconbtn[data-rblock][aria-disabled="true"]:hover { position:relative; background:none; color:var(--dim); }
+.iconbtn[data-rblock][aria-disabled="true"] > svg { opacity:.5; }
+.iconbtn[data-rblock][aria-disabled="true"]::before { position:absolute; right:0; bottom:0; width:12px; height:12px; z-index:1; }
 .dj-colorpop { position:absolute; left:8px; right:8px; z-index:5; display:grid; grid-template-columns:repeat(9, minmax(0, 34px)); justify-content:center; gap:5px; padding:8px; background:var(--card); border:1px solid var(--line); border-radius:8px; box-shadow:0 4px 14px rgba(0,0,0,.2); }
 .dj-colorpop.hot { grid-template-columns:repeat(8, minmax(0, 34px)); }
 .dj-swatch { aspect-ratio:1; min-width:0; padding:0; border:none; border-radius:50%; cursor:pointer; }
@@ -3960,6 +4123,8 @@ mark.rpcut { font-size:11px; padding:0 4px; }
 .rrsum { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .rrterm { display:inline-block; font-size:12px; padding:1px 6px; margin-right:3px; border-radius:4px;
   background:color-mix(in srgb, var(--fg) 8%, transparent); }
+.rrname { font-weight:600; margin-right:8px; }
+.rrmore { font-size:12px; color:var(--dim); margin:0 3px; }
 .rrsum .rrarrow { margin:0 6px 0 3px; }
 .rrremove { color:var(--fake); font-size:12px; }
 .rrempty { color:var(--dim); font-style:italic; font-size:12px; }
@@ -3974,7 +4139,7 @@ mark.rpcut { font-size:11px; padding:0 4px; }
 .rreditor .rrgroup { grid-template-columns:64px minmax(0,1fr); }
 .rrline { display:grid; grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr) 32px; gap:8px; align-items:center; }
 .rrarrow { text-align:center; color:var(--dim); }
-.rrline input[type=text] { background:var(--card); color:var(--fg); border:1px solid var(--line);
+.rrline input[type=text], .rrtitle { background:var(--card); color:var(--fg); border:1px solid var(--line);
   border-radius:7px; padding:7px 9px; font:inherit; font-size:14px; min-width:0; }
 .rrex { font-size:12px; display:flex; flex-direction:column; gap:3px; }
 .rrex .dim, .rrex.dim { color:var(--dim); }
@@ -4060,3 +4225,11 @@ mark.rpcut { font-size:11px; padding:0 4px; }
   .bsp-tab.g, .bsp-tab.r { transform:translateY(66px); }
   .bsp-sheen { opacity:0; }
 }
+
+/* Einstellungen: Vorschau unter "Kommentar-Feld" */
+.setcmprev { padding:10px 0 8px; display:flex; flex-direction:column; gap:5px; font-size:13px; }
+.setcmprev .cmhead, .setcmprev .cmfacts, .setcmprev .cmold { color:var(--dim); }
+.setcmprev .cmfacts { line-height:1.5; }
+.setcmprev .cmerr { color:var(--fake); }
+.cmex { display:grid; grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr); gap:8px; align-items:baseline; }
+.cmex > span, .cmex > b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; }

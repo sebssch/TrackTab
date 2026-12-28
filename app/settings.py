@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from . import ableton as ableton_mod
+from . import commentfield as commentfield_mod
 from . import config as cfgmod
 from . import rename as rename_mod
 
@@ -48,13 +49,22 @@ GROUPS = [
             {"key": "library_paths", "type": "folderlist", "label": "Ordner",
              "help": "Über den Knopf einen oder mehrere Ordner auswählen. "
                      "~ steht für dein Benutzerverzeichnis."},
+            {"key": "watch_library", "type": "bool", "width": "full", "break": True,
+             "label": "Ordner automatisch überwachen",
+             "help": "Neue Dateien in den Ordnern werden gemeldet, auch solche, die "
+                     "bei geschlossenem TrackTab hinzugekommen sind."},
+            # Eintrag mit "/" = genau dieser Ordner, sonst jeder Ordner dieses
+            # Namens (scanner._exclusions()).
+            {"key": "exclude_dirs", "type": "folderlist", "label": "Ordner überspringen",
+             "names": True, "allow_empty": True,
+             "help": "Gewählte Ordner werden samt Unterordnern nicht durchsucht. "
+                     "Ein reiner Name (z. B. „Ableton“) überspringt jeden Ordner, "
+                     "der so heißt."},
             {"key": "extensions", "type": "list", "label": "Dateiendungen", "break": True, "width": "half",
              "help": "Komma-getrennt. Empfehlung: .mp3, .m4a, .flac, .wav, .aiff — "
                      "ALAC/AAC werden im .m4a-Container automatisch anhand des "
                      "Codecs unterschieden. .aac (Rohdaten ohne Container) nur "
                      "bei Bedarf ergänzen, kommt selten vor."},
-            {"key": "exclude_dirs", "type": "list", "label": "Ordner überspringen", "width": "half",
-             "help": "Ordnernamen, die nicht durchsucht werden."},
             {"key": "min_duration_s", "type": "number", "label": "Mindestdauer", "break": True, "width": "half",
              "unit": "s", "min": 0, "max": 600, "step": 1,
              "help": "Kürzere Dateien werden nicht beurteilt."},
@@ -66,18 +76,12 @@ GROUPS = [
                      "Scan). Ein kleinerer Wert lässt den Mac während des Scans "
                      "flüssiger bedienbar, der Scan dauert dafür länger. Gilt ab "
                      "dem nächsten Scan, ohne neu scannen zu müssen."},
-            {"key": "watch_library", "type": "bool", "width": "full", "break": True,
-             "label": "Neue Dateien in den Ordnern erkennen",
-             "help": "macOS meldet neue Dateien in den Ordnern (z. B. Käufe aus "
-                     "iTunes oder von Hand hineingelegte Tracks), auch solche, die "
-                     "gespeichert wurden, während TrackTab geschlossen war. Gemessen "
-                     "wird dabei nichts, ohne Wirkung auf die Geschwindigkeit."},
             {"key": "orphan_cleanup", "type": "button", "label": "Verwaiste Ordner",
              "icon": "trash", "after": "library_paths"},
         ],
     },
     {
-        "id": "display", "title": "Darstellung",
+        "id": "display", "title": "Sprache & Schrift",
         "fields": [
             {"key": "ui_language", "type": "select", "label": "Sprache",
              "options": [{"value": "auto", "label": "Automatisch (Browser)"},
@@ -92,26 +96,17 @@ GROUPS = [
                          {"value": "azerty", "label": "AZERTY"}],
              "help": "Für die Tastenkürzel der DJ-Ansicht (Loops, Sprünge, Cues). "
                      "„Automatisch“ leitet das Layout aus der Sprache ab."},
-            {"key": "theme", "type": "select", "label": "Farbschema",
-             "options": [{"value": "auto", "label": "Automatisch (System)"},
-                         {"value": "light", "label": "Hell"},
-                         {"value": "dark", "label": "Dunkel"}],
-             "help": "„Automatisch“ folgt der Systemeinstellung des Rechners."},
-            {"key": "waveform_style", "type": "select",
-             "label": "Waveform-Farbe in Bearbeiten und Player",
-             "options": [{"value": "standard", "label": "Standard (grau)"},
-                         {"value": "rgb", "label": "RGB"},
-                         {"value": "3band", "label": "3-Band"}],
-             "help": "Die Waveform erzeugt TrackTab hier immer selbst, auch für "
-                     "Tracks in Rekordbox. Beim ersten Öffnen eines Tracks dauert "
-                     "die Farbe rund eine Sekunde, danach ist sie gespeichert."},
             {"key": "font_size", "type": "select", "label": "Schriftgröße",
              "options": [{"value": "klein", "label": "Klein"},
                          {"value": "mittel", "label": "Mittel"},
                          {"value": "gross", "label": "Groß"}],
              "help": "Wirkt sofort auf die gesamte Oberfläche."},
+        ],
+    },
+    {
+        "id": "design", "title": "Design",
+        "fields": [
             {"key": "accent_color", "type": "color", "label": "Designfarbe",
-             "break": True, "width": "full",
              "options": [
                  {"value": "red", "label": "Rot"},
                  {"value": "orange", "label": "Orange"},
@@ -129,7 +124,25 @@ GROUPS = [
              "help": "Akzentfarbe für aktive Knöpfe, den Player-Fortschritt und "
                      "Ähnliches. Wirkt sofort auf die gesamte Oberfläche. "
                      "Dieselbe Palette wie Merklisten und Playlisten."},
-            {"key": "pin_filter_bar", "type": "bool", "break": True,
+            {"key": "theme", "type": "select", "label": "Farbschema",
+             "options": [{"value": "auto", "label": "Automatisch (System)"},
+                         {"value": "light", "label": "Hell"},
+                         {"value": "dark", "label": "Dunkel"}],
+             "help": "„Automatisch“ folgt der Systemeinstellung des Rechners."},
+            {"key": "waveform_style", "type": "select",
+             "label": "Waveform-Farbe in Bearbeiten und Player",
+             "options": [{"value": "standard", "label": "Standard (grau)"},
+                         {"value": "rgb", "label": "RGB"},
+                         {"value": "3band", "label": "3-Band"}],
+             "help": "Die Waveform erzeugt TrackTab hier immer selbst, auch für "
+                     "Tracks in Rekordbox. Beim ersten Öffnen eines Tracks dauert "
+                     "die Farbe rund eine Sekunde, danach ist sie gespeichert."},
+        ],
+    },
+    {
+        "id": "behavior", "title": "Verhalten",
+        "fields": [
+            {"key": "pin_filter_bar", "type": "bool",
              "label": "Filterleiste anheften",
              "help": "Hält Listen, Status, Suche und die Sammelaktionen beim "
                      "Scrollen am oberen Fensterrand fest. Je nach "
@@ -187,49 +200,34 @@ GROUPS = [
     {
         "id": "bpmkey", "title": "Analyse: BPM, Tonart, Genre & Stimmung",
         "fields": [
-            {"key": "measure_bpm", "type": "bool", "width": "half", "reload": True,
-             "requires": "bpmkey",
-             "label": "BPM messen",
-             "help": "Aus = das Tempo wird nirgends gemessen (Knöpfe, Scan, "
-                     "Einzelprüfungen)."},
-            {"key": "measure_key", "type": "bool", "width": "half", "reload": True,
-             "requires": "bpmkey",
-             "label": "Tonart messen",
-             "help": "Aus = die Tonart wird nirgends gemessen. Sind BPM und "
-                     "Tonart beide aus, verschwindet die BPM-/Tonart-Analyse."},
-            {"key": "measure_genre", "type": "bool", "width": "half", "reload": True,
-             "requires": "genremood",
-             "label": "Genre-Vorschläge",
-             "help": "Aus = keine Stil-Vorschläge im Genre-Feld. Bereits "
-                     "gemessene Tracks bleiben, wie sie sind."},
-            {"key": "measure_mood", "type": "bool", "width": "half", "reload": True,
-             "requires": "genremood",
-             "label": "Stimmung & Energie",
-             "help": "Aus = weder Stimmungen noch Energie werden übernommen. "
-                     "Sind Genre und Stimmung beide aus, verschwindet die "
-                     "Genre-/Stimmungs-Analyse."},
-            {"key": "bpmkey_auto_drops", "type": "bool", "width": "half", "break": True,
-             "requires": ["bpmkey", "on:measure_bpm|measure_key"],
-             "label": "Einzelprüfungen: BPM & Tonart automatisch",
-             "help": "Neu hinzugefügte Dateien der Einzelprüfungen werden "
-                     "sofort auf Tempo und Tonart analysiert und beschrieben."},
-            {"key": "genremood_auto_drops", "type": "bool", "width": "half",
-             "requires": ["genremood", "on:measure_genre|measure_mood"],
-             "label": "Einzelprüfungen: Genre & Stimmung automatisch",
-             "help": "Danach auch Stil, Stimmung und Energie (in die Datei nur "
-                     "nach den Abschnitten unten)."},
             {"key": "bpmkey_max_minutes", "type": "number", "width": "half",
              "requires": "analysis",
-             "break": True,
              "label": "Längere Dateien überspringen", "unit": "min",
              "min": 1, "max": 600, "step": 1,
-             "help": "Dateien über dieser Länge (z. B. DJ-Mixe) werden von "
-                     "keiner der beiden Analysen gemessen."},
+             "help": "Dateien über dieser Länge (z. B. DJ-Mixe) werden nicht "
+                     "gemessen. Gilt für alle Analysen auf dieser Seite."},
         ],
     },
     {
-        "id": "bpmkey_key", "parent": "bpmkey", "title": "Tonart-Feld",
+        "id": "bpmkey_key", "parent": "bpmkey", "title": "Tonart",
         "fields": [
+            {"key": "measure_key", "type": "bool", "width": "half", "reload": True,
+             "requires": "bpmkey",
+             "label": "Tonart messen",
+             "help": "Aus = die Tonart wird nirgends gemessen (Knöpfe, Scan, "
+                     "Einzelprüfungen)."},
+            {"key": "bpmkey_write_key", "type": "select", "width": "half",
+             "requires": ["bpmkey", "on:measure_key"],
+             "label": "In Tonart-Feld schreiben",
+             "options": [{"value": "yes", "label": "Ja"},
+                         {"value": "if_empty", "label": "Ja, nur wenn leer"},
+                         {"value": "no", "label": "Nein"}],
+             "help": "Tag „Initial Key“ (TKEY). „Nur wenn leer“ lässt eine "
+                     "vorhandene Tonart stehen, „Ja“ überschreibt sie."},
+            {"key": "key_auto_drops", "type": "bool", "width": "half",
+             "requires": ["bpmkey", "on:measure_key"],
+             "label": "Tonart automatisch messen",
+             "help": "Misst neue Dateien in den Einzelprüfungen sofort."},
             {"key": "key_notation", "type": "select", "label": "Tonart-Schreibweise",
              "width": "half",
              "options": [{"value": "camelot", "label": "Camelot (8A)"},
@@ -242,20 +240,16 @@ GROUPS = [
                      "und beim Übertrag nach Rekordbox. Beim Einlesen werden "
                      "alle drei Schreibweisen erkannt. Die Farben der "
                      "Tonart-Bubbles folgen immer dem Camelot-Rad."},
-            {"key": "bpmkey_write_key", "type": "select", "width": "half",
-             "requires": ["bpmkey", "on:measure_key"],
-             "break": True,
-             "label": "In Tonart-Feld schreiben",
-             "options": [{"value": "yes", "label": "Ja"},
-                         {"value": "if_empty", "label": "Ja, nur wenn leer"},
-                         {"value": "no", "label": "Nein"}],
-             "help": "Tag „Initial Key“ (TKEY). „Nur wenn leer“ lässt eine "
-                     "vorhandene Tonart stehen, „Ja“ überschreibt sie."},
         ],
     },
     {
-        "id": "bpmkey_bpm", "parent": "bpmkey", "title": "BPM-Feld",
+        "id": "bpmkey_bpm", "parent": "bpmkey", "title": "BPM",
         "fields": [
+            {"key": "measure_bpm", "type": "bool", "width": "half", "reload": True,
+             "requires": "bpmkey",
+             "label": "BPM messen",
+             "help": "Aus = das Tempo wird nirgends gemessen (Knöpfe, Scan, "
+                     "Einzelprüfungen)."},
             {"key": "bpmkey_write_bpm", "type": "select", "width": "half",
              "requires": ["bpmkey", "on:measure_bpm"],
              "label": "In BPM-Feld schreiben",
@@ -264,56 +258,40 @@ GROUPS = [
                          {"value": "no", "label": "Nein"}],
              "help": "Wird als ganze Zahl gespeichert. „Nur wenn leer“ lässt "
                      "einen vorhandenen Wert stehen, „Ja“ überschreibt ihn."},
+            {"key": "bpm_auto_drops", "type": "bool", "width": "half",
+             "requires": ["bpmkey", "on:measure_bpm"],
+             "label": "BPM automatisch messen",
+             "help": "Misst neue Dateien in den Einzelprüfungen sofort."},
         ],
     },
     {
-        "id": "bpmkey_comment", "parent": "bpmkey", "title": "Kommentar-Feld",
-        "note": "Ein gemeinsamer Eintrag für beide Analysen, z. B. „8A - 128 "
-                "- E7“. Jede Analyse ergänzt die Werte, die sie misst; die "
-                "übrigen kommen aus der Datei bzw. der letzten Analyse. Ein "
-                "früherer eigener Eintrag wird ersetzt, nie doppelt geschrieben.",
+        "id": "bpmkey_genre", "parent": "bpmkey", "title": "Genre",
         "fields": [
-            {"key": "bpmkey_comment_content", "type": "select", "width": "half",
-             "requires": ["analysis", "on:measure_key|measure_mood"],
-             "label": "In Kommentar-Feld schreiben",
-             "options": [{"value": "none", "label": "Nichts"},
-                         {"value": "key", "label": "Tonart (10A)",
-                          "requires": "on:measure_key"},
-                         {"value": "key_bpm", "label": "Tonart und Tempo (10A - 126)",
-                          "requires": ["on:measure_key", "on:measure_bpm"]},
-                         {"value": "key_bpm_energy", "label": "Tonart, Tempo und Energie (10A - 126 - E7)",
-                          "requires": ["on:measure_key", "on:measure_bpm", "on:measure_mood"]},
-                         {"value": "key_energy", "label": "Tonart und Energie (10A - E7)",
-                          "requires": ["on:measure_key", "on:measure_mood"]},
-                         {"value": "energy", "label": "Nur Energie (E7)",
-                          "requires": "on:measure_mood"}],
-             "help": "Die Tonart folgt der Schreibweise unter „Tonart-Feld“, z. B. „1m - 126“ "
-                     "bei Open Key. Energie (1–10) stammt aus der Genre-/Stimmungs-Analyse."},
-            {"key": "bpmkey_comment_existing", "type": "select", "width": "half",
-             "requires": ["analysis", "on:measure_key|measure_mood"],
-             "label": "Vorhandener Kommentar",
-             "show_if": {"key": "bpmkey_comment_content", "not_value": "none"},
-             "options": [{"value": "if_empty", "label": "Nur wenn leer"},
-                         {"value": "overwrite", "label": "Überschreiben"},
-                         {"value": "prepend", "label": "Voranstellen (Eintrag - Kommentar)"},
-                         {"value": "append", "label": "Anhängen (Kommentar - Eintrag)"},
-                         {"value": "complete", "label": "Fehlendes ergänzen"}],
-             "help": "Ein früherer eigener Eintrag zählt als leer bzw. wird "
-                     "beim Voranstellen oder Anhängen ersetzt. „Fehlendes ergänzen“ "
-                     "lässt vorhandene Werte stehen und fügt nur die fehlenden "
-                     "Teile nach dem gewählten Schema an, z. B. aus „8A - 128“ "
-                     "wird „8A - 128 - E7“."},
-        ],
-    },
-    {
-        "id": "bpmkey_genremood", "parent": "bpmkey", "title": "Genre & Stimmung",
-        "fields": [
+            {"key": "measure_genre", "type": "bool", "width": "half", "reload": True,
+             "requires": "genremood",
+             "label": "Genre messen",
+             "help": "Liefert Vorschläge im Genre-Feld des Tags-Dialogs, in die "
+                     "Datei schreibt TrackTab sie nie von selbst. Aus = keine "
+                     "Vorschläge. Bereits gemessene Tracks bleiben, wie sie sind."},
             {"key": "genremood_min_percent", "type": "number", "width": "half",
              "requires": ["genremood", "on:measure_genre"],
              "label": "Genre-Vorschläge ab", "unit": "%",
              "min": 1, "max": 90, "step": 1,
              "help": "Schwächere Treffer werden nicht vorgeschlagen. Es "
                      "erscheinen höchstens fünf Vorschläge."},
+            {"key": "genre_auto_drops", "type": "bool", "width": "half",
+             "requires": ["genremood", "on:measure_genre"],
+             "label": "Genre automatisch messen",
+             "help": "Misst neue Dateien in den Einzelprüfungen sofort."},
+        ],
+    },
+    {
+        "id": "bpmkey_mood", "parent": "bpmkey", "title": "Stimmung & Energie",
+        "fields": [
+            {"key": "measure_mood", "type": "bool", "width": "half", "reload": True,
+             "requires": "genremood",
+             "label": "Stimmung & Energie messen",
+             "help": "Aus = weder Stimmungen noch Energie werden übernommen."},
             # Ohne requires: eigene Tags und Stimmungen von Hand brauchen keine Analyse.
             {"key": "genremood_write_mood", "type": "select", "width": "half",
              "label": "Stimmung & eigene Tags in die Datei schreiben",
@@ -327,6 +305,10 @@ GROUPS = [
                      "stehen. Änderungen von Hand im Tags-Dialog werden immer geschrieben. "
                      "Beim Hinzufügen einer Datei liest TrackTab das Feld ein (bekannte "
                      "Stimmungen als Stimmung, alles andere als eigener Tag)."},
+            {"key": "mood_auto_drops", "type": "bool", "width": "half",
+             "requires": ["genremood", "on:measure_mood"],
+             "label": "Stimmung & Energie automatisch messen",
+             "help": "Misst neue Dateien in den Einzelprüfungen sofort."},
         ],
     },
     {
@@ -377,96 +359,110 @@ GROUPS = [
         ],
     },
     {
-        "id": "tagclean", "title": "Titel-Bereinigung: Webseiten & Promo-Reste",
-        "note": "Nach Änderungen hier die Auffälligkeiten neu prüfen lassen (Scan-Dialog → „Auffälligkeiten neu prüfen“ bzw. „./run.command recheck-tags“).",
+        "id": "commentfield", "title": "Kommentar-Feld",
+        "note_help": True,
+        "note": "TrackTab schreibt Tonart, Tempo, Energie und andere Werte nach einem festen "
+                "Muster in den Kommentar. Geschrieben wird, was da ist; kommt ein Wert später "
+                "dazu, wird er ergänzt.",
         "fields": [
-            {"key": "tagclean_web", "type": "bool", "width": "full", "break": True,
-             "label": "Webseiten & Promo-Reste",
-             "help": "Entfernt Webadressen (http://…, www.…, name.com), Promo-Wörter in Klammern (z. B. „[Promo]“, „(Beatport)“) und „Downloaded from …“. Die Wörter und Domain-Endungen stehen in den Listen darunter."},
-            {"key": "tagclean_web_words", "type": "list", "width": "half", "break": True,
-             "label": "Promo-Wörter in Klammern",
-             "help": "Steht eines davon allein in (…) oder […], wird die Klammer entfernt, z. B. „Titel [Promo]“. Groß/Klein egal."},
-            {"key": "tagclean_web_tlds", "type": "list", "width": "half", "break": False,
-             "label": "Domain-Endungen",
-             "help": "„name.com“, „site.ru“ gilt als Webadresse, wenn die Endung hier steht."},
+            {"key": "comment_pattern", "type": "text", "label": "Muster", "allow_empty": True,
+             "placeholder": commentfield_mod.DEFAULT_PATTERN,
+             "help": "Leer = TrackTab schreibt keinen Kommentar.\n"
+                     "## Platzhalter\n"
+                     + "\n".join("• {" + k + "} = " + label
+                                 for k, label in commentfield_mod.PLACEHOLDERS)
+                     + "\n## Regeln\n"
+                       "• Zwischen zwei Platzhaltern steht ein Trennzeichen, z. B. „ - “, „ | “ "
+                       "oder „, “. Ein Platzhalter ohne Wert entfällt samt Trennzeichen.\n"
+                       "• {comment} setzt eigenen Text ein, z. B. „Purchased at Beatport“. Ohne "
+                       "{comment} bleiben Tracks mit eigenem Text unverändert.\n"
+                       "• „Energy 7“ stammt von Mixed In Key und hat eine andere Skala. Es "
+                       "entfällt, außer das Muster enthält {energy_mik}.\n"
+                       "• Die Tonart folgt der Schreibweise unter „BPM, Tonart und Genre“.\n"
+                       "## Beispiel\n"
+                       "> 8A - 128 - E7 - Purchased at Beatport"},
+            {"key": "comment_mode", "type": "select", "width": "half",
+             "label": "Vorhandene Werte",
+             "options": [{"value": "keep", "label": "Behalten"},
+                         {"value": "update", "label": "Aktualisieren"}],
+             "help": "Behalten: Was im Kommentar steht, bleibt, nur Fehlendes kommt dazu. "
+                     "Aktualisieren: Tonart, Tempo und die übrigen Werte folgen den Tag-Feldern."},
+            {"key": "comment_auto", "type": "bool", "width": "half",
+             "label": "Automatisch schreiben",
+             "help": "Nach einer Analyse, und beim Scan, wenn zu einem Eintrag von TrackTab ein "
+                     "Wert dazukommt. Ausgeschaltet schreibt TrackTab nur über die Liste "
+                     "„Auffälligkeiten“."},
+            {"key": "comment_markers", "type": "list", "width": "half", "break": True,
+             "allow_empty": True, "label": "Markierungen",
+             "help": "Komma-getrennt. Diese Kommentare bleiben unberührt. Die Zahl der Striche, "
+                     "Leerzeichen und Groß-/Kleinschreibung zählen nicht."},
+            {"key": "comment_skip_genres", "type": "list", "width": "half",
+             "allow_empty": True, "label": "Genres ohne Eintrag",
+             "help": "Komma-getrennt, z. B. Mixtape."},
         ],
     },
     {
-        "id": "tagclean_video", "title": "Titel-Bereinigung: Unerwünschte Begriffe",
+        "id": "convert", "title": "Format konvertieren",
+        "note": "Diese Zielformate stehen im Dialog „Format konvertieren“ zur Wahl, "
+                 "immer in der höchsten Qualitätsstufe. Hochgerechnet wird nie: "
+                 "Verlustfreie Ziele gibt es nur aus verlustfreien Dateien.",
+        "note_help": True,
         "fields": [
-            {"key": "tagclean_video", "type": "bool", "width": "full", "break": True,
-             "label": "Unerwünschte Begriffe in Klammern",
-             "help": "Entfernt Zusätze aus Web-Uploads: „(Official Video)“, „[HD]“, „(Free Download)“, „(Out Now)“ und Endungen wie „- Official Audio“. Nicht im Kommentar."},
-            {"key": "tagclean_video_remove", "type": "list", "width": "half", "break": True,
-             "label": "Zu löschende Begriffe",
-             "help": "Eine Klammer (…) oder […] wird entfernt, wenn sie nur aus diesen Wörtern besteht, z. B. „(Official Video)“ oder „[HD]“. „free“, „music“, „out“ und „now“ dürfen dabei stehen („(Free Download)“), reichen allein aber nicht: „(Free)“ bleibt."},
+            {"key": "convert_mp3_320", "type": "bool", "width": "half", "label": "MP3 320 kbit/s"},
+            {"key": "convert_aac_256", "type": "bool", "width": "half", "label": "AAC 256 kbit/s"},
+            {"key": "convert_aiff", "type": "bool", "width": "half", "label": "AIFF"},
+            {"key": "convert_wav", "type": "bool", "width": "half", "label": "WAV"},
+            {"key": "convert_flac", "type": "bool", "width": "half", "label": "FLAC",
+             "help": "Music.app kann kein FLAC."},
+            {"key": "convert_alac", "type": "bool", "width": "half", "label": "ALAC (Apple Lossless)"},
         ],
     },
     {
-        "id": "tagclean_spaces", "title": "Titel-Bereinigung: Unterstriche & Leerzeichen",
+        "id": "tagclean", "title": "Weitere Titel-Prüfungen",
+        "note_help": True,
+        "note": "Prüfungen, die mehr als Suchen und Ersetzen brauchen. Alles andere steht oben als Ersetzungsregel.",
         "fields": [
             {"key": "tagclean_spaces", "type": "bool", "width": "full", "break": True,
-             "label": "Unterstriche & Leerzeichen",
-             "help": "Ersetzt Unterstriche („Daft_Punk__Get_Lucky“ → „Daft Punk - Get Lucky“), macht mehrfache Leerzeichen zu einem und entfernt Leerzeichen am Rand. Nicht im Kommentar."},
-            {"key": "tagclean_underscore_single", "type": "select", "width": "half", "break": True,
-             "label": "Einzelner Unterstrich wird",
-             "options": [{"value": "space", "label": "Leerzeichen"},
-                         {"value": "hyphen", "label": "Bindestrich (ohne Leerzeichen)"}],
-             "help": "„Daft_Punk“ → „Daft Punk“ bzw. „Daft-Punk“."},
-            {"key": "tagclean_underscore_double", "type": "select", "width": "half", "break": False,
-             "label": "Doppelter Unterstrich wird",
-             "options": [{"value": "dash", "label": "Bindestrich mit Leerzeichen ( - )"},
-                         {"value": "endash", "label": "Halbgeviertstrich ( – )"},
-                         {"value": "pipe", "label": "Senkrechter Strich ( | )"},
-                         {"value": "space", "label": "Leerzeichen"}],
-             "help": "Zwei oder mehr Unterstriche hintereinander trennen meist Interpret und Titel."},
-        ],
-    },
-    {
-        "id": "tagclean_trackno", "title": "Titel-Bereinigung: Tracknummer & Interpret im Titel",
-        "fields": [
+             "label": "Mehrfache Leerzeichen",
+             "help": "Macht mehrere Leerzeichen zu einem und entfernt sie am Rand. Nicht im Kommentar."},
             {"key": "tagwatch_trackno", "type": "bool", "width": "full", "break": True,
              "label": "Tracknummer / Interpret im Titel",
-             "help": "Meldet „01 - Titel“, „1. Titel“ und „Interpret - Titel“ als Auffälligkeit (wird nicht automatisch geändert, die Korrektur steht als Vorschlag im Tags-Dialog)."},
-        ],
-    },
-    {
-        "id": "tagclean_remix", "title": "Titel-Bereinigung: Remix-Schreibweise",
-        "fields": [
+             "help": "Meldet „01 - Titel“, „1. Titel“ und „Interpret - Titel“. Die Korrektur steht als Vorschlag im Tags-Dialog."},
+            {"key": "tagclean_web", "type": "bool", "width": "full", "break": True,
+             "label": "Webadressen",
+             "help": "Entfernt http://…, www.…, name.com und „Downloaded from …“."},
+            {"key": "tagclean_web_tlds", "type": "list", "width": "half", "break": True,
+             "box": "tagclean_web", "requires": ["on:tagclean_web"],
+             "label": "Domain-Endungen",
+             "help": "„name.com“, „site.ru“ gilt als Webadresse, wenn die Endung hier steht."},
             {"key": "tagwatch_remix", "type": "bool", "width": "full", "break": True,
              "label": "Remix-Schreibweise",
-             "help": "Erkennt „(X Remix)“, „[X Remix]“ und „- X Remix“ und meldet Abweichungen von der gewählten Schreibweise; der Vorschlag steht im Tags-Dialog."},
+             "help": "Meldet Remix-Angaben, die von der gewählten Schreibweise abweichen. Der Vorschlag steht im Tags-Dialog."},
             {"key": "tagwatch_remix_style", "type": "select", "width": "half", "break": True,
+             "box": "tagwatch_remix", "requires": ["on:tagwatch_remix"],
              "label": "Remix schreiben als",
              "options": [{"value": "round", "label": "Rund: (X Remix)"},
                          {"value": "square", "label": "Eckig: [X Remix]"},
                          {"value": "dash", "label": "Bindestrich: - X Remix"}]},
             {"key": "tagwatch_remix_words", "type": "list", "width": "half", "break": False,
+             "box": "tagwatch_remix", "requires": ["on:tagwatch_remix"],
              "label": "Wörter, die eine Remix-Angabe kennzeichnen",
              "help": "Ein Zusatz in Klammern oder nach „ - “ gilt als Remix-Angabe, wenn er mit einem dieser Wörter endet, z. B. „(Club Remix)“, „(Radio Edit)“, „- Extended Mix“. „(Live)“ bleibt unberührt. Gesucht wird nur im Titel."},
-        ],
-    },
-    {
-        "id": "tagclean_case", "title": "Titel-Bereinigung: Groß-/Kleinschreibung",
-        "fields": [
             {"key": "tagwatch_case", "type": "bool", "width": "full", "break": True,
              "label": "Nur Groß- oder Kleinbuchstaben",
-             "help": "Meldet Titel und Album, die komplett groß oder komplett klein geschrieben sind. Kann Absicht sein, deshalb standardmäßig aus."},
+             "help": "Meldet Titel und Album, die komplett groß oder komplett klein geschrieben sind."},
             {"key": "tagwatch_case_style", "type": "select", "width": "half", "break": True,
+             "box": "tagwatch_case", "requires": ["on:tagwatch_case"],
              "label": "Vorschlag in",
              "options": [{"value": "title", "label": "Jedes Wort groß"},
                          {"value": "sentence", "label": "Nur erstes Wort groß"},
                          {"value": "upper", "label": "GROSSBUCHSTABEN"},
                          {"value": "lower", "label": "kleinbuchstaben"}]},
-        ],
-    },
-    {
-        "id": "tagclean_quotes", "title": "Titel-Bereinigung: Anführungszeichen",
-        "fields": [
             {"key": "tagwatch_quotes", "type": "bool", "width": "full", "break": True,
-             "label": "Typografische Anführungszeichen",
-             "help": "„Typografisch“ = gebogen (’ ‘ “ ” „), „gerade“ = einfach (' \"). Meldet Zeichen, die nicht zur gewählten Form passen. Standardmäßig aus."},
+             "label": "Anführungszeichen und Apostrophe",
+             "help": "Meldet Zeichen, die nicht zur gewählten Form passen."},
             {"key": "tagwatch_quotes_style", "type": "select", "width": "half", "break": True,
+             "box": "tagwatch_quotes", "requires": ["on:tagwatch_quotes"],
              "label": "Anführungszeichen schreiben als",
              "options": [{"value": "straight", "label": "Gerade: don't, \"Titel\""},
                          {"value": "typographic", "label": "Typografisch: don’t, “Titel”"}]},
@@ -474,6 +470,7 @@ GROUPS = [
     },
     {
         "id": "analysis", "title": "Analyse",
+        "note_help": True,
         "note": "Nach Änderungen hier muss neu gemessen werden (Scan erzwingen).",
         "fields": [
             {"key": "max_analysis_s", "type": "number", "label": "Analysierte Länge",
@@ -493,6 +490,7 @@ GROUPS = [
     },
     {
         "id": "classes", "parent": "analysis", "title": "Klassifikation (MP3)",
+        "note_help": True,
         "note": "Wirkt sofort — die Neubewertung braucht keine neue Messung.",
         "fields": [
             {"key": "class_320_khz", "type": "number", "label": "ab Klasse 320",
@@ -511,6 +509,7 @@ GROUPS = [
     },
     {
         "id": "classes_aac", "parent": "analysis", "title": "Klassifikation (AAC)",
+        "note_help": True,
         "note": "Wirkt sofort. Vorgabewerte an Apples Encoder (wie Music.app) "
                 "gemessen — nachmessen mit ./run.command calibrate.",
         "fields": [
@@ -524,6 +523,7 @@ GROUPS = [
     },
     {
         "id": "classes_lossless", "parent": "analysis", "title": "Klassifikation (verlustfrei)",
+        "note_help": True,
         "note": "Gilt für ALAC/FLAC/WAV/AIFF. Ohne deklarierte Bitrate zählt "
                 "hier nur, ob und wo eine harte Encoder-Kante liegt.",
         "fields": [
@@ -540,8 +540,9 @@ GROUPS = [
     },
     {
         "id": "loudness", "title": "Lautheit",
+        "note_help": True,
         "note": "Reiner Hinweis, kein Verdikt — Lautheit hängt von Genre und "
-                "Erscheinungsjahr ab. Nach Änderungen hier den Report neu erzeugen.",
+                "Erscheinungsjahr ab. Änderungen gelten sofort nach dem Speichern.",
         "fields": [
             {"key": "loudness_ref_low_lufs", "type": "number",
              "label": "Club-Referenz ab (leise)", "unit": "LUFS",
@@ -750,6 +751,7 @@ GROUPS = [
                      "Warnung mit der Wahl, trotzdem hinzuzufügen."},
             {"key": "rekordbox_min_cutoff_khz", "type": "number", "unit": "kHz",
              "requires": ["rekordbox", "on:rekordbox_quality_check"],
+             "box": "rekordbox_quality_check",
              "min": 0, "max": 22, "step": 0.5, "label": "Mindest-Cutoff",
              "help": "Tracks mit gemessenem Cutoff darunter lösen die Warnung aus."},
             {"key": "rekordbox_mytags", "type": "bool", "break": True, "width": "half",
@@ -758,11 +760,11 @@ GROUPS = [
              "help": "Setzt beim Hinzufügen zu einer Rekordbox-Playlist die "
                      "erkannten Stimmungen und eigenen Tags jedes Tracks als "
                      "Rekordbox-„My Tag“ — auch bei Tracks, die schon in der "
-                     "Playlist stehen. Die Spalte rechts gehört dann TrackTab: "
+                     "Playlist stehen. Die Spalte darunter gehört dann TrackTab: "
                      "dort nicht mehr zutreffende Tags werden entfernt, die "
                      "übrigen My-Tag-Spalten bleiben unberührt."},
             {"key": "rekordbox_mytag_category", "type": "text", "width": "half",
-             "requires": ["rekordbox", "on:rekordbox_mytags"],
+             "requires": ["rekordbox", "on:rekordbox_mytags"], "box": "rekordbox_mytags",
              "label": "My-Tag-Spalte",
              "placeholder": "TrackTab",
              "help": "Name einer My-Tag-Spalte in Rekordbox. Rekordbox hat "
@@ -778,19 +780,24 @@ GROUPS = [
              "help": "Für „Stems generieren“ → „Speichern“. Cues = Hot Cues, "
                      "Memory Cues und Loops des Haupttracks. Nur wenn der "
                      "Haupttrack in Rekordbox steht und Stem und Haupttrack "
-                     "dasselbe Format haben (MP3 → MP3, WAV/AIFF/FLAC → AIFF). "
-                     "Aus einem AAC-Track (.m4a) entsteht ein MP3-Stem, "
-                     "dessen Beatgrid nicht passen würde – er wird nicht "
-                     "übernommen. Beatgrid, BPM und Tonart kommen immer vom "
+                     "dasselbe Format haben. Das ist nur bei Ogg, Opus und WMA "
+                     "nicht so: dort entsteht ein MP3-Stem, dessen Beatgrid "
+                     "nicht passen würde. Beatgrid, BPM und Tonart kommen immer vom "
                      "Haupttrack."},
             {"key": "rekordbox_backup_folder", "type": "button", "danger": False,
              "icon": "folder", "label": "Rekordbox-Backup-Ordner öffnen",
              "help": "Bevor TrackTab die Rekordbox-Datenbank öffnet, legt es dort "
-                     "eine Kopie der master.db ab (es bleiben die letzten 3 und je "
-                     "eine der letzten 5 Tage). Bei "
+                     "eine Kopie der master.db ab. Es bleiben die letzten 3 und je "
+                     "eine der letzten 3 Tage, wie bei der TrackTab-Datenbank. Bei "
                      "Problemen mit Rekordbox lässt sich daraus der vorige Stand "
                      "zurückholen."},
         ],
+    },
+    {
+        # Ohne eigene Felder: Plaene, Backups und Knoepfe baut renderFullBackup() (backup.js),
+        # gespeichert wird je Plan ueber save_backup_plan().
+        "id": "fullbackup", "title": "Komplettes Backup",
+        "fields": [],
     },
 ]
 
@@ -824,6 +831,7 @@ def describe() -> dict:
     migrate_issues_column_view()
     migrate_standard_column_views()
     migrate_status_column()
+    migrate_standard_rules()
     defaults = current(_defaults_cfg())
     detected = media.find_audio_editor()
     detected_mik = media.find_mixed_in_key()
@@ -870,8 +878,8 @@ def describe() -> dict:
             "cue_palettes": rekordbox.cue_palettes(),
             # Kein UI-Feld (kein Setting zum Editieren, nur Anzeige im
             # Backup-Block) -- deshalb hier separat statt ueber _FIELDS/current().
-            "backup_keep": int(cfgmod.load().get("backup_keep", 10)),
-            "backup_keep_days": int(cfgmod.load().get("backup_keep_days", 7)),
+            "backup_keep": int(cfgmod.load().get("backup_keep", 3)),
+            "backup_keep_days": int(cfgmod.load().get("backup_keep_days", 3)),
             "browsers": media.browser_apps(),
             "rekordboxes": media.list_rekordbox_apps(),
             "miks": media.list_mixed_in_key_apps(),
@@ -885,6 +893,7 @@ def describe() -> dict:
             "column_views": cfgmod.load().get("column_views", []),
             "generator_curves": cfgmod.load().get("generator_curves", []),
             "replace_rules": cfgmod.load().get("replace_rules", []),
+            "standard_rules": cfgmod.standard_replace_rules(),
             "column_view_assign": cfgmod.load().get("column_view_assign", {}),
             "column_view_default": cfgmod.load().get("column_view_default", ""),
             "column_view_music_default": cfgmod.load().get("column_view_music_default", ""),
@@ -903,6 +912,7 @@ def _defaults_cfg() -> dict:
     # leer, statt den Einstellungs-Dialog mit einer Ausnahme zu sperren.
     cfg.update({k: v for k, v in cfgmod._read_yaml(cfgmod.config_path()).items()
                 if v is not None})
+    cfgmod.split_auto_drops(cfg)
     cfgmod._normalize_cutoff_classes(cfg)
     return cfg
 
@@ -972,8 +982,16 @@ def validate(incoming: dict) -> dict:
     _check_descending(clean, ("aac_class_256_khz", "aac_class_192_khz",
                                "aac_class_128_khz"))
 
+    targets = [k for k in _FIELDS if k.startswith("convert_")]
+    if any(k in clean for k in targets):
+        cfg = cfgmod.load()
+        if not any(clean.get(k, cfg.get(k)) for k in targets):
+            raise ValueError("Format konvertieren: mindestens ein Zielformat auswählen")
+
     if "rename_pattern" in clean:
         clean["rename_pattern"] = rename_mod.validate_pattern(clean["rename_pattern"])
+    if "comment_pattern" in clean:
+        clean["comment_pattern"] = commentfield_mod.validate_pattern(clean["comment_pattern"])
 
     if clean.get("external_daw_template"):
         template = Path(clean["external_daw_template"]).expanduser()
@@ -1048,18 +1066,23 @@ def save(incoming: dict) -> dict:
     clean = validate(incoming)
 
     stored = _read_local()
+    cfgmod.split_auto_drops(stored)
 
     all_class_keys = {k for keys in _LADDER_KEYS.values() for k in keys}
     classes = {k: v for k, v in clean.items() if k in all_class_keys}
     plain = {k: v for k, v in clean.items() if k not in all_class_keys}
     stored.update(plain)
     # Alte Schluessel aus der Zeit vor der gemeinsamen Analyse-Gruppe: das
-    # Laengenlimit gilt jetzt fuer beide Analysen (bpmkey_max_minutes), die
-    # Energie ist Teil der Kommentar-Auswahl. Sobald diese neu gespeichert
-    # wird, darf config._migrate_energy_comment() sie nicht mehr umdeuten.
+    # Laengenlimit gilt jetzt fuer beide Analysen (bpmkey_max_minutes).
     stored.pop("genremood_max_minutes", None)
-    if "bpmkey_comment_content" in clean:
-        stored.pop("genremood_write_energy", None)
+    # Alte Kommentar-Auswahl: mit dem ersten Speichern der neuen Felder abgeloest. Was
+    # dabei nicht mitkam, wird aus dem geltenden (uebersetzten) Stand uebernommen.
+    if clean.keys() & {"comment_pattern", "comment_mode"}:
+        live = cfgmod.load()
+        for key in ("comment_pattern", "comment_mode"):
+            stored.setdefault(key, live[key])
+        for key in cfgmod.OLD_COMMENT_KEYS:
+            stored.pop(key, None)
     if "waveform_style" in clean:
         stored.pop("rekordbox_waveform_style", None)
 
@@ -1197,6 +1220,73 @@ def _write_local(values: dict) -> None:
     cfgmod.reload()
 
 
+def validate_backup_plan(item: dict) -> dict:
+    """Ein Backup-Plan aus dem Dialog, ohne id und folder (die setzt der Server)."""
+    name = " ".join(str(item.get("name") or "").split())
+    if not name or len(name) > 60:
+        raise ValueError("Der Plan braucht einen Namen mit höchstens 60 Zeichen.")
+    interval = str(item.get("interval") or "")
+    if interval not in ("off", "daily", "weekly", "monthly"):
+        raise ValueError("Unbekannter Rhythmus.")
+    try:
+        keep = int(item.get("keep"))
+    except (TypeError, ValueError):
+        keep = 0
+    if not 1 <= keep <= 50:
+        raise ValueError("Aufbewahren: 1 bis 50 Stände.")
+    return {"name": name, "interval": interval, "keep": keep,
+            **{k: bool(item.get(k)) for k in ("rekordbox", "music", "training")}}
+
+
+def _write_backup_plans(plans: list[dict]) -> None:
+    with _LOCAL_LOCK:
+        stored = {k: v for k, v in _read_local().items() if k not in cfgmod.LEGACY_BACKUP_KEYS}
+        _dump_local({**stored, "fullbackup_plans": plans})
+    cfgmod.reload()
+
+
+def save_backup_plan(plan: dict) -> None:
+    """Einen Plan anlegen oder ersetzen (nach id). Immer nur dieser eine: ein zweites
+    Fenster mit altem Stand ueberschreibt so keinen anderen."""
+    with _LOCAL_LOCK:
+        plans = list(cfgmod.load().get("fullbackup_plans") or [])
+        if any(str(p.get("name")).casefold() == plan["name"].casefold() and p.get("id") != plan["id"] for p in plans):
+            raise ValueError(f"Einen Plan namens „{plan['name']}“ gibt es schon.")
+        at = next((n for n, p in enumerate(plans) if p.get("id") == plan["id"]), None)
+        if at is None:
+            plans.append(plan)
+        else:
+            plans[at] = plan
+        _write_backup_plans(plans)
+
+
+def delete_backup_plan(plan_id: str) -> None:
+    with _LOCAL_LOCK:
+        _write_backup_plans([p for p in cfgmod.load().get("fullbackup_plans") or []
+                             if p.get("id") != plan_id])
+
+
+# Gehoeren zu diesem Mac und wandern beim Einlesen eines Backups nicht mit.
+MACHINE_KEYS = ("db_path", "report_path", "csv_path", "m3u_path", "stats_path", "logs_path",
+                "backup_path", "fullbackup_plans", "fullbackup_folder")
+
+
+@_locked
+def import_local(values: dict, merge: bool = False) -> None:
+    """Einstellungen aus einem Backup uebernehmen (migrate.new_settings()): ersetzt
+    config.local.yaml bis auf MACHINE_KEYS, der bisherige Stand bleibt als
+    config.local.yaml.vor-umzug-<zeit> liegen. merge=True aendert nur 'values'."""
+    path = cfgmod.local_config_path()
+    stored = _read_local()
+    if path.exists() and not merge:
+        cfgmod.atomic_write_text(
+            path.with_name(f"{path.name}.vor-umzug-{time.strftime('%Y%m%d-%H%M%S')}"),
+            path.read_text("utf-8"))
+    keep = stored if merge else {k: v for k, v in stored.items() if k in MACHINE_KEYS}
+    _dump_local({**values, **keep} if not merge else {**keep, **values})
+    cfgmod.reload()
+
+
 def _clean_keys(values) -> list[str]:
     """Spalten-Keys entdoppeln und leere verwerfen. Unbekannte Keys werden
     hier NICHT geprueft, das macht app.js beim Laden gegen OPTIONAL_COLUMNS --
@@ -1329,7 +1419,7 @@ def save_generator_curves(items: list) -> list[dict]:
     return clean
 
 
-MAX_REPLACE_RULES = 200
+MAX_REPLACE_RULES = 250
 # Felder, in denen eine Regel suchen darf (Textfelder des Tags-Dialogs). Eine Regel
 # haelt eine Liste davon ('fields'); alte Regeln mit einem einzelnen 'field'
 # ("all" = alle) werden beim Pruefen umgewandelt.
@@ -1342,9 +1432,10 @@ REPLACE_RULE_FIELDS = REPLACE_TEXT_FIELDS + ("user_tags",)
 def validate_replace_rules(items: list) -> list[dict]:
     """Ersetzungsregeln pruefen: Suchbegriffe (Syntax wie im Dialog, siehe
     parseReplaceTerms() in app.js -- hier nur Text), mindestens ein Feld aus
-    REPLACE_RULE_FIELDS, Ersatztext (darf leer sein = Treffer entfernen) und
-    die Optionen 'case'/'accents' (beachten). Weitere Optionen: hier und in
-    REPLACE_OPTIONS (replace.js) ergaenzen. Zeilen ohne Suchbegriff fallen
+    REPLACE_RULE_FIELDS, Ersatztext (darf leer sein = Treffer entfernen), ein
+    freiwilliger Titel 'name' (leer = die Oberflaeche zeigt die Suchbegriffe) und
+    die Optionen 'case'/'accents' (beachten) und 'bracket' (nur ganze Zusaetze).
+    Weitere Optionen: hier und in replaceOptionDefs() (replace.js) ergaenzen. Zeilen ohne Suchbegriff fallen
     still heraus (frisch angelegte, nie ausgefuellte Zeilen). Neue Regeln
     bekommen eine zufaellige Kennung -- an ihr haengt die Auffaelligkeit
     'rule:<id>' samt den dort ignorierten Tracks, sie darf nie wieder vergeben
@@ -1356,7 +1447,7 @@ def validate_replace_rules(items: list) -> list[dict]:
     for item in items:
         if not isinstance(item, dict):
             continue
-        terms = str(item.get("terms") or "").strip()[:500]
+        terms = str(item.get("terms") or "").strip()[:2000]
         if not terms:
             continue
         raw = item.get("fields")
@@ -1376,10 +1467,12 @@ def validate_replace_rules(items: list) -> list[dict]:
         if not rid or rid in ids:
             rid = "r" + uuid.uuid4().hex[:8]
         ids.add(rid)
-        clean.append({"id": rid, "on": item.get("on", True) is not False, "terms": terms,
+        name = " ".join(str(item.get("name") or "").split())[:80]
+        clean.append({"id": rid, "name": name, "on": item.get("on", True) is not False, "terms": terms,
                       "fields": fields, "replace": replace,
                       "case": bool(item.get("case", False)),
-                      "accents": bool(item.get("accents", False))})
+                      "accents": bool(item.get("accents", False)),
+                      "bracket": bool(item.get("bracket", False))})
         if len(clean) > MAX_REPLACE_RULES:
             raise ValueError(f"Höchstens {MAX_REPLACE_RULES} Regeln.")
     return clean
@@ -1441,8 +1534,59 @@ def save_default_search_filter(add=None, remove=None, replace=None) -> list[str]
 def save_replace_rules(items: list) -> list[dict]:
     """Die Liste der Ersetzungsregeln am Stueck ersetzen (wie save_generator_curves)."""
     clean = validate_replace_rules(items)
-    _write_local({"replace_rules": clean})
+    # Merker: die Liste enthaelt die Standardregeln oder der Nutzer hat sie geloescht
+    # -- migrate_standard_rules() fuegt sie dann nie wieder ein.
+    _write_local({"replace_rules": clean, "replace_rules_std": 1})
     return clean
+
+
+def migrate_standard_rules() -> None:
+    """Einmalig: die frueher fest eingebauten Pruefungen (Promo-Woerter, unerwuenschte
+    Begriffe, Unterstriche) als Standardregeln vor die eigenen Regeln setzen, mit den
+    bisherigen Schaltern und Wortlisten des Nutzers. Ohne eigene Regeln und ohne
+    geaenderte Werte gilt config.defaults(), dann wird nur der Merker geschrieben: ohne
+    ihn gaelte ein spaeter abgeschaltetes tagclean_web/tagclean_spaces als alter Stand
+    und schaltete die Regeln mit ab."""
+    stored = _read_local()
+    if stored.get("replace_rules_std"):
+        return
+    own = stored.get("replace_rules")
+    cfg = cfgmod.load()
+    rules = {r["id"]: r for r in cfgmod.standard_replace_rules()}
+
+    def words(key: str) -> list[str]:
+        raw = cfg.get(key)
+        return [f'"{w}"' if "," in w else w for w in _clean_list(raw)] if isinstance(raw, list) else []
+
+    if cfg.get("tagclean_web") is False:
+        rules["std_promo"]["on"] = False
+    if words("tagclean_web_words"):
+        rules["std_promo"]["terms"] = ", ".join(words("tagclean_web_words"))
+    if cfg.get("tagclean_video") is False:
+        rules["std_video"]["on"] = False
+    video = words("tagclean_video_remove")
+    if video:
+        # free/music/out/now galten neben einem Listenwort als Fuellwoerter.
+        low = {w.lower() for w in video}
+        extra = [f"{a} {b}" for a, b in (("music", "video"), ("free", "download"), ("free", "dl"))
+                 if b in low]
+        rules["std_video"]["terms"] = ", ".join([*video, *extra, "out now"])
+    if cfg.get("tagclean_spaces") is False:
+        rules["std_underscore"]["on"] = rules["std_underscore2"]["on"] = False
+    if cfg.get("tagclean_underscore_single") == "hyphen":
+        rules["std_underscore"]["replace"] = "-"
+    double = {"endash": " \u2013 ", "pipe": " | ", "space": " "}.get(cfg.get("tagclean_underscore_double"))
+    if double:
+        rules["std_underscore2"]["replace"] = double
+
+    std = list(rules.values())
+    if not isinstance(own, list):
+        if std == cfgmod.standard_replace_rules():
+            _write_local({"replace_rules_std": 1})
+            return
+        own = []
+    have = {r.get("id") for r in own if isinstance(r, dict)}
+    save_replace_rules([*(r for r in std if r["id"] not in have), *own])
 
 
 def stale_rule_codes(old: list, new: list) -> list[str]:
@@ -1838,6 +1982,7 @@ def reset(group_id: str | None = None) -> dict:
     if group is None and group_id != "shops":
         raise ValueError("Unbekannte Gruppe")
     stored = _read_local()
+    cfgmod.split_auto_drops(stored)
     if group_id == "shops":
         stored.pop("shops", None)
         _dump_local(stored)
@@ -1846,6 +1991,9 @@ def reset(group_id: str | None = None) -> dict:
     if isinstance(stored_ladders, list):
         stored_ladders = {"mp3": stored_ladders}   # alte flache Form vor diesem Feature
         stored["cutoff_classes"] = stored_ladders
+    if group_id == "commentfield":
+        for key in cfgmod.OLD_COMMENT_KEYS:          # sonst kaeme die alte Auswahl zurueck
+            stored.pop(key, None)
     for field in group["fields"]:
         stored.pop(field["key"], None)
         for ladder, class_keys in _LADDER_KEYS.items():

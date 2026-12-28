@@ -18,18 +18,18 @@ Wähle einen der drei Wege — die fertige App ist der einfachste Einstieg, ganz
 
 Beim ersten Start ist die Bibliothek noch leer. Öffne unter dem Zahnrad-Symbol die [Einstellungen](manual.de.md#einstellungen) und lege mindestens fest:
 
-- **Bibliothek** — deine Musikordner (Gruppe „Bibliothek").
+- **Bibliothek** — deine Musikordner (Seite „Bibliothek“).
 ![Musikordner](docs/quickstart/02-1-quick-start-bibliothek-ordner.png)
 
 
-- **Externe Programme** — falls du Music.app und/oder Rekordbox nutzt: hier auswählen, damit TrackTab beide abgleichen und Buttons dafür anzeigen kann. Nutzt du Music.app, aktiviere dort zusätzlich „Medienordner automatisch verwalten" und „Beim Hinzufügen zur Mediathek Dateien in den Medienordner kopieren". Kopiert Music.app eine neue Datei dorthin, führt TrackTab den Track unter der Kopie und legt das Original in den Papierkorb (Details im [Handbuch](manual.de.md#einstellungen)).
-![Externe Programme](docs/quickstart/02-2-quick-start-externe-programme.png)
+- **Music.app und Rekordbox** — falls du sie nutzt: Wähle das Programm links unter „Verbindungen“ auf der Seite **Music.app** bzw. **Rekordbox** aus, damit TrackTab damit abgleichen und die passenden Listen und Knöpfe anzeigen kann. Nutzt du Music.app, aktiviere zusätzlich in Music.app selbst (Einstellungen → Dateien) „Medienordner automatisch verwalten“ und „Beim Hinzufügen zur Mediathek Dateien in den Medienordner kopieren“. Kopiert Music.app eine neue Datei dorthin, führt TrackTab den Track unter der Kopie und legt das Original in den Papierkorb (Details im [Handbuch](manual.de.md#einstellungen)).
+![Music.app und Rekordbox](docs/quickstart/02-2-quick-start-externe-programme.png)
 
 ## 3. Verdikt, Lautheit etc. anpassen oder Standard belassen
 
-Die Analyse-Schwellwerte (Cutoff-/Klassengrenzen, LUFS-Referenzbereich) sind ab Werk sinnvoll kalibriert — für den Einstieg reicht es, sie unangetastet zu lassen. Wer will, passt sie in den Gruppen **Analyse** und **Lautheit** an; siehe [Ist die Bitrate korrekt?](manual.de.md#ist-die-bitrate-korrekt) und [Lautheit der Tracks](manual.de.md#lautheit-der-tracks). Änderungen hier wirken erst nach einem vollständigen Scan (Tab „Vollständig“).
+Die Analyse-Schwellwerte (Cutoff-/Klassengrenzen, LUFS-Referenzbereich) sind ab Werk sinnvoll kalibriert — für den Einstieg reicht es, sie unangetastet zu lassen. Wer will, passt sie in den Einstellungen auf der Seite **Qualitätsprüfung** an; siehe [Ist die Bitrate korrekt?](manual.de.md#ist-die-bitrate-korrekt) und [Lautheit der Tracks](manual.de.md#lautheit-der-tracks). Neue Klassengrenzen und Lautheitswerte gelten sofort nach dem Speichern. Nur die Messwerte in der Gruppe **Analyse** wirken auf schon geprüfte Tracks erst nach einem vollständigen Scan (Tab „Vollständig“).
 
-![Analyse-Einstellungen](docs/quickstart/03-quick-start-analyse.png)
+![Einstellungen zur Qualitätsprüfung](docs/quickstart/03-quick-start-analyse.png)
 
 ## 4. Bibliothek scannen
 

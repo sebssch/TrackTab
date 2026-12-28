@@ -18,18 +18,18 @@ Choose one of the three ways — the ready-made app is the easiest start, entire
 
 On first start the library is still empty. Under the gear icon, open the [settings](manual.md#settings) and set at least:
 
-- **Library** — your music folders (group “Library”).
+- **Library** — your music folders (page “Library”).
 ![Library folders](docs/quickstart/02-1-quick-start-bibliothek-ordner.png)
 
 
-- **External programs** — if you use Music.app and/or Rekordbox: choose them here so that TrackTab can sync with both and show buttons for them. If you use Music.app, additionally enable there “Keep Music Media folder organized” and “Copy files to Music Media folder when adding to library”. If Music.app copies a new file there, TrackTab keeps the track under the copy and moves the original to the Trash (details in the [manual](manual.md#settings)).
-![External programs](docs/quickstart/02-2-quick-start-externe-programme.png)
+- **Music.app and Rekordbox** — if you use them: select the program on the **Music.app** or **Rekordbox** page, on the left under “Connections”, so that TrackTab can sync with it and show the matching lists and buttons. If you use Music.app, also enable in Music.app itself (Settings → Files) “Keep Music Media folder organized” and “Copy files to Music Media folder when adding to library”. If Music.app copies a new file there, TrackTab keeps the track under the copy and moves the original to the Trash (details in the [manual](manual.md#settings)).
+![Music.app and Rekordbox](docs/quickstart/02-2-quick-start-externe-programme.png)
 
 ## 3. Adjust verdict, loudness etc. or keep the defaults
 
-The analysis thresholds (cutoff/class limits, LUFS reference range) are sensibly calibrated out of the box — to get started it is enough to leave them untouched. If you like, adjust them in the groups **Analysis** and **Loudness**; see [Is the bitrate correct?](manual.md#is-the-bitrate-correct) and [Loudness of tracks](manual.md#loudness-of-tracks). Changes here only take effect after a full scan (tab “Full”).
+The analysis thresholds (cutoff/class limits, LUFS reference range) are sensibly calibrated out of the box — to get started it is enough to leave them untouched. If you like, adjust them in the settings on the **Quality check** page; see [Is the bitrate correct?](manual.md#is-the-bitrate-correct) and [Loudness of tracks](manual.md#loudness-of-tracks). New class limits and loudness values apply as soon as you save. Only the measuring values in the **Analysis** group need a full scan (tab “Full”) before they affect tracks that have already been checked.
 
-![Analysis settings](docs/quickstart/03-quick-start-analyse.png)
+![Quality check settings](docs/quickstart/03-quick-start-analyse.png)
 
 ## 4. Scan the library
 

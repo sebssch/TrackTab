@@ -117,13 +117,11 @@ def _decode(path: str) -> tuple[np.ndarray, int, int]:
         capture_output=True, text=True, timeout=60).stdout.strip().split(",")
     rate = int(info[0])
     depth = max([int(v) for v in info[1:] if v.strip().isdigit()] + [0]) or 16
-    out = subprocess.run(
+    mono = media.pipe_pcm(
         [media.ffmpeg_path(), "-v", "error", "-nostdin", "-i", path, "-map", "0:a:0",
          "-af", "aformat=sample_fmts=fltp:channel_layouts=stereo,pan=mono|c0=0.5*c0+0.5*c1",
-         "-f", "f32le", "-"], capture_output=True, timeout=300)
-    if out.returncode != 0 and not out.stdout:
-        raise RuntimeError(out.stderr.decode("utf-8", "replace").strip()[:200])
-    return np.frombuffer(out.stdout, dtype="<f4").astype(np.float64), rate, depth
+         "-f", "f32le", "-"], 300)
+    return mono.astype(np.float64), rate, depth
 
 
 def _biquad(rate: int, cutoff: float, highpass: bool) -> np.ndarray:

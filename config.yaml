@@ -10,7 +10,7 @@ library_paths:
 
 extensions: [".mp3", ".aif", ".aiff", ".m4a", ".aac", ".flac", ".wav"]
 
-exclude_dirs:                  # Verzeichnisnamen, die uebersprungen werden
+exclude_dirs:                  # Ordnername (ueberall) oder Pfad mit "/" (nur dort)
   - ".git"
   - "Ableton"
   - "Logic"
@@ -35,23 +35,46 @@ external_browser: "/Applications/Safari.app"   # Browser fuer die Web-UI, leer =
 # FLAC/WAV/AIFF/ALAC leer. Nur Dateien ausserhalb der library_paths.
 rename_pattern: "{artist}_{title}_{bpm}_{key}_{bitrate}_{year}"
 
-# --- Titel-Bereinigung (Auffaelligkeiten) ---
-# Was "Auffaelligkeiten" in Titel/Interpret/Album/Kommentar sucht.
+# Kommentar-Feld nach Muster, leer = TrackTab schreibt keinen Kommentar.
+# Platzhalter: {key} {bpm} {energy} {energy_mik} {mood} {genre} {year}
+#              {comment} = eigener Text, der schon im Kommentar steht
+# Ein Platzhalter ohne Wert entfaellt samt Trennzeichen. Beispiel:
+# "{key} - {bpm} - {energy} - {comment}" -> "8A - 128 - E7 - Mein Text"
+comment_pattern: ""
+# Weicht ein vorhandener Wert ab: keep (behalten, nur Fehlendes ergaenzen) |
+# update (aus den Tag-Feldern aktualisieren).
+comment_mode: "keep"
+# Nach einer Analyse bzw. beim Scan automatisch schreiben, sonst nur auf Klick.
+comment_auto: true
+# Markierungen: diese Kommentare bleiben unberuehrt (Zahl der Striche, Leerzeichen
+# und Gross-/Kleinschreibung zaehlen nicht). Genres, die keinen Eintrag bekommen.
+comment_markers: ["---", "---MIXTAPE"]
+comment_skip_genres: ["Mixtape"]
+
+# Zielformate, die der Dialog "Format konvertieren" anbietet, mindestens eines.
+# Verlustfreie Ziele gibt es nur aus verlustfreien Dateien (kein Upscaling),
+# Bittiefe und Samplerate bleiben erhalten. Music.app kann kein FLAC.
+convert_mp3_320: true
+convert_aac_256: true
+convert_aiff: true
+convert_wav: true
+convert_flac: true
+convert_alac: false
+
+# --- Titel-Pruefungen (Auffaelligkeiten) ---
+# Was sich nicht als Ersetzungsregel schreiben laesst. Promo-Woerter, "(Official
+# Video)" und Unterstriche sind Standardregeln unter "Ersetzungsregeln"
+# (config.standard_replace_rules()).
 # tagclean_*: sicher, "Auffaelligkeiten beheben" schreibt die Korrektur.
 # tagwatch_*: nur Hinweis, bereinigter Wert als Vorschlag im Tags-Dialog.
-# Nach einer Aenderung "Auffaelligkeiten neu pruefen" (recheck-tags) laufen lassen.
-tagclean_web: true       # Webadressen, "[Promo]", "Downloaded from ..."
-tagclean_video: true     # "(Official Video)", "[HD]", "(Free Download)"
-tagclean_spaces: true    # Unterstriche und Doppelleerzeichen
+tagclean_web: true       # Webadressen, "Downloaded from ..."
+tagclean_spaces: true    # mehrfache Leerzeichen
 tagwatch_trackno: true   # "01 - Titel", "Interpret - Titel" im Titel
 tagwatch_remix: true     # "Titel - X Remix" / "[X Remix]" -> "(X Remix)"
 tagwatch_case: false     # Titel/Album komplett GROSS oder klein
 tagwatch_quotes: false   # typografische Apostrophe/Anfuehrungszeichen
 # Listen (Gross/Klein egal) und Ziel-Schreibweisen -- Vorgaben stehen in config.py:
-# tagclean_web_words / tagclean_web_tlds       Promo-Woerter in Klammern, Domain-Endungen
-# tagclean_video_remove                        Woerter, die eine Klammer als Video-Zusatz kennzeichnen
-# tagclean_underscore_single: space | hyphen    "_" -> Leerzeichen bzw. "-"
-# tagclean_underscore_double: dash | endash | pipe | space   "__" -> " - ", " – ", " | " oder " "
+# tagclean_web_tlds                            Domain-Endungen
 # tagwatch_remix_words, tagwatch_remix_style: round | square | dash
 # tagwatch_case_style: title | sentence | upper | lower
 # tagwatch_quotes_style: straight | typographic
@@ -234,8 +257,11 @@ key_notation: "camelot"
 
 # --- BPM-/Tonart-Analyse (libsonare) ---
 # Die Tonart wird in Feld und Kommentar in der Schreibweise von key_notation
-# geschrieben. Neue Einzelpruefungs-Dateien automatisch analysieren:
-bpmkey_auto_drops: true
+# geschrieben. Neue Einzelpruefungs-Dateien automatisch messen (je Teilanalyse):
+bpm_auto_drops: true
+key_auto_drops: true
+genre_auto_drops: false
+mood_auto_drops: false
 # Welche Teilanalysen laufen (Knoepfe, Scan, Einzelpruefungen):
 # BPM, Tonart, Genre-Vorschlaege, Stimmung & Energie.
 measure_bpm: true
@@ -250,20 +276,9 @@ bpmkey_max_minutes: 10
 bpmkey_write_key: "yes"
 # Dasselbe fuer die BPM im BPM-Feld.
 bpmkey_write_bpm: "yes"
-# Gemeinsamer Kommentar-Eintrag von BPM-/Tonart- und Genre-/Stimmungs-Analyse:
-# none | key ("10A") | key_bpm ("10A - 126") | key_bpm_energy ("10A - 126 - E7")
-# | key_energy ("10A - E7") | energy ("E7").
-bpmkey_comment_content: "none"
-# Bei vorhandenem Kommentar: if_empty | overwrite | prepend (voranstellen) |
-# append (anhaengen) | complete (Fehlendes ergaenzen: vorhandene Werte bleiben,
-# nur fehlende Teile kommen dazu, "8A - 128" -> "8A - 128 - E7").
-bpmkey_comment_existing: "overwrite"
-
 # Genre-Vorschlaege, Stimmung und Energie (app/genremood.py, Essentia-Modelle
 # der MTG, Lizenz CC BY-NC-SA 4.0). Ergebnisse stehen immer in der Datenbank.
 # Laengenlimit und Kommentar teilt sie mit der BPM-/Tonart-Analyse oben.
-# Neue Einzelpruefungs-Dateien automatisch analysieren:
-genremood_auto_drops: false
 # Genre-Vorschlaege unter dieser Wahrscheinlichkeit (Prozent) ausblenden.
 genremood_min_percent: 5
 # Beatgrid der Phrasen-Analyse: auto (Flex nur bei Tempowechsel) | normal | flex.
@@ -310,8 +325,8 @@ stems_genre_acapella: "Acapella"
 stems_genre_instrumental: "Instrumental"
 stems_max_minutes: 15
 # Stem in Rekordbox anlegen: off | no_cues | cues. Nur wenn der Haupttrack dort
-# steht und beide dasselbe Format haben (MP3 -> MP3, verlustfrei -> AIFF); ein
-# AAC-Haupttrack ergibt einen MP3-Stem, dessen Beatgrid nicht passen wuerde.
+# steht und beide dasselbe Format haben. Stems entstehen im Format des
+# Haupttracks; nur Ogg, Opus und WMA werden MP3 und deshalb nicht uebernommen.
 # Beatgrid immer vom Haupttrack, Hot/Memory Cues nur bei "cues".
 stems_rekordbox: "cues"
 
@@ -349,9 +364,16 @@ spectrum_points: 160           # Aufloesung der Miniatur-Spektren im HTML-Report
 # backup_keep_days: zusaetzlich bleibt je das letzte Backup der juengsten N
 # Tage, an denen es eines gibt (0 = aus). Schuetzt aeltere Staende davor, von
 # vielen Sitzungen am selben Tag verdraengt zu werden.
+# Beide Zahlen gelten auch fuer die Sicherungen der Rekordbox-Datenbank
+# (backup/rekordbox/), dort sind es rund 120 MB je Stueck.
 backup_path: "backup"
-backup_keep: 10
-backup_keep_days: 7
+backup_keep: 3
+backup_keep_days: 3
+
+# Komplettes Backup in eigene Ordner (TrackTab, Rekordbox, Musik), zusaetzlich zu
+# den Backups oben. Die Backup-Plaene (Ordner, Umfang, Rhythmus, Anzahl) werden in
+# den Einstellungen angelegt und stehen in config.local.yaml.
+fullbackup_plans: []
 
 # --- Performance ---
 workers: 0                     # parallel gemessene Dateien beim Scan; 0 = alle CPU-Kerne minus 1

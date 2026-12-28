@@ -371,25 +371,24 @@ def build_html(rows, cfg: dict, ignored: set[str] | None = None,
 
     # Gestreamt statt ein Stueck: der ganze Report stand frueher mehrfach
     # gleichzeitig im Speicher.
-    head, rest = _template().split("<!--__META__-->", 1)
-    middle, tail = rest.split("<!--__DATA__-->", 1)
+    head, middle, tail = _template_parts()
     # Atomar: der Server liefert genau diese Datei aus. Ein direkt
     # geschriebener, halb fertiger Stand (Abbruch mitten im Schreiben, oder
     # ein zweiter Prozess liest gerade) waere eine kaputte Oberflaeche.
-    with cfgmod.atomic_open(path, fsync=False) as fh:
+    with cfgmod.atomic_open(path, encoding=None, fsync=False) as fh:
         fh.write(head)
-        fh.write(_json_for_script(meta))
+        fh.write(_json_for_script(meta).encode("utf-8"))
         fh.write(middle)
-        fh.write('{"r":[')
+        fh.write(b'{"r":[')
         baked = _baked_rows(rows, cfg, ignored or set(), corrected or set(), rekordbox or set(),
                             music_added or {}, dup_dismissed or set(), genremood_raw or {})
         sep = ""
         for batch in itertools.batched(baked, 500):
-            fh.write(sep + ",\n".join(batch))
+            fh.write((sep + ",\n".join(batch)).encode("utf-8"))
             sep = ",\n"
         # Die Namenslisten stehen hinter den Zeilen: sie wachsen beim Kodieren.
-        fh.write('],"k":' + _json_for_script(_baked_keys) + ',"g":' + _json_for_script(list(_style_no))
-                 + ',"m":' + _json_for_script(list(_mood_no)) + "}")
+        fh.write(('],"k":' + _json_for_script(_baked_keys) + ',"g":' + _json_for_script(list(_style_no))
+                  + ',"m":' + _json_for_script(list(_mood_no)) + "}").encode("utf-8"))
         fh.write(tail)
     return path
 
@@ -447,7 +446,7 @@ def build_all(conn, cfg: dict, exports: bool = False) -> dict:
 
 
 # Aus diesen Dateien backt _template() den Report zusammen.
-_UI_FILES = ("index.html", "app.css", "app.js", "generator.js", "dj.js", "replace.js", "i18n/de.js", "i18n/en.js",
+_UI_FILES = ("index.html", "app.css", "app.js", "generator.js", "dj.js", "replace.js", "backup.js", "i18n/de.js", "i18n/en.js",
              "lucide-icons.js")
 
 
@@ -482,43 +481,55 @@ def is_stale(cfg: dict) -> bool:
     return False
 
 
-def _template() -> str:
+# Zusammengebaute Seite: (Stand der Quelldateien, (Kopf, Mitte, Ende)).
+_template_cache: tuple[tuple, tuple[bytes, bytes, bytes]] | None = None
+
+
+def _template_parts() -> tuple[bytes, bytes, bytes]:
+    """_template() vor, zwischen und hinter den Platzhaltern fuer Meta und Daten, gemerkt
+    bis sich eine Quelldatei aendert. Frueher entstand die Seite bei jedem Neubau neu, als
+    Text und in mehreren Kopien zu je rund 10 MB (die Emojis darin machen vier Bytes je
+    Zeichen). macOS hebt so grosse freie Bloecke auf: an echtem Material wuchs der Prozess
+    je Neubau um rund 18 MB, bis knapp 500 MB."""
+    global _template_cache
+    ui = cfgmod.webui_dir()
+    stats = [(ui / name).stat() for name in _UI_FILES]
+    stamp = (__version__, str(ui), tuple((s.st_mtime_ns, s.st_size) for s in stats))
+    known = _template_cache
+    if known is None or known[0] != stamp:
+        head, rest = _template().split(b"<!--__META__-->", 1)
+        middle, tail = rest.split(b"<!--__DATA__-->", 1)
+        known = _template_cache = (stamp, (head, middle, tail))
+    return known[1]
+
+
+def _template() -> bytes:
     """
     Baut die Seite aus den Quelldateien in app/webui zusammen.
 
     CSS und JS werden eingebettet statt verlinkt: der Report bleibt damit eine
     einzige Datei, die sich auch ohne laufenden Server oeffnen und weitergeben
-    laesst.
+    laesst. Durchgehend Bytes, siehe _template_parts().
     """
     ui = cfgmod.webui_dir()
-    html = (ui / "index.html").read_text(encoding="utf-8")
-    html = html.replace("<!--__CSS__-->", (ui / "app.css").read_text(encoding="utf-8"))
-    # i18n und das Lucide-Icon-Lexikon VOR app.js einbetten -- app.js liest
-    # I18N_DE/I18N_EN und LUCIDE_ICONS beim Laden aus, muessen also schon
-    # definiert sein.
-    i18n_de = (ui / "i18n" / "de.js").read_text(encoding="utf-8")
-    i18n_en = (ui / "i18n" / "en.js").read_text(encoding="utf-8")
-    lucide_js = (ui / "lucide-icons.js").read_text(encoding="utf-8")
-    app_js = (ui / "app.js").read_text(encoding="utf-8")
-    # Der Playlist-Generator steht in einer eigenen Datei, laeuft aber im
-    # selben <script> NACH app.js: er nutzt dessen Helfer (t(), keyBubble(),
-    # playlistApi(), ...), und app.js ruft seine Funktionen erst bei Bedarf
+    # Alle Skripte laufen in EINEM <script>. i18n und das Lucide-Icon-Lexikon VOR app.js:
+    # app.js liest I18N_DE/I18N_EN und LUCIDE_ICONS beim Laden aus. Danach Playlist-Generator,
+    # DJ-Editor, Suchen & Ersetzen sowie Backup und Umzug: sie nutzen die Helfer von app.js
+    # (t(), keyBubble(), playlistApi(), ...), und app.js ruft ihre Funktionen erst bei Bedarf
     # auf (Funktionsdeklarationen sind im ganzen Skript bekannt).
-    gen_js = (ui / "generator.js").read_text(encoding="utf-8")
-    # Gleiches Prinzip fuer den Editor der DJ-Ansicht.
-    dj_js = (ui / "dj.js").read_text(encoding="utf-8")
-    # Und fuer Suchen & Ersetzen samt Ersetzungsregeln.
-    replace_js = (ui / "replace.js").read_text(encoding="utf-8")
-    html = html.replace("<!--__JS__-->", i18n_de + "\n" + i18n_en + "\n" + lucide_js + "\n"
-                        + app_js + "\n" + gen_js + "\n" + dj_js + "\n" + replace_js)
-    html = html.replace("<!--__VERSION__-->", f"v{__version__}")
+    scripts = ("i18n/de.js", "i18n/en.js", "lucide-icons.js", "app.js", "generator.js", "dj.js",
+               "replace.js", "backup.js")
+    html = (ui / "index.html").read_bytes()
+    html = html.replace(b"<!--__CSS__-->", (ui / "app.css").read_bytes())
+    html = html.replace(b"<!--__JS__-->", b"\n".join((ui / name).read_bytes() for name in scripts))
+    html = html.replace(b"<!--__VERSION__-->", f"v{__version__}".encode("utf-8"))
     # Versionsmarke direkt hinter <head> -- is_stale() liest nur den Anfang
     # der Datei und erkennt daran einen Report aus einer anderen Version.
-    html = html.replace("<head>", f"<head>\n{_version_marker()}\n{_script_policy(html)}", 1)
-    return html
+    mark = f"<head>\n{_version_marker()}\n{_script_policy(html)}".encode("utf-8")
+    return html.replace(b"<head>", mark, 1)
 
 
-def _script_policy(html: str) -> str:
+def _script_policy(html: bytes) -> str:
     """Inhaltsrichtlinie der Seite selbst: ausgefuehrt werden nur die
     eingebetteten Skriptbloecke, erkannt an ihrer Pruefsumme. Ein ueber einen
     Tag, Listennamen oder Online-Vorschlag eingeschleustes <script> oder
@@ -531,8 +542,8 @@ def _script_policy(html: str) -> str:
 
     Folge fuer die Oberflaeche: keine onclick=/onerror=-Attribute im Markup."""
     hashes = []
-    for block in re.findall(r"<script>(.*?)</script>", html, re.S):
-        digest = base64.b64encode(hashlib.sha256(block.encode("utf-8")).digest()).decode("ascii")
+    for block in re.findall(rb"<script>(.*?)</script>", html, re.S):
+        digest = base64.b64encode(hashlib.sha256(block).digest()).decode("ascii")
         hashes.append(f"'sha256-{digest}'")
     return ('<meta http-equiv="Content-Security-Policy" content="'
             f"script-src {' '.join(hashes)}; worker-src 'self'\">")

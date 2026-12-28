@@ -385,13 +385,11 @@
 
 <div id="convertOverlay" class="overlay">
   <div class="confirmbox">
-    <h3 data-i18n="convert.title">Format konvertieren?</h3>
+    <h3><span data-i18n="convert.title">Format konvertieren</span>
+      <button type="button" class="sethelpq" id="convertHelp" data-tip-plain=""></button></h3>
     <div class="confirmfile" id="convertFile"></div>
-    <div class="convertswitch">
-      <button type="button" class="csbtn" id="convertTargetMp3" data-i18n="convert.target_mp3">MP3 320 kbit/s CBR</button>
-      <button type="button" class="csbtn" id="convertTargetAac" data-i18n="convert.target_aac">AAC 256 kbit/s</button>
-      <button type="button" class="csbtn" id="convertTargetAiff" data-i18n="convert.target_aiff">AIFF</button>
-    </div>
+    <div class="convertswitch" id="convertTargets"></div>
+    <p class="convertinfo" id="convertInfo" aria-live="polite"></p>
     <div class="optlist">
       <div class="optrow">
         <div class="opttext">
@@ -404,8 +402,6 @@
           <span class="toggle-track"><span class="toggle-thumb"></span></span></label>
       </div>
     </div>
-    <p class="confirmnote" data-i18n="convert.note">Dateien, bei denen das Ziel eine Qualitätsverbesserung wäre
-      (Upscaling) oder die schon im Zielformat vorliegen, werden übersprungen. Tags und Cover werden übernommen.</p>
     <div id="convertStatus"></div>
     <div class="confirmbtns">
       <button class="act" id="convertNo"><span class="btnicon"><svg viewBox="0 0 24 24" width="15" height="15"
@@ -449,6 +445,16 @@
 <!-- Baum-Auswahl einer fremden Playlist (pickPlaylistFromTree() in app.js):
      Rekordbox-Playlist in den Einstellungen, Ziele im Verknuepfen-Dialog. Steht
      nach #linkOverlay, damit es ueber diesem liegt. -->
+<div id="helpOverlay" class="overlay">
+  <div class="confirmbox helpbox" role="dialog" aria-labelledby="helpTitle">
+    <h3 id="helpTitle"></h3>
+    <div id="helpBody"></div>
+    <div class="confirmbtns">
+      <button class="act" id="helpClose" data-i18n="action.close">Schließen</button>
+    </div>
+  </div>
+</div>
+
 <div id="treePickOverlay" class="overlay">
   <div class="confirmbox settingsbox">
     <h3 id="treePickTitle"></h3>
@@ -481,7 +487,7 @@
 <div id="rbPushOverlay" class="overlay">
   <div class="confirmbox rbpushbox">
     <h3 id="rbPushTitle"></h3>
-    <p class="confirmnote" data-i18n="rbpush.note">Diese Tracks stehen schon in Rekordbox. Angehakte bekommen Beatgrid, Phrasen und Cues aus TrackTab, die übrigen werden nur in die Playlist eingetragen.</p>
+    <p class="confirmnote" data-i18n="rbpush.note">Angehakte Tracks bekommen Beatgrid, Phrasen und Cues aus TrackTab, die übrigen bleiben in Rekordbox, wie sie sind.</p>
     <div class="rbpushtools">
       <button class="act small" id="rbPushAll" data-i18n="rbpush.all">Alle</button>
       <button class="act small" id="rbPushNone" data-i18n="rbpush.none">Keine</button>
@@ -644,6 +650,27 @@
         <button class="act" id="scanOptionsStart"></button>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- Backup einlesen und umziehen (backup.js, openMove()): vier Schritte. -->
+<div id="moveOverlay" class="overlay">
+  <div class="confirmbox scanbox movebox">
+    <h3 data-i18n="mv.title">Backup einlesen und umziehen</h3>
+    <div id="moveSteps" class="layoutswitch scantabs movesteps"></div>
+    <div id="moveBody"></div>
+    <div class="scanfoot"><span id="moveFootLeft"></span><div class="confirmbtns" id="moveFoot"></div></div>
+  </div>
+</div>
+
+<!-- Backup-Plan anlegen/bearbeiten und einmaliges Backup (openBackupPlan(), backup.js). -->
+<div id="planOverlay" class="overlay">
+  <div class="confirmbox planbox" role="dialog" aria-modal="true" aria-labelledby="planTitle">
+    <h3 id="planTitle"></h3>
+    <div id="planBody"></div>
+    <div class="planfoot"><span id="planFootLeft"></span><div class="confirmbtns">
+      <button type="button" class="act" id="planCancel" data-i18n="action.cancel">Abbrechen</button>
+      <button type="button" class="act primary" id="planOk"></button></div></div>
   </div>
 </div>
 
@@ -927,7 +954,8 @@
         <div class="setfield"><label for="tagsYear" data-i18n="field.year">Jahr</label>
           <input type="number" id="tagsYear" min="0" max="2100" step="1"></div>
         <div class="setfield newrow"><label for="tagsBpm" data-i18n="field.bpm">BPM</label>
-          <input type="number" id="tagsBpm" min="0" max="400" step="0.1"></div>
+          <input type="number" id="tagsBpm" min="0" max="400" step="0.1">
+          <button type="button" class="tagsuggest" id="tagsSuggestBpm" hidden></button></div>
         <div class="setfield"><label for="tagsKey" data-i18n="field.key">Tonart</label>
           <input type="text" id="tagsKey" maxlength="12" autocomplete="off"></div>
         <div class="setfield"><label for="tagsCompilation" data-i18n="field.compilation">Sampler</label>

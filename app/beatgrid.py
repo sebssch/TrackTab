@@ -149,20 +149,30 @@ def _decode(path: str) -> tuple:
         for lab, name in (("[m]", "m"), ("[b]", "b"), ("[kk]", "k")):
             cmd += ["-map", lab, "-c:a", "pcm_f32le", "-f", "f32le", str(Path(td) / f"{name}.raw")]
         subprocess.run(cmd, check=True, capture_output=True, timeout=600)
-        # Ein defekter Frame dekodiert zu Werten weit ueber Vollaussteuerung (an echtem
-        # Material 19204 statt 1): unbegrenzt ueberdeckte er alle Anschlaege des Tracks.
-        return (sr, *(np.nan_to_num(np.fromfile(Path(td) / f"{name}.raw", dtype=np.float32), copy=False)
-                      .clip(-_PEAK_MAX, _PEAK_MAX) for name in "mbk"))
+        return sr, *(_limit(media.map_pcm(Path(td) / f"{name}.raw")) for name in "mbk")
+
+
+def _limit(x):
+    """Ein defekter Frame dekodiert zu Werten weit ueber Vollaussteuerung (an echtem
+    Material 19204 statt 1): unbegrenzt ueberdeckte er alle Anschlaege des Tracks.
+    Geschrieben wird nur, wo es noetig ist, der Rest bleibt eingeblendete Datei."""
+    for a in range(0, len(x), 1 << 18):
+        part = x[a:a + (1 << 18)]
+        if not (np.abs(part) <= _PEAK_MAX).all():          # NaN faellt hier auch durch
+            part[:] = np.nan_to_num(part).clip(-_PEAK_MAX, _PEAK_MAX)
+    return x
 
 
 # ---------------------------------------------------------------- onset.rs
 
-def _frames_iter(x, frame: int, hop: int, batch: int = 4096):
+def _frames_iter(x, frame: int, hop: int, batch: int = 512):
     n = (len(x) - frame) // hop + 1
     win = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(frame) / frame)
+    if n < 1:
+        return
+    rows = np.lib.stride_tricks.sliding_window_view(x, frame)[::hop]
     for a in range(0, n, batch):
-        idx = np.arange(a, min(n, a + batch))[:, None] * hop + np.arange(frame)
-        yield np.fft.rfft(x[idx] * win, axis=1)
+        yield np.fft.rfft(rows[a:a + batch] * win, axis=1)
 
 
 def _flux(x, frame: int, hop: int, last_bin: int | None = None):
@@ -228,8 +238,7 @@ class _AttackMap:
         self.sr = sr
         self.step = max(1, int(_ATT_STEP * sr))
         n = len(band) // self.step
-        sq = band[:n * self.step].astype(np.float64) ** 2
-        rms = np.sqrt(sq.reshape(n, self.step).mean(axis=1))
+        rms = np.sqrt(media.row_power(band, self.step))
         rest = band[n * self.step:]
         if len(rest):
             rms = np.append(rms, math.sqrt(float((rest.astype(np.float64) ** 2).mean())))

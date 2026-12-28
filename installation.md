@@ -10,7 +10,7 @@ This guide describes how to set up TrackTab — in three independent variants. Y
 
 The easiest variant: a ready-packaged app, no terminal needed. The requirement is a Mac with an Apple Silicon processor (M1 or newer) — this variant does not run on an Intel Mac; use section 2 or 3 there.
 
-The app runs from the macOS version it was built on; version 2.5.0 needs **macOS 27**. On an older system use section 3.
+The app runs from the macOS version it was built on; version 2.6.0 needs **macOS 27**. On an older system use section 3.
 
 1. Double-click the `.dmg` file — a window opens automatically with the app and a shortcut “Applications”.
 2. Drag `TrackTab.app` onto the “Applications” shortcut.
@@ -23,7 +23,7 @@ The BPM/key analysis is included in the app (libsonare), as is the genre/mood an
 
 Your data (database, settings, backups) lives in `~/Library/Application Support/TrackTab/`, not inside the app. What to do after installing is shown in the [quick start](quickstart.md).
 
-**Updating:** TrackTab reports a new version on GitHub at start-up (can be switched off under Settings → Library and appearance → “Check for updates at startup”). To update, quit TrackTab, open the new `.dmg` and drag `TrackTab.app` into “Applications” as above, replacing the existing app. Your data is kept. macOS may ask for the approval from step 4 again afterwards.
+**Updating:** TrackTab reports a new version on GitHub at start-up (can be switched off under Settings → Appearance and search → “Check for updates at startup”). To update, quit TrackTab, open the new `.dmg` and drag `TrackTab.app` into “Applications” as above, replacing the existing app. Your data is kept. macOS may ask for the approval from step 4 again afterwards.
 
 ---
 
@@ -129,6 +129,8 @@ All commands run via `./run.command <command>`:
 | `backup create` | Create a backup of the analysis data now |
 | `backup list` | Show existing automatic backups |
 | `backup restore <file>` | Restore analysis data from a backup (the current state is backed up first) |
+| `backup full [--plan NAME] [--music]` | Full backup following a backup plan from the settings, optionally with music files. `--plan` is only needed if there are several plans |
+| `backup check <folder>` | Verify a full backup |
 | `autocue-train` | Retrain Auto Cue (see below) |
 | `autocue-eval` | Evaluate Auto Cue models on the review list without training |
 

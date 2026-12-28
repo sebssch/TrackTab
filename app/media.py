@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import io
 import json
+import mmap
 import os
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
 import unicodedata
 import webbrowser
 from functools import lru_cache
@@ -90,9 +93,13 @@ def audio_fingerprint(path: str) -> str:
     """
     try:
         proc = subprocess.run(
-            [ffmpeg_path(), "-v", "error", "-i", path, "-map", "0:a:0",
+            [ffmpeg_path(), "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0",
              "-c", "copy", "-f", "md5", "-"],
-            capture_output=True, timeout=120)
+            # Eigene Gruppe: Strg+C im Terminal beendet den Server nicht immer
+            # (server.serve()), traefe aber sonst dieses ffmpeg, und die Kennung fehlte.
+            # Dann nie mit der Tastatur als Eingabe: macOS haelt eine Hintergrundgruppe
+            # an, sobald sie das Terminal anfasst.
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=120, process_group=0)
     except (OSError, subprocess.SubprocessError, MediaToolMissing):
         return ""
     out = proc.stdout.decode("ascii", "replace").strip()
@@ -206,7 +213,6 @@ def encode_aac(src, dst, kbps: int, *, timeout: float = 600) -> str:
              "-c:a", "aac", "-b:a", f"{int(kbps)}k", str(dst)],
             "ffmpeg konnte die Datei nicht kodieren")
     else:
-        import tempfile
         with tempfile.TemporaryDirectory(prefix="tracktab-aac-") as tmp:
             caf = Path(tmp) / "pcm.caf"
             run([ffmpeg, "-v", "error", "-y", "-nostdin", "-i", str(src),
@@ -221,6 +227,56 @@ def encode_aac(src, dst, kbps: int, *, timeout: float = 600) -> str:
     if not dst.is_file():
         raise EncodeError("Kodierte Datei fehlt")
     return codec
+
+
+def lossless_args(fmt: str, depth: int) -> list[str]:
+    """ffmpeg-Argumente fuer 'aiff', 'wav', 'flac' oder 'alac' (.m4a) mit 16 oder
+    24 Bit. AIFF ist Big-Endian: mit pcm_s16le schreibt ffmpeg eine kaputte Datei."""
+    deep = depth >= 24
+    if fmt == "aiff":
+        return ["-c:a", "pcm_s24be" if deep else "pcm_s16be", "-f", "aiff"]
+    if fmt == "wav":
+        return ["-c:a", "pcm_s24le" if deep else "pcm_s16le", "-f", "wav"]
+    if fmt == "flac":
+        return ["-c:a", "flac", "-compression_level", "8",
+                *(["-sample_fmt", "s32", "-bits_per_raw_sample", "24"] if deep
+                  else ["-sample_fmt", "s16"]), "-f", "flac"]
+    if fmt == "alac":
+        return ["-c:a", "alac",
+                *(["-sample_fmt", "s32p", "-bits_per_raw_sample", "24"] if deep
+                  else ["-sample_fmt", "s16p"]), "-f", "ipod"]
+    raise ValueError(f"unbekanntes Format: {fmt}")
+
+
+def plain_wav_header(path: str | Path) -> None:
+    """WAV-Kopf auf schlichtes PCM setzen. Ab 24 Bit oder ueber 48 kHz schreibt ffmpeg
+    WAVE_FORMAT_EXTENSIBLE (0xFFFE), das viele CDJs ablehnen (E-8305). Bei Mono und Stereo
+    sagt der lange Kopf nichts Zusaetzliches: der fmt-Block schrumpft auf die ueblichen 16
+    Bytes, die uebrigen 24 werden ein leerer JUNK-Block, die Audiodaten bleiben liegen.
+    Nur fuer frisch kodierte Dateien, nie fuer Dateien des Nutzers."""
+    with open(path, "r+b") as fh:
+        head = fh.read(12)
+        if head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+            return
+        while len(chunk := fh.read(8)) == 8:
+            size = int.from_bytes(chunk[4:], "little")
+            if chunk[:4] != b"fmt ":
+                fh.seek(size + (size & 1), os.SEEK_CUR)
+                continue
+            start = fh.tell()
+            fmt = fh.read(size)
+            # Unterformat PCM = GUID, die mit 01 00 beginnt.
+            if size == 40 and fmt[:2] == b"\xfe\xff" and fmt[24:26] == b"\x01\x00" \
+                    and int.from_bytes(fmt[2:4], "little") <= 2:
+                fh.seek(start - 4)
+                fh.write((16).to_bytes(4, "little") + b"\x01\x00" + fmt[2:16]
+                         + b"JUNK" + (16).to_bytes(4, "little") + bytes(16))
+            return
+
+
+def music_supports(path: str) -> bool:
+    """Ob Music.app die Datei aufnehmen kann -- FLAC kennt es nicht."""
+    return Path(path).suffix.lower() != ".flac"
 
 
 def available() -> tuple[bool, str]:
@@ -256,6 +312,65 @@ def forget() -> None:
 _WAVE_RATE = 8000
 
 
+# Reservierter Adressraum je Dekodierung; belegt wird nur, was ffmpeg liefert.
+_PCM_RESERVE = 8 << 30                 # 8 GB = 27 Stunden bei 22050 Hz
+
+
+def pipe_pcm(cmd: list, timeout: float) -> np.ndarray:
+    """Ausgabe eines ffmpeg-Laufs (f32le) als Array, das beim Freigeben sofort ans System
+    zurueckgeht. Mit subprocess.run(capture_output=True) lagen die Daten doppelt im
+    Speicher, und macOS hob die grossen Bloecke nach dem Freigeben fuer den Prozess auf:
+    nach 60 aufgeklappten Tracks blieben rund 500 MB liegen, nach 14 langen Mixen 1,8 GB.
+    Bricht ffmpeg mittendrin ab, gilt, was bis dahin kam."""
+    buf = mmap.mmap(-1, _PCM_RESERVE)
+    view, size = memoryview(buf), 0
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, bufsize=0)
+        late = threading.Event()
+        timer = threading.Timer(timeout, lambda: (late.set(), proc.kill()))
+        timer.daemon = True
+        timer.start()
+        try:
+            while size < _PCM_RESERVE and (got := proc.stdout.readinto(view[size:size + (1 << 20)])):
+                size += got
+            if size >= _PCM_RESERVE:
+                raise RuntimeError("Datei ist zu lang")
+            proc.wait()
+        finally:
+            timer.cancel()
+            proc.stdout.close()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        if late.is_set():
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        if proc.returncode != 0 and not size:
+            err.seek(0)
+            raise RuntimeError(err.read().decode("utf-8", "replace").strip()[:200])
+    return np.frombuffer(buf, dtype="<f4", count=size // 4)
+
+
+def map_pcm(path) -> np.ndarray:
+    """f32le-Datei als Array, nur eingeblendet statt gelesen: das System darf die Seiten
+    jederzeit wieder freigeben. Die Datei darf danach geloescht werden; Aenderungen am
+    Array bleiben im Speicher."""
+    if Path(path).stat().st_size < 4:
+        return np.zeros(0, dtype=np.float32)
+    return np.asarray(np.memmap(path, dtype="<f4", mode="c"))
+
+
+def row_power(x: np.ndarray, width: int, block: int = 1 << 18) -> np.ndarray:
+    """Mittel der Quadrate (float64) je width Werte, der Rest am Ende entfaellt.
+    Blockweise, damit nicht der ganze Track als float64 im Speicher steht."""
+    rows = len(x) // width
+    step = max(1, block // width)
+    out = np.empty(rows)
+    for a in range(0, rows, step):
+        z = min(rows, a + step)
+        out[a:z] = (x[a * width:z * width].astype(np.float64) ** 2).reshape(z - a, width).mean(axis=1)
+    return out
+
+
 def waveform_peaks(path: str, buckets: int = 1000) -> list[float]:
     """
     Huellkurve als Liste von Werten zwischen 0 und 1 — ein Wert je Bucket,
@@ -268,11 +383,7 @@ def waveform_peaks(path: str, buckets: int = 1000) -> list[float]:
         "-ac", "1", "-ar", str(_WAVE_RATE),
         "-f", "f32le", "-",
     ]
-    out = subprocess.run(cmd, capture_output=True, timeout=300)
-    if out.returncode != 0 and not out.stdout:
-        raise RuntimeError(out.stderr.decode("utf-8", "replace").strip()[:200])
-
-    signal = np.frombuffer(out.stdout, dtype="<f4")
+    signal = pipe_pcm(cmd, 300)
     if signal.size == 0:
         return []
 
@@ -281,8 +392,8 @@ def waveform_peaks(path: str, buckets: int = 1000) -> list[float]:
     usable = (signal.size // buckets) * buckets
     if usable < buckets:
         return [float(np.max(np.abs(signal)))]
-    frames = np.abs(signal[:usable]).reshape(buckets, -1)
-    peaks = frames.max(axis=1)
+    frames = signal[:usable].reshape(buckets, -1)
+    peaks = np.maximum(frames.max(axis=1), -frames.min(axis=1))      # = |x|, ohne Kopie
 
     top = float(peaks.max())
     if top > 0:
@@ -1662,6 +1773,62 @@ def music_create_playlist(name: str, parent_pid: str = "", folder: bool = False)
     return out.strip()
 
 
+def music_duplicate_playlist(persistent_id: str, name: str) -> str:
+    """Kopie einer normalen Playlist im selben Ordner, mit allen Eintraegen in derselben
+    Folge (auch reine Cloud-Titel, deshalb nicht ueber Pfade). Smart Playlists lassen sich
+    per AppleScript nicht anlegen. Liefert die persistent ID der Kopie.
+
+    Erst die leere Playlist, dann ihr Inhalt: scheitert der zweite Schritt oder dauert er
+    zu lange, ist die ID der halben Kopie bekannt und sie wird wieder geloescht."""
+    create = (
+        'on run argv\n'
+        '  tell application "Music"\n'
+        '    set src to (first user playlist whose persistent ID is (item 1 of argv))\n'
+        '    if smart of src then error "Smart Playlists lassen sich in Music.app nicht per Fernsteuerung duplizieren."\n'
+        '    set par to missing value\n'
+        '    try\n'
+        '      set par to (get parent of src)\n'
+        '    end try\n'
+        '    set dst to make new user playlist with properties {name:(item 2 of argv)}\n'
+        '    try\n'
+        '      if par is not missing value then move dst to par\n'
+        '    on error msg\n'
+        '      delete dst\n'
+        '      error msg\n'
+        '    end try\n'
+        '    return persistent ID of dst\n'
+        '  end tell\n'
+        'end run'
+    )
+    fill = (
+        'on run argv\n'
+        '  tell application "Music"\n'
+        '    set src to (first user playlist whose persistent ID is (item 1 of argv))\n'
+        '    set dst to (first user playlist whose persistent ID is (item 2 of argv))\n'
+        '    repeat with i from 1 to (count of tracks of src)\n'
+        '      duplicate (track i of src) to dst\n'
+        '    end repeat\n'
+        '  end tell\n'
+        'end run'
+    )
+    what = "Music.app konnte die Playlist nicht duplizieren"
+    copy = _run_music_script(create, [persistent_id, name], what, 60).strip()
+    if not copy:
+        raise MediaToolMissing(what)
+    try:
+        _run_music_script(fill, [persistent_id, copy], what, 300)
+    except (MediaToolMissing, subprocess.TimeoutExpired) as exc:
+        try:
+            music_delete_playlist(copy)
+        except (MediaToolMissing, subprocess.TimeoutExpired) as failed:
+            errlog.quiet("Music.app: halbe Kopie entfernen", failed)
+            raise MediaToolMissing(f"{what}. Eine unvollständige Kopie „{name}“ steht noch in Music.app.") from exc
+        if isinstance(exc, subprocess.TimeoutExpired):
+            raise MediaToolMissing(f"{what}: Das Kopieren hat zu lange gedauert.") from exc
+        raise
+    return copy
+
+
 def music_rename_playlist(persistent_id: str, name: str) -> None:
     """Benennt eine Playlist, einen Ordner oder eine Smart Playlist in Music.app um."""
     script = (
@@ -2046,7 +2213,6 @@ def track_artwork(items: list[tuple[str, str]]) -> dict[str, tuple[bytes, str] |
         '  return results as text\n'
         'end run'
     )
-    import tempfile
     out: dict[str, tuple[bytes, str] | None] = {}
     with tempfile.TemporaryDirectory() as out_dir:
         argv = [out_dir]
@@ -2467,7 +2633,6 @@ def music_update_tracks(items: list[dict],
     """
     if not items:
         return []
-    import tempfile
     with tempfile.TemporaryDirectory() as tmp_dir:
         images = _cover_jpegs(items, Path(tmp_dir))
         return _music_update_tracks(items, images, pids_out, fallback)
@@ -2700,7 +2865,6 @@ def app_icon_png(app_path: str, size: int = 64) -> bytes:
     if icns is None:
         raise FileNotFoundError(f"Kein Symbol in {app_path}")
 
-    import tempfile
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as fh:
         out_path = fh.name
     try:

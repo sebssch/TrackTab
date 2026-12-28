@@ -1,0 +1,716 @@
+"""Komplettes Backup (fullbackup.py): Staende, Musikkopie, Ziel, Zeitplan."""
+import atexit
+import json
+import os
+import shutil
+import tempfile
+import time
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+from app import config, db, fullbackup as fb
+from tests import BASE
+from tests.test_store import add_track
+
+OUTSIDE = Path(tempfile.mkdtemp(prefix="tracktab-platte-")).resolve()
+atexit.register(shutil.rmtree, OUTSIDE, True)
+TARGET = OUTSIDE / "platte"
+LIBRARY = BASE / "library"
+OPTS = {"rekordbox": False, "music": True, "training": False, "allow_missing": False}
+
+
+class FullBackup(unittest.TestCase):
+    def setUp(self):
+        shutil.rmtree(TARGET, ignore_errors=True)
+        TARGET.mkdir()
+        for old in LIBRARY.iterdir():
+            shutil.rmtree(old) if old.is_dir() else old.unlink()
+        self.cfg = {**config.load(), "fullbackup_folder": str(TARGET)}
+        fb._state_path(self.cfg).unlink(missing_ok=True)
+        fb._VOLUME_CACHE.clear()
+        self.addCleanup(shutil.rmtree, TARGET, True)
+        self.addCleanup(lambda: fb._state_path(self.cfg).unlink(missing_ok=True))
+        conn = db.connect(self.cfg)
+        add_track(conn, str(LIBRARY / "a" / "1.mp3"), title="Eins")
+        conn.close()
+        for n in range(3):
+            self.song(f"a/{n}.mp3", f"inhalt {n}")
+
+    def song(self, name, text):
+        path = LIBRARY / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def run_backup(self, **opts):
+        return fb.run(self.cfg, {**OPTS, **opts})
+
+    def copy(self):
+        base = fb.machine_dir(self.cfg) / "Musik" / "library"
+        return {p.relative_to(base).as_posix(): p.read_text() for p in base.rglob("*") if p.is_file()}
+
+    def archive(self):
+        base = fb.machine_dir(self.cfg) / "Musik-Archiv"
+        return sorted(p.name for p in base.rglob("*") if p.is_file())
+
+    # ── Stand ─────────────────────────────────────────────────────────────
+    def test_set_is_complete_and_readable(self):
+        manifest = self.run_backup()
+        self.assertTrue(manifest["complete"], manifest)
+        folder = Path(manifest["folder"])
+        with zipfile.ZipFile(folder / "TrackTab.zip") as zf:
+            self.assertIn("quality.db", zf.namelist())
+            self.assertIn("config.local.yaml", zf.namelist())
+            self.assertFalse([n for n in zf.namelist() if "access.key" in n])
+        self.assertEqual(manifest["library"], [{"path": str(LIBRARY), "music_dir": "library"}])
+        self.assertEqual(self.copy(), {f"a/{n}.mp3": f"inhalt {n}" for n in range(3)})
+        self.assertTrue(fb.verify(folder)["ok"])
+        self.assertFalse(list(folder.parent.glob(".unfertig-*")))
+
+    def test_unreadable_owner_never_starts_over(self):
+        machine = Path(self.run_backup()["folder"]).parent
+        owner = machine / fb.OWNER
+        good = owner.read_text()
+        for break_it in (lambda: owner.write_text("{kaputt"), lambda: owner.chmod(0)):
+            break_it()
+            with self.assertRaises(fb.BackupError) as caught:
+                self.run_backup()
+            self.assertEqual(caught.exception.code, "owner")
+            status = fb.plan_status(self.cfg)
+            self.assertEqual((status["target"]["state"], status["target"]["folder"], status["sets"]),
+                             ("owner", str(machine), []))
+            self.assertEqual([p.name for p in machine.parent.iterdir()], [machine.name])
+            owner.chmod(0o600)
+            owner.write_text(good)
+        self.assertEqual(Path(self.run_backup()["folder"]).parent, machine)
+        # Der kaputte Ordner eines anderen Macs haelt niemanden auf.
+        other = machine.parent / "Anderer Mac"
+        other.mkdir()
+        (other / fb.OWNER).write_text("{kaputt")
+        self.assertEqual(fb.machine_dir(self.cfg), machine)
+
+    def test_verify_notices_damage(self):
+        folder = Path(self.run_backup()["folder"])
+        raw = bytearray((folder / "TrackTab.zip").read_bytes())
+        raw[len(raw) // 2] ^= 0xFF
+        (folder / "TrackTab.zip").write_bytes(raw)
+        (folder.parent / "Musik" / "library" / "a" / "0.mp3").unlink()
+        self.assertEqual([p["part"] for p in fb.verify(folder)["problems"]], ["tracktab", "music"])
+
+    def test_cancel_leaves_nothing_behind(self):
+        with self.assertRaises(fb.Cancelled):
+            fb.run(self.cfg, OPTS, cancelled=lambda: True)
+        self.assertEqual(fb.list_sets(fb.machine_dir(self.cfg)), [])
+        self.assertFalse(list(fb.machine_dir(self.cfg).glob(".unfertig-*")))
+
+    def test_incomplete_never_replaces_complete(self):
+        machine = Path(self.run_backup()["folder"]).parent
+        self.cfg["fullbackup_keep"] = 1
+        for _ in range(2):
+            with mock.patch.object(fb, "_sync_music", side_effect=fb.BackupError("space", "voll")):
+                manifest = self.run_backup()
+            self.assertFalse(manifest["complete"])
+            self.assertEqual(manifest["parts"]["music"]["code"], "space")
+        # Der zweite unvollstaendige hat dieselben Teile wie der erste und ersetzt nur diesen.
+        self.assertEqual([s["complete"] for s in fb.list_sets(machine)], [False, True])
+        self.run_backup()                             # der naechste vollstaendige raeumt auf
+        self.assertEqual([s["complete"] for s in fb.list_sets(machine)], [True])
+
+    def test_incomplete_sets_do_not_pile_up(self):
+        def parts(*good):
+            return {k: {"ok": k in good} for k in ("tracktab", "rekordbox", "music")}
+        machine = Path(self.run_backup()["folder"]).parent
+        for n, good in enumerate((("tracktab", "rekordbox"), ("tracktab",), ("tracktab",), ("tracktab",))):
+            folder = machine / f"2099-01-0{n + 1}-0000"
+            folder.mkdir()
+            fb._write_manifest(folder, {"format": 1, "created": 4e9 + n, "complete": False, "parts": parts(*good)})
+        fb._prune_sets(machine, 2)
+        # Die zwei juengsten bleiben, dazu der einzige mit Rekordbox und der vollstaendige.
+        self.assertEqual([(s["name"][:10], s["complete"]) for s in fb.list_sets(machine)][:3],
+                         [("2099-01-04", False), ("2099-01-03", False), ("2099-01-01", False)])
+        self.assertTrue(fb.list_sets(machine)[3]["complete"])
+
+    def test_only_one_run_at_a_time(self):
+        with fb._run_lock(self.cfg), self.assertRaises(fb.BackupError) as caught:
+            self.run_backup()
+        self.assertEqual(caught.exception.code, "busy")
+        self.assertTrue(self.run_backup()["complete"])
+
+    def test_foreign_files_in_a_set_survive(self):
+        first = Path(self.run_backup()["folder"])
+        (first / "notiz.txt").write_text("meins")
+        self.cfg["fullbackup_keep"] = 1
+        self.run_backup()
+        self.assertEqual([p.name for p in first.iterdir()], ["notiz.txt"])
+
+    # ── Musik ─────────────────────────────────────────────────────────────
+    def test_only_changes_are_copied_and_old_files_archived(self):
+        self.run_backup()
+        self.assertEqual(self.run_backup()["parts"]["music"]["copied"], 0)
+        self.song("a/0.mp3", "andere Tags")
+        (LIBRARY / "a" / "1.mp3").unlink()
+        self.song("b/neu.mp3", "neu")
+        music = self.run_backup()["parts"]["music"]
+        self.assertEqual((music["copied"], music["archived"]), (2, 2))
+        self.assertEqual(self.copy(), {"a/0.mp3": "andere Tags", "a/2.mp3": "inhalt 2", "b/neu.mp3": "neu"})
+        self.assertEqual(self.archive(), ["0.mp3", "1.mp3"])
+
+    def test_mass_loss_stops_the_copy(self):
+        for n in range(40):
+            self.song(f"viele/{n}.mp3", str(n))
+        self.run_backup()
+        before = self.copy()
+        shutil.rmtree(LIBRARY / "viele")
+        manifest = self.run_backup()
+        self.assertEqual(manifest["parts"]["music"]["code"], "mass_missing")
+        self.assertEqual(self.copy(), before)
+        self.assertTrue(self.run_backup(allow_missing=True)["complete"])
+        self.assertEqual(len(self.archive()), 40)
+
+    def test_unreadable_folder_is_not_a_deleted_one(self):
+        self.song("zu/geheim.mp3", "gut")
+        self.run_backup()
+        before = self.copy()
+        for mode in (0o000, 0o444):                    # nicht auflistbar, nicht oeffenbar
+            os.chmod(LIBRARY / "zu", mode)
+            self.addCleanup(os.chmod, LIBRARY / "zu", 0o755)
+            music = self.run_backup()["parts"]["music"]
+            os.chmod(LIBRARY / "zu", 0o755)
+            self.assertEqual((music["ok"], music["code"]), (False, "files"), oct(mode))
+            self.assertIn("zu", music["failed"][0]["path"])
+            self.assertEqual((self.copy(), self.archive()), (before, []))
+
+    def test_unreadable_folder_in_a_zip_makes_the_part_incomplete(self):
+        logs = fb.audit_log.log_dir(self.cfg)
+        (logs / "zu").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, logs / "zu", True)
+        self.addCleanup(os.chmod, logs / "zu", 0o755)
+        os.chmod(logs / "zu", 0o000)
+        share = OUTSIDE / "rb"
+        (share / "share" / "PIONEER").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, share, True)
+        self.addCleanup(os.chmod, share / "share" / "PIONEER", 0o755)
+        os.chmod(share / "share" / "PIONEER", 0o000)
+        manifest = self.run_backup(music=False)
+        part = manifest["parts"]["tracktab"]
+        self.assertEqual((manifest["complete"], part["ok"], part["code"]), (False, False, "files"))
+        self.assertIn("zu", part["error"])
+        self.assertEqual([p["part"] for p in fb.verify(Path(manifest["folder"]))["problems"]], ["tracktab"])
+        with mock.patch.object(fb.rblibrary, "library_dir", return_value=share), \
+                mock.patch.object(fb.rblibrary, "export_master", side_effect=lambda p: p.write_bytes(b"x")), \
+                mock.patch.object(fb.rblibrary, "read_library", return_value={"counts": {"tracks": 1}}), \
+                mock.patch.object(fb.rblibrary, "playlist_export", return_value=[]):
+            info, _lib = fb._rekordbox_zip(share, lambda n: None, lambda: False)
+        self.assertEqual((info["ok"], info["counts"]), (False, {"tracks": 1}))
+        os.chmod(logs / "zu", 0o755)
+        self.assertTrue(self.run_backup(music=False)["complete"])
+
+    def test_unplugged_rekordbox_tracks_belong_to_the_set(self):
+        near, usb = OUTSIDE / "usb" / "a.mp3", OUTSIDE / "usb" / "b.mp3"
+        near.parent.mkdir()
+        self.addCleanup(shutil.rmtree, near.parent, True)
+        for path in (near, usb):
+            path.write_text("rekordbox")
+        lib = {"tracks": {n: {"path": str(p)} for n, p in enumerate((near, usb))}, "counts": {}}
+
+        def rb_zip(work, tick, cancelled):
+            with zipfile.ZipFile(work / fb.REKORDBOX_ZIP, "w") as zf:
+                zf.writestr("master.db", "x")
+            return {"counts": {}}, lib
+        (OUTSIDE / "rb-ordner").mkdir()
+        self.addCleanup(shutil.rmtree, OUTSIDE / "rb-ordner", True)
+        (OUTSIDE / "rb-ordner" / "master.db").write_text("x")
+        self.cfg["external_rekordbox"] = "/Applications/rekordbox.app"
+        with mock.patch.object(fb, "_rekordbox_zip", side_effect=rb_zip), \
+                mock.patch.object(fb.rblibrary, "library_dir", return_value=OUTSIDE / "rb-ordner"), \
+                mock.patch.object(fb.rblibrary, "app_version", return_value="7"):
+            self.run_backup(rekordbox=True)
+            usb.unlink()
+            with mock.patch.object(fb, "_volume_of", side_effect=lambda p: "Gibt-es-nicht" if p == str(usb) else ""):
+                manifest = self.run_backup(rekordbox=True)
+        self.assertTrue(manifest["complete"], manifest["parts"])
+        self.assertEqual(manifest["parts"]["music"]["dirs"][fb.EXTRA_DIR], [2, 18])
+        folder = Path(manifest["folder"])
+        self.assertEqual(fb.verify(folder)["problems"], [])
+        next((folder.parent / "Musik" / fb.EXTRA_DIR).rglob("b.mp3")).unlink()
+        self.assertFalse(fb.verify(folder)["ok"])
+
+    def test_one_broken_file_does_not_stop_the_rest(self):
+        self.run_backup()
+        for n in range(3):
+            self.song(f"a/{n}.mp3", f"inhalt {n}, neu")
+        real = shutil.copyfile
+
+        def copyfile(src, dst):
+            if str(src).endswith("a/0.mp3"):
+                raise OSError(5, "Input/output error", str(src))
+            return real(src, dst)
+        with mock.patch.object(fb.shutil, "copyfile", side_effect=copyfile):
+            music = self.run_backup()["parts"]["music"]
+        self.assertEqual((music["ok"], music["copied"], len(music["failed"])), (False, 2, 1))
+        self.assertEqual(self.copy(), {"a/0.mp3": "inhalt 0", "a/1.mp3": "inhalt 1, neu", "a/2.mp3": "inhalt 2, neu"})
+        self.assertEqual(self.archive(), ["1.mp3", "2.mp3"])
+
+    def test_vanished_target_stops_the_run(self):
+        with mock.patch.object(fb, "_copy", side_effect=OSError(5, "weg")) as copy, \
+                mock.patch.object(fb, "_target_alive", return_value=False):
+            self.assertFalse(self.run_backup()["complete"])
+        self.assertEqual(copy.call_count, 1)
+
+    def test_verify_ignores_folders_of_other_sets(self):
+        extra = fb.machine_dir(self.cfg, create=True) / "Musik" / "_Rekordbox" / "Users"
+        extra.mkdir(parents=True)
+        (extra / "alt.mp3").write_text("aus einem frueheren Backup")
+        folder = Path(self.run_backup()["folder"])
+        self.assertTrue(fb.verify(folder)["ok"])
+        (folder.parent / "Musik/library/a/1.mp3").unlink()
+        self.assertEqual([p["part"] for p in fb.verify(folder)["problems"]], ["music"])
+
+    def test_long_multibyte_name(self):
+        name = "\u97f3" * 83 + ".mp3"                    # 253 Bytes, 87 Zeichen
+        self.song(name, "lang")
+        manifest = self.run_backup()
+        self.assertTrue(manifest["complete"], manifest["parts"]["music"])
+        self.assertEqual(self.copy()[name], "lang")
+
+    def test_nested_library_folders_are_copied_once(self):
+        inner = LIBRARY / "a"
+        self.cfg["library_paths"] = [str(inner), str(LIBRARY)]
+        manifest = self.run_backup()
+        self.assertEqual((manifest["parts"]["music"]["copied"], manifest["complete"]), (3, True))
+        self.assertEqual({e["path"]: e["music_dir"] for e in manifest["library"]},
+                         {str(LIBRARY): "library", str(inner): "library/a"})
+        self.assertTrue(fb.verify(Path(manifest["folder"]))["ok"])
+        self.assertEqual(self.run_backup()["parts"]["music"]["copied"], 0)
+
+    def test_an_outer_folder_added_later_moves_the_copy(self):
+        inner = LIBRARY / "a"
+        for keep_inner in (True, False):               # innerer bleibt eingestellt oder faellt weg
+            with self.subTest(keep_inner=keep_inner):
+                shutil.rmtree(fb.machine_dir(self.cfg), ignore_errors=True)
+                self.cfg["library_paths"] = [str(inner)]
+                first = Path(self.run_backup()["folder"])
+                self.assertEqual(json.loads((first / "manifest.json").read_text())["library"][0]["music_dir"], "a")
+                self.cfg["library_paths"] = [str(LIBRARY), *([str(inner)] if keep_inner else [])]
+                manifest = self.run_backup()
+                self.assertEqual((manifest["parts"]["music"]["copied"], manifest["complete"]), (0, True))
+                machine = first.parent
+                self.assertEqual([p.name for p in (machine / "Musik").iterdir()], ["library"])
+                self.assertEqual(self.copy(), {f"a/{n}.mp3": f"inhalt {n}" for n in range(3)})
+                # Aeltere Staende finden ihre Musik ueber den Index wieder.
+                self.assertEqual(fb.load_music_index(machine)["roots"][str(inner)], "library/a")
+                self.assertTrue(fb.verify(Path(manifest["folder"]))["ok"])
+                self.assertEqual(self.run_backup()["parts"]["music"]["copied"], 0)
+
+    def test_an_unreadable_file_leaves_the_rest_of_the_zip(self):
+        logs = fb.audit_log.log_dir(self.cfg)
+        logs.mkdir(parents=True, exist_ok=True)
+        good, bad, torn = logs / "a-gut.txt", logs / "b-gesperrt.txt", logs / "c-kaputt.txt"
+        for path in (good, bad, torn):
+            path.write_text(path.name * 10)
+            self.addCleanup(path.unlink, True)
+        bad.chmod(0)
+        self.addCleanup(bad.chmod, 0o600)
+        real = open
+
+        class Torn:                                    # Lesefehler mitten in der Datei
+            def __init__(self): self.reads = 0
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+            def read(self, _n):
+                self.reads += 1
+                if self.reads > 1:
+                    raise OSError(5, "Input/output error")
+                return b"halb"
+        with mock.patch.object(fb, "open", lambda p, *a, **k: Torn() if Path(p) == torn else real(p, *a, **k),
+                               create=True):
+            manifest = self.run_backup()
+        part = manifest["parts"]["tracktab"]
+        self.assertEqual((part["ok"], part["code"], manifest["complete"]), (False, "files", False))
+        self.assertEqual({Path(f["path"]).name for f in part["failed"]}, {bad.name, torn.name})
+        with zipfile.ZipFile(Path(manifest["folder"]) / "TrackTab.zip") as zf:
+            self.assertIsNone(zf.testzip())
+            names = zf.namelist()
+        self.assertIn("quality.db", names)
+        self.assertIn("logs/a-gut.txt", names)
+        self.assertFalse([n for n in names if n.endswith((bad.name, torn.name))])
+
+    def test_a_damaged_state_file_keeps_the_folder(self):
+        first = Path(self.run_backup()["folder"])
+        own = fb.load_state(self.cfg)["machine_id"]
+        fb._state_path(self.cfg).write_text('{"machine_id": "abgeschn')
+        self.assertEqual(fb.load_state(self.cfg)["machine_id"], own)
+        manifest = self.run_backup()
+        self.assertEqual(Path(manifest["folder"]).parent, first.parent)
+        self.assertEqual(manifest["parts"]["music"]["copied"], 0)
+        self.assertEqual(json.loads(fb._state_path(self.cfg).read_text())["machine_id"], own)
+
+    def test_a_second_browser_does_not_replace_the_main_one(self):
+        self.addCleanup(fb.browser_path(self.cfg).unlink, True)
+        fb.browser_path(self.cfg).unlink(missing_ok=True)
+        self.assertEqual(fb.browser_items(self.cfg), {})
+        fb.remember_browser(self.cfg, "app", {"filter": "viel Inhalt", "theme": "dark"})
+        fb.remember_browser(self.cfg, "safari", {"theme": "light"})          # einmal kurz, danach
+        self.assertEqual(fb.browser_items(self.cfg)["theme"], "dark")
+        # Wer inzwischen an mehr Tagen im anderen arbeitet, bekommt dessen Stand.
+        for day in (1, 2):
+            with mock.patch.object(fb.time, "strftime", return_value=time.strftime(
+                    "%Y-%m-%d", time.localtime(time.time() - day * 86400))):
+                fb.remember_browser(self.cfg, "safari", {"theme": "light"})
+        self.assertEqual(fb.browser_items(self.cfg)["theme"], "light")
+
+    def test_linked_folder_inside_another_is_copied_itself(self):
+        real = OUTSIDE / "woanders"
+        real.mkdir(exist_ok=True)
+        self.addCleanup(shutil.rmtree, real, True)
+        (real / "x.mp3").write_text("x")
+        link = LIBRARY / "link"
+        link.symlink_to(real)
+        self.addCleanup(link.unlink)
+        self.cfg["library_paths"] = [str(LIBRARY), str(link)]
+        self.assertEqual(self.run_backup()["parts"]["music"]["copied"], 4)
+
+    def test_names_that_differ_only_in_case(self):
+        """Kann nur auf einem Volume vorkommen, das Gross/Klein unterscheidet: hier nachgestellt."""
+        (LIBRARY / "b").mkdir()
+        self.song("b/Intro.mp3", "gross")
+        other = OUTSIDE / "intro.mp3"
+        other.write_text("klein")
+        real = fb._walk
+
+        class Twin(type(other)):
+            def relative_to(self, *_a):
+                return Path("b/intro.mp3")
+
+        def walk(base, errors=None):
+            yield from real(base, errors)
+            if Path(base) == LIBRARY:
+                yield Twin(other)
+        with mock.patch.object(fb, "_walk", side_effect=walk):
+            first, second = self.run_backup(), self.run_backup()
+        self.assertEqual((first["parts"]["music"]["copied"], second["parts"]["music"]["copied"]), (5, 0))
+        self.assertEqual((self.copy()["b/Intro.mp3"], self.copy()["b/intro (2).mp3"]), ("gross", "klein"))
+
+    def test_missing_library_folder_is_not_an_empty_one(self):
+        self.run_backup()
+        self.cfg["library_paths"] = [str(LIBRARY), str(BASE / "abgezogen")]
+        self.assertEqual(self.run_backup()["parts"]["music"]["code"], "source_missing")
+
+    def test_archive_expires(self):
+        self.run_backup()
+        machine = fb.machine_dir(self.cfg)
+        for day in ("2020-01-01", time.strftime("%Y-%m-%d"), "eigenes"):
+            (machine / "Musik-Archiv" / day).mkdir(parents=True)
+        fb._prune_archive(machine)
+        self.assertEqual({p.name for p in (machine / "Musik-Archiv").iterdir()},
+                         {time.strftime("%Y-%m-%d"), "eigenes"})
+
+    # ── Ziel ──────────────────────────────────────────────────────────────
+    def state(self, folder):
+        return fb.target_status({**self.cfg, "fullbackup_folder": str(folder)})["state"]
+
+    def test_target(self):
+        self.assertEqual(self.state(""), "unset")
+        self.assertEqual(self.state(TARGET), "ok")
+        self.assertEqual(self.state("/Volumes/Gibt Es Nicht/Backup"), "missing")
+        self.assertFalse(Path("/Volumes/Gibt Es Nicht").exists())
+        self.assertEqual(self.state(BASE / "library"), "in_library")
+        with self.assertRaises(fb.BackupError):
+            fb.check_folder(self.cfg, str(LIBRARY.parent))   # enthaelt den Musikordner
+
+    def test_unplugged_disk_creates_nothing(self):
+        self.cfg["fullbackup_folder"] = str(OUTSIDE / "weg")
+        with self.assertRaises(fb.BackupError) as caught:
+            self.run_backup()
+        self.assertEqual(caught.exception.code, "missing")
+        self.assertFalse((OUTSIDE / "weg").exists())
+
+    def test_other_disk_with_the_same_name(self):
+        fb.update_state(self.cfg, volume={"folder": str(TARGET), "uuid": "ALT"})
+        with mock.patch.object(fb, "volume_info", return_value={"uuid": "NEU", "name": "X", "fs": "apfs"}):
+            self.assertEqual(self.state(TARGET), "wrong_volume")
+
+    def test_swapped_disk_with_the_same_device_number(self):
+        self.cfg["library_paths"] = []
+        with mock.patch.object(fb, "volume_info", return_value={"uuid": "A", "name": "P", "fs": "apfs"}):
+            fb.remember_folder(self.cfg, str(TARGET))
+            fb._require_target(self.cfg)
+        with mock.patch.object(fb, "volume_info", return_value={"uuid": "B", "name": "P", "fs": "apfs"}), \
+                self.assertRaises(fb.BackupError) as caught:
+            fb._require_target(self.cfg)
+        self.assertEqual(caught.exception.code, "wrong_volume")
+
+    def test_read_only_target(self):
+        os.chmod(TARGET, 0o555)
+        self.addCleanup(os.chmod, TARGET, 0o755)
+        self.assertEqual(self.state(TARGET), "denied")
+
+    def test_no_space(self):
+        with mock.patch.object(fb.shutil, "disk_usage", return_value=mock.Mock(free=1000)):
+            with self.assertRaises(fb.BackupError) as caught:
+                self.run_backup()
+        self.assertEqual(caught.exception.code, "space")
+
+    def test_new_mac_with_the_same_name_gets_its_own_folder(self):
+        old = Path(self.run_backup()["folder"]).parent
+        fb._state_path(self.cfg).unlink()
+        new = Path(self.run_backup()["folder"]).parent
+        self.assertNotEqual(old, new)
+        self.assertEqual(len(fb.list_sets(old)), 1)
+
+    # ── Zeitplan ──────────────────────────────────────────────────────────
+    def test_next_due(self):
+        def day(text):
+            return time.mktime(time.strptime(text, "%Y-%m-%d %H:%M"))
+        self.assertIsNone(fb.next_due("off", None))
+        self.assertEqual(fb.next_due("daily", None), 0.0)
+        self.assertEqual(fb.next_due("daily", day("2026-12-31 23:50")), day("2027-01-01 00:00"))
+        self.assertEqual(fb.next_due("weekly", day("2026-12-26 09:00")), day("2027-01-02 00:00"))
+        self.assertEqual(fb.next_due("monthly", day("2027-01-31 09:00")), day("2027-02-28 00:00"))
+
+    def with_plans(self, *plans):
+        """cfg mit Plaenen: (id, Ordner, weitere Werte)."""
+        return {**self.cfg, "fullbackup_plans": [
+            {"id": i, "name": i.upper(), "folder": str(folder), "interval": "daily", "music": True, **more}
+            for i, folder, more in plans]}
+
+    def second_disk(self):
+        other = OUTSIDE / "platte-b"
+        other.mkdir(exist_ok=True)
+        self.addCleanup(shutil.rmtree, other, True)
+        return other
+
+    def test_scheduler_waits_for_the_disk_without_blocking_other_plans(self):
+        started = []
+
+        def start(cfg, scheduled):
+            started.append(cfg["fullbackup_plan"])
+            return True
+        away, here = ("a", OUTSIDE / "weg", {}), ("b", TARGET, {})
+        with mock.patch.object(fb, "start_backup", side_effect=start):
+            self.assertFalse(fb.Scheduler.tick(self.with_plans(away), lambda: False))
+            cfg = self.with_plans(away, here, ("c", TARGET, {"interval": "off"}))
+            self.assertFalse(fb.Scheduler.tick(cfg, lambda: True))      # Scan laeuft
+            self.assertTrue(fb.Scheduler.tick(cfg, lambda: False))
+            fb.update_state(fb.plan_cfg(cfg, "b"), last_ok=time.time())
+            self.assertFalse(fb.Scheduler.tick(cfg, lambda: False))     # "a" fehlt, "c" nur von Hand
+        self.assertEqual(started, ["b"])
+
+    # ── Plaene ────────────────────────────────────────────────────────────
+    def test_plans_keep_their_own_state(self):
+        cfg = self.with_plans(("a", TARGET, {"keep": 1}), ("b", self.second_disk(), {"music": False}))
+        one, two = fb.plan_cfg(cfg, "a"), fb.plan_cfg(cfg, "b")
+        for _ in range(2):
+            first = fb.run(one, fb.options(one))
+        a, b = fb.status(cfg)["plans"]
+        self.assertEqual((a["due"], len(a["sets"]), b["due"], b["last_ok"], b["sets"]), (False, 1, True, None, []))
+        second = fb.run(two, fb.options(two))
+        self.assertEqual((sorted(first["parts"]), sorted(second["parts"])), (["music", "tracktab"], ["tracktab"]))
+        fb.update_state(two, last_error={"code": "space"})
+        self.assertIsNone(fb.load_state(one)["last_error"])
+        self.assertEqual(fb.load_state(one)["machine_id"], fb.load_state(two)["machine_id"])
+        fb.forget_plan(cfg, "b")
+        self.assertNotIn("last_ok", fb.load_state(two))
+        self.assertEqual(len(fb.list_sets(fb.machine_dir(two))), 1)     # Backups bleiben
+        with self.assertRaises(fb.BackupError) as caught:
+            fb.plan_cfg(cfg, "x")
+        self.assertEqual(caught.exception.code, "no_plan")
+
+    def test_one_folder_belongs_to_one_plan(self):
+        cfg = self.with_plans(("a", TARGET, {}))
+        fb.run(fb.plan_cfg(cfg, "a"), OPTS)
+        inside = str(fb.machine_dir(self.cfg) / "Musik")
+        for folder, plan, once, code in ((TARGET, "b", False, "plan_folder"), (inside, "a", False, "in_backup"),
+                                         (inside, None, True, "in_backup"), (LIBRARY, None, True, "in_library")):
+            with self.assertRaises(fb.BackupError) as caught:
+                fb.check_new_folder(cfg, str(folder), plan, once)
+            self.assertEqual(caught.exception.code, code)
+        fb.check_new_folder(cfg, str(TARGET), "a")
+        fb.check_new_folder(cfg, str(TARGET), once=True)
+        fb.check_new_folder(cfg, str(self.second_disk()), "b")
+
+    def test_two_disks_with_the_same_name_take_turns(self):
+        cfg = self.with_plans(("a", TARGET, {}), ("b", TARGET, {}))
+        disk = {"name": "P", "fs": "apfs"}
+        fb.update_state(fb.plan_cfg(cfg, "a"), volume={"folder": str(TARGET), "uuid": "A"})
+        with mock.patch.object(fb, "volume_info", return_value={**disk, "uuid": "B"}):
+            fb.check_new_folder(self.with_plans(("a", TARGET, {})), str(TARGET), "b")
+            fb.remember_folder(fb.plan_cfg(cfg, "b"), str(TARGET))
+            self.assertEqual([p["target"]["state"] for p in fb.status(cfg)["plans"]], ["missing", "ok"])
+        with mock.patch.object(fb, "volume_info", return_value={**disk, "uuid": "A"}), \
+                self.assertRaises(fb.BackupError):
+            fb.check_new_folder(self.with_plans(("a", TARGET, {})), str(TARGET), "b")
+
+    def test_former_single_folder_becomes_the_first_plan(self):
+        cfg = {"fullbackup_plans": [], "fullbackup_folder": "/Volumes/Alt/Backup", "fullbackup_interval": "weekly",
+               "fullbackup_keep": 5, "fullbackup_music": True, "fullbackup_rekordbox": False}
+        config._migrate_backup_plan(cfg)
+        self.assertEqual(fb.plans(cfg), [{
+            "id": "bp_1", "name": "Alt", "folder": "/Volumes/Alt/Backup", "interval": "weekly", "keep": 5,
+            "rekordbox": False, "music": True, "training": False}])
+        self.assertEqual(list(cfg), ["fullbackup_plans"])
+        fb._state_path(self.cfg).write_text(json.dumps({"machine_id": "m", "last_ok": 5.0, "retry_at": 0}))
+        state = fb.load_state(fb.plan_cfg({**self.cfg, **cfg}, "bp_1"))
+        self.assertEqual((state["machine_id"], state["last_ok"]), ("m", 5.0))
+        fb.update_state({**self.cfg, "fullbackup_plan": "neu"}, last_ok=9.0)
+        self.assertEqual(fb.load_state(fb.plan_cfg({**self.cfg, **cfg}, "bp_1"))["last_ok"], 5.0)
+
+    # ── Einmaliges Backup ─────────────────────────────────────────────────
+    def once(self, cfg, **kw):
+        return fb.run_once(cfg, str(TARGET), OPTS, **kw)
+
+    def names(self):
+        return sorted(p.name for p in TARGET.iterdir() if p.name != "TrackTab-Backup")
+
+    def test_one_time_backup_touches_no_plan(self):
+        cfg = self.with_plans(("a", TARGET, {"keep": 1}))
+        plan = fb.plan_cfg(cfg, "a")
+        fb.run(plan, OPTS)
+        before = (fb._read_state(cfg), fb.list_sets(fb.machine_dir(plan)), self.copy())
+        self.song("a/0.mp3", "danach geaendert")
+        first, second = self.once(cfg), self.once(cfg)
+        self.assertEqual((fb._read_state(cfg), fb.list_sets(fb.machine_dir(plan)), self.copy()), before)
+        self.assertEqual(len(self.names()), 2)                     # immer neu, nie aktualisiert
+        self.assertTrue(all(n.startswith(fb.ONCE_NAME) and "(" not in n for n in self.names()))
+        for manifest in (first, second):
+            self.assertTrue(manifest["complete"])
+            self.assertEqual(manifest["parts"]["music"]["copied"], 3)
+            self.assertTrue(fb.verify(Path(manifest["folder"]))["ok"])
+        self.assertEqual((Path(first["folder"]).parent / "Musik/library/a/0.mp3").read_text(), "danach geaendert")
+
+    def test_one_time_backup_that_fails(self):
+        with self.assertRaises(fb.Cancelled):
+            self.once(self.cfg, cancelled=lambda: True)
+        with mock.patch.object(fb, "_sync_music", side_effect=fb.Cancelled()), self.assertRaises(fb.Cancelled):
+            self.once(self.cfg)
+        with mock.patch.object(fb, "_music_size", return_value=10 ** 18), self.assertRaises(fb.BackupError) as caught:
+            self.once(self.cfg)
+        self.assertEqual((caught.exception.code, self.names()), ("space", []))
+        with mock.patch.object(fb, "_sync_music", side_effect=OSError(5, "kaputt")):
+            manifest = self.once(self.cfg)
+        self.assertFalse(manifest["complete"])
+        self.assertTrue(Path(manifest["folder"]).is_dir())
+        self.assertEqual([n.endswith("(unvollständig)") for n in self.names()], [True])
+
+    def test_leftover_of_a_one_time_backup_is_removed_only_if_ours(self):
+        mine, other = (TARGET / f"{fb.ONCE_NAME} 2020-01-0{n} 1200{fb._UNFINISHED}" for n in (1, 2))
+        for folder in (mine, other):
+            folder.mkdir()
+        fb._mark_owner(self.cfg, mine)
+        (other / fb.OWNER).write_text('{"id": "anderer Mac"}')
+        self.once(self.cfg)
+        self.assertEqual((mine.exists(), other.exists()), (False, True))
+
+    def test_one_time_backup_as_a_job(self):
+        cfg = self.with_plans(("a", TARGET, {}))
+        job = fb.Job()
+        with mock.patch.object(fb, "JOB", job):
+            self.assertEqual(fb.once_options(cfg), {"rekordbox": True, "music": True, "training": False})
+            self.assertTrue(fb.start_once(cfg, str(TARGET), {"music": False}))
+            job._thread.join(30)
+        self.assertEqual((job.state["kind"], job.state["plan"], job.state["error"]), ("once", "", None))
+        self.assertEqual(fb.once_options(cfg), {"rekordbox": False, "music": False, "training": False})
+        self.assertIsNone(fb.status(cfg)["plans"][0]["last_ok"])
+
+    def test_deleting_a_set_by_hand(self):
+        self.cfg["fullbackup_keep"] = 5
+        first, second = (Path(self.run_backup()["folder"]) for _ in range(2))
+        songs = self.copy()
+        fb.update_state(self.cfg, last_ok=time.time(), last_name=second.name, last_error=None)
+        fb.delete_set(self.cfg, second.name)
+        self.assertFalse(second.exists())
+        self.assertEqual(self.copy(), songs)                       # Musikkopie gehoert allen
+        state = fb.load_state(self.cfg)
+        self.assertEqual(state["last_name"], first.name)
+        (first / "notiz.txt").write_text("meins")
+        fb.delete_set(self.cfg, first.name)
+        self.assertEqual([p.name for p in first.iterdir()], ["notiz.txt"])
+        state = fb.load_state(self.cfg)
+        self.assertIsNone(state["last_ok"])
+        self.assertEqual(state["retry_at"], fb.next_due("daily", time.time()))
+        for name in (first.name, "../" + fb.machine_dir(self.cfg).name, "Musik", ""):
+            with self.assertRaises(fb.BackupError) as caught:
+                fb.delete_set(self.cfg, name)
+            self.assertEqual(caught.exception.code, "no_backup")
+
+    def test_a_new_folder_starts_its_own_schedule(self):
+        first = self.run_backup()["name"]
+        other = OUTSIDE / "platte-b"
+        other.mkdir()
+        self.addCleanup(shutil.rmtree, other, True)
+        cfg = {**self.cfg, "fullbackup_folder": str(other), "fullbackup_interval": "monthly"}
+        fb.remember_folder(cfg, str(other))
+        status = fb.plan_status(cfg)
+        self.assertEqual((status["last_ok"], status["due"]), (None, True))
+        fb.remember_folder(self.cfg, str(TARGET))                  # zurueck zur ersten Platte
+        self.assertEqual(fb.load_state(self.cfg)["last_name"], first)
+        self.assertFalse(fb.plan_status({**self.cfg, "fullbackup_interval": "monthly"})["due"])
+
+    def test_backup_from_the_terminal_counts(self):
+        manifest = self.run_backup()                               # wie cli._full_backup(), ohne Job
+        state = fb.load_state(self.cfg)
+        self.assertTrue(state["last_ok"])
+        self.assertEqual(state["last_name"], manifest["name"])
+        self.assertFalse(fb.plan_status({**self.cfg, "fullbackup_interval": "daily"})["due"])
+
+    def test_job_remembers_the_outcome(self):
+        job = fb.Job()
+        job.start("backup", lambda p, c: fb.run(self.cfg, OPTS, p, c), self.cfg)
+        job._thread.join(30)
+        self.assertIsNone(job.state["error"])
+        self.assertTrue(fb.load_state(self.cfg)["last_ok"])
+        with mock.patch.object(fb, "_sync_music", side_effect=fb.BackupError("space", "voll", need=5)):
+            job.start("backup", lambda p, c: fb.run(self.cfg, OPTS, p, c), self.cfg)
+            job._thread.join(30)
+        state = fb.load_state(self.cfg)
+        self.assertEqual(state["last_error"]["code"], "space")
+        # Teil-Backup: nicht stuendlich wiederholen, erst am naechsten Tag.
+        self.assertEqual(state["retry_at"], fb.next_due("daily", time.time()))
+        json.dumps(fb.status(self.cfg))
+
+    def run_job(self, cfg, error, quit=False):
+        job = fb.Job()
+
+        def fail(*args):
+            if quit:
+                job._quitting = True
+            raise error
+
+        with mock.patch.object(fb, "_sync_music", side_effect=fail):
+            job.start("backup", lambda p, c: fb.run(cfg, OPTS, p, c), cfg)
+            job._thread.join(30)
+        return fb.load_state(cfg)
+
+    def test_cancel_waits_for_the_next_regular_date(self):
+        cfg = {**self.cfg, "fullbackup_interval": "weekly"}
+        state = self.run_job(cfg, fb.Cancelled())
+        self.assertEqual(state["retry_at"], fb.next_due("weekly", time.time()))
+        self.assertFalse(state.get("last_error"))
+        # Abbruch schon beim Packen: kein Stand, ebenfalls kein Fehler.
+        fb._state_path(cfg).unlink()
+        job = fb.Job()
+        with mock.patch.object(fb, "_tracktab_zip", side_effect=fb.Cancelled()):
+            job.start("backup", lambda p, c: fb.run(cfg, OPTS, p, c), cfg)
+            job._thread.join(30)
+        state = fb.load_state(cfg)
+        self.assertEqual(state["retry_at"], fb.next_due("weekly", time.time()))
+        self.assertFalse(state.get("last_error"))
+
+    def test_quitting_does_not_postpone_by_a_week(self):
+        cfg = {**self.cfg, "fullbackup_interval": "weekly"}
+        state = self.run_job(cfg, fb.Cancelled(), quit=True)
+        self.assertEqual(state["retry_at"], fb.next_due("daily", time.time()))
+
+    def test_unexpected_music_error_is_recorded(self):
+        state = self.run_job(self.cfg, ValueError("kaputt"))
+        self.assertEqual(state["last_error"]["code"], "music")
+        self.assertEqual(state["retry_at"], fb.next_due("daily", time.time()))
+        part = fb.list_sets(fb.machine_dir(self.cfg))[0]["parts"]["music"]
+        self.assertFalse(part.get("running"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import threading
 from functools import lru_cache
 from pathlib import Path
@@ -274,10 +273,7 @@ def _decode(path: str, channels: int, max_seconds: float) -> np.ndarray:
         *downmix, "-ar", str(_SAMPLE_RATE),
         "-f", "f32le", "-",
     ]
-    out = subprocess.run(cmd, capture_output=True, timeout=300)
-    if out.returncode != 0 and not out.stdout:
-        raise RuntimeError(out.stderr.decode("utf-8", "replace").strip()[:200])
-    return np.frombuffer(out.stdout, dtype="<f4")
+    return media.pipe_pcm(cmd, 300)
 
 
 def _io_names(session, width: int) -> tuple[str, str]:
@@ -535,19 +531,10 @@ def plan_fields(cfg: dict, result: dict, existing: dict, existing_mood: str,
     `existing` ist tags.read_extra(path), `existing_mood` tags.read_mood(path),
     `edited` die von Hand gesetzten Stimmungen (db.mood_edit()) -- die gelten
     dann statt der Messung, und eine leere Liste leert auch das Mood-Feld.
-    Die Energie landet im gemeinsamen Kommentar-Eintrag der Analysen
-    (tags.plan_comment(), Einstellung bpmkey_comment_content) -- Tonart und
-    BPM dafuer aus der Datei, damit der Eintrag gleich aussieht wie nach der
-    BPM-/Tonart-Analyse.
+    Die Energie schreibt der Aufrufer danach ueber commentfield.after_analysis()
+    in den Kommentar, wenn das Muster sie enthaelt.
     """
     fields: dict = {}
-    camelot = str(existing.get("key") or "")
-    key_txt = tags.key_file_value(camelot, cfg) if camelot in tags.KEY_TABLE else ""
-    bpm = int(round(float(existing.get("bpm") or 0)))
-    comment = tags.plan_comment(cfg, str(existing.get("comment") or ""), key_txt,
-                                bpm, float(result.get("energy") or 0), {"energy"})
-    if comment is not None:
-        fields["comment"] = comment
     mode = write_mode(cfg)
     # "Nur wenn leer" gilt nur fuer die Analyse (Nutzervorgabe): ein Feld mit
     # Inhalt bleibt stehen. Von Hand geaendert schreibt server._write_mood_field().

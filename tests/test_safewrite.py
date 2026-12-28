@@ -35,6 +35,13 @@ class SafeWrite(unittest.TestCase):
                 self.assertTrue(tags.read_identity(str(f))["title"].startswith("Neuer Titel"))
         self.assertEqual(self.left_over(), [])
 
+    def test_fingerprint_never_reads_the_terminal(self):
+        """In eigener Prozessgruppe haelt macOS ein ffmpeg an, das die Tastatur anfasst."""
+        with mock.patch.object(media.subprocess, "run", wraps=subprocess.run) as run:
+            self.assertTrue(media.audio_fingerprint(str(self.mp3)))
+        self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertIn("-nostdin", run.call_args.args[0])
+
     def test_failure_restores_content(self):
         before, inode = self.mp3.read_bytes(), self.mp3.stat().st_ino
 

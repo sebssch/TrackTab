@@ -25,20 +25,20 @@ Namensnennung: *Demucs © Meta Platforms, Inc. and affiliates; ONNX-Export von H
 
 ## 2. Mitgelieferte Programme und Bibliotheken (`vendor/`)
 
-### FFmpeg 9.0.2 / ffprobe — **GPL-3.0-oder-später**
+### FFmpeg 9.1 / ffprobe — **GPL-3.0-oder-später**
 
 Der mitgelieferte Build stammt aus Homebrew und ist mit `--enable-gpl --enable-version3` gebaut (u. a. libx264, libx265, libmp3lame, libopus, libvpx, libdav1d, libSvtAv1, libvmaf). Damit gilt für die mitgelieferten FFmpeg-Programme und -Bibliotheken die GNU General Public License, Version 3 oder später. TrackTab ruft ffmpeg/ffprobe nur als eigenständige Programme auf (eigener Prozess).
 
 - Projekt und Lizenzhinweise: <https://ffmpeg.org/legal.html>
 - GPL-3.0-Text: <https://www.gnu.org/licenses/gpl-3.0.html>
-- Quellcode zu diesem Build: am Release (siehe unten), Original <https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz>; Build-Rezept (Homebrew-Formel `ffmpeg`): <https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/f/ffmpeg.rb>
+- Quellcode zu diesem Build: am Release (siehe unten), Original <https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz>; Build-Rezept (Homebrew-Formel `ffmpeg`): <https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/f/ffmpeg.rb>
 
-### LAME 4.0 (Programm `vendor/lame`) — **LGPL-2.0-oder-später**
+### LAME 4.1 (Programm `vendor/lame`) — **LGPL-2.0-oder-später**
 
 Der Konverter kodiert MP3 mit 320 kbit/s über das eigenständige Programm `lame` (eigener Prozess, unverändert aus der Homebrew-Formel `lame`, gleiche Version wie die in FFmpeg eingebundene `libmp3lame`). Es ist gegen die ohnehin mitgelieferte `libmpg123` gelinkt; im Programm selbst wurde nur der Ladepfad dieser Bibliothek auf `@executable_path/libs/` umgestellt, der Quellcode ist nicht verändert. *Dieses Produkt enthält LAME, ein MP3-Kodierer des LAME-Projekts: <https://lame.sourceforge.io>.*
 
 - Lizenztext: `licenses/ffmpeg-libs/lame/` (`COPYING` = LGPL, `LICENSE` = Hinweise des Projekts)
-- Quellcode: `lame-4.0.tar.gz` im `third-party-sources.zip` am Release, Original <https://downloads.sourceforge.net/project/lame/lame/4.0/lame-4.0.tar.gz>
+- Quellcode: `lame-4.1.tar.gz` im `third-party-sources.zip` am Release, Original <https://downloads.sourceforge.net/project/lame/lame/4.1/lame-4.1.tar.gz>
 - Ohne `lame` kodiert TrackTab über ffmpeg weiter (mit festem Lowpass von etwa 20 kHz bei 320 kbit/s).
 
 Mitgelieferte Bibliotheken in `vendor/libs/` (Lizenzen laut Projektangaben):
@@ -67,19 +67,19 @@ Mitgelieferte Bibliotheken in `vendor/libs/` (Lizenzen laut Projektangaben):
 | mutagen | 1.48.1 | **GPL-2.0-oder-später** | Tags und Cover lesen/schreiben, MP3-Details — Quellcode: am Release (siehe oben), Original <https://github.com/quodlibet/mutagen> · <https://pypi.org/project/mutagen/1.48.1/> |
 | numpy | 2.5.5 | BSD-3-Clause (u. a. 0BSD, MIT, Zlib, CC0 für Teile) | FFT, Stem-Trennung |
 | onnxruntime | 1.32.0 | MIT | Ausführung der Modelle |
-| libsonare | 1.10.0 | Apache-2.0 | BPM- und Tonart-Messung |
+| libsonare | 2.1.0 | Apache-2.0 | BPM- und Tonart-Messung |
 | pyrekordbox | 0.5.0 | MIT | Rekordbox-Datenbank |
 | Pillow | 13.0.0 | MIT-CMU | Cover-Prüfung |
-| PyYAML | 6.0.3 | MIT | Konfiguration |
+| PyYAML | 6.0.5 | MIT | Konfiguration |
 | rich | 15.0.0 | MIT | Terminal-Ausgabe |
-| PyObjC (Cocoa, Core) | 13.0 | MIT | macOS-App-Hülle |
+| PyObjC (Cocoa, Core) | 13.1 | MIT | macOS-App-Hülle |
 | LightGBM | 4.7.0 | MIT | Auto-Cue-Training in der App (nur beim Training geladen; Auto Cue selbst wertet die Bäume ohne LightGBM aus, `app/autocue/trees.py`) |
 | SciPy (nur `scipy.sparse` und Grundmodule) | 1.18.1 | BSD-3-Clause; BLAS/LAPACK über Apples Accelerate (Teil von macOS, nicht gebündelt). Gebündelt ist die GCC-Laufzeit aus gfortran 13.4.0: `libgfortran`/`libgcc_s` (GPL-3.0 mit GCC-Runtime-Ausnahme) und **`libquadmath` (LGPL-2.1-oder-später)** — Quellcode: am Release (siehe Abschnitt 2), Texte in `licenses/python/scipy-<Version>/LICENSE.txt` | Abhängigkeit von LightGBM |
-| narwhals | 2.29.0 | MIT | Abhängigkeit von LightGBM |
+| narwhals | 2.31.0 | MIT | Abhängigkeit von LightGBM |
 
 LightGBM braucht die OpenMP-Laufzeit **libomp** (LLVM-Projekt, Homebrew-Formel `libomp`), die über den Ladepfad von `lib_lightgbm.dylib` mit ins Bundle kommt: Apache-2.0 mit LLVM-Ausnahme, Text in [licenses/native/libomp/](licenses/native/libomp/), Quelle <https://openmp.llvm.org>. Sie wird nur beim Training geladen; ist das macOS älter als das, für das diese Bibliothek gebaut ist, bietet die App kein Training an.
 
-Dazu kommen mitgebündelte Abhängigkeiten dieser Pakete (u. a. SQLAlchemy, sqlcipher3-wheels, construct, bidict, packaging, protobuf, flatbuffers, psutil, Pygments, markdown-it-py, mdurl, python-dateutil, six, typing_extensions, tzdata) mit ihren Lizenztexten in [licenses/python/](licenses/python/). Vier davon verdienen einen eigenen Hinweis:
+Dazu kommen mitgebündelte Abhängigkeiten dieser Pakete (u. a. SQLAlchemy, sqlcipher3-wheels, construct, bidict, packaging, protobuf, flatbuffers, psutil, Pygments, markdown-it-py, mdurl, python-dateutil, typing_extensions, tzdata) mit ihren Lizenztexten in [licenses/python/](licenses/python/). Vier davon verdienen einen eigenen Hinweis:
 
 - **bidict** steht unter der **MPL-2.0** (schwaches Copyleft, mit der GPL-3.0 vereinbar). TrackTab nutzt es unverändert; Quellcode: <https://github.com/jab/bidict>.
 - **sqlcipher3-wheels** (zlib-Lizenz) enthält fest eingebunden **SQLCipher** (Zetetic LLC, BSD-3-Clause, Text in [licenses/other/](licenses/other/sqlcipher-LICENSE.md)) und **OpenSSL 3.x** (Apache-2.0, derselbe Text wie in `licenses/ffmpeg-libs/openssl@4/`).

@@ -5,9 +5,15 @@
 const fs = require("fs"), path = require("path"), vm = require("vm"), assert = require("assert");
 const UI = path.join(__dirname, "..", "app", "webui");
 const read = f => fs.readFileSync(path.join(UI, f), "utf8");
-const SOURCE = ["i18n/de.js", "i18n/en.js", "lucide-icons.js", "app.js", "replace.js", "dj.js"].map(read).join("\n");
+const SOURCE = ["i18n/de.js", "i18n/en.js", "lucide-icons.js", "app.js", "replace.js", "dj.js", "generator.js", "backup.js"].map(read).join("\n");
 
+// Gemerkt: jede Suche geht durch den ganzen Quelltext (~2 MB).
+const DECLARATIONS = new Map();
 function declaration(name) {
+  if (!DECLARATIONS.has(name)) DECLARATIONS.set(name, findDeclaration(name));
+  return DECLARATIONS.get(name);
+}
+function findDeclaration(name) {
   const m = new RegExp(`^(?:async )?function ${name}\\(|^(?:const|let|var) ${name}\\b`, "m").exec(SOURCE);
   if (!m) return null;
   if (!m[0].includes("function")) {
@@ -41,21 +47,233 @@ function load(fakes, run) {
 }
 const same = (a, b, msg) => assert.deepStrictEqual(JSON.parse(JSON.stringify(a)), b, msg);
 
+// Rekordbox-Warteschlange aus app.js mit nachgebautem Server: routes = {url: body => Antwort}.
+function rbQueue(routes, opts = {}) {
+  const seen = [], calls = [], failures = [], level = w => (w === "soft" ? "warn" : w ? "error" : "ok");
+  let reloads = 0;
+  const trees = {music: {nodes: []}, rekordbox: {loaded: true, loading: false, base: opts.base || [
+    {id: "1", parent: null, kind: "playlist", name: "Eins", seq: 1, count: 5}, {id: "2", parent: null, kind: "smart", name: "Zwei", seq: 2, count: 3}]}};
+  // Vorgemerktes im nachgebauten Server (rbjobs.py): merkt sich Auftraege, uebertraegt sie einzeln.
+  const jobs = opts.jobs || [];
+  const plan = {
+    "/api/rekordbox-jobs": b => {
+      const paths = (b.paths || []).filter(p => !(opts.inList || []).includes(p)), skipped = (b.paths || []).filter(p => !paths.includes(p));
+      const id = b.op === "add" && !paths.length ? null : 1 + Math.max(0, ...jobs.map(j => j.id));
+      if (id) jobs.push({id, op: b.op, node_id: b.id || null, parent_id: b.parent_id || null, before_id: b.before_id || null,
+        name: b.name || null, node_name: b.node_name || null, folder: !!b.folder, tmp_id: b.tmp_id || null, paths, error: null});
+      return {id, queued: paths, skipped, jobs: [...jobs]};
+    },
+    "/api/rekordbox-jobs-discard": b => { for (const id of b.ids) jobs.splice(jobs.findIndex(j => j.id === id), 1); return {jobs: [...jobs]}; },
+    "/api/rekordbox-jobs-step": () => {
+      if (opts.steps) return opts.steps.shift()();
+      if (opts.startsAfter === 0) throw Object.assign(new Error("laeuft"), {sticky: true});
+      if (opts.startsAfter) opts.startsAfter--;
+      const job = jobs.shift(), real = job.tmp_id ? "77" : null;
+      if (real) for (const j of jobs) for (const k of ["node_id", "parent_id"]) if (j[k] === job.tmp_id) j[k] = real;
+      return {job, done: true, left: jobs.length, result: {id: real || job.node_id, added: job.paths, ids: opts.ids}, jobs: [...jobs]};
+    },
+  };
+  const state = {extStyles: {}, treeClosed: [], view: "all", ...opts.state};
+  const api = load({
+    REKORDBOX_QUALITY_CHECK: false, EXT_TREES: trees, EXT_CONTENTS: new Map(), DATA: ["a", "b"].map(p => ({p, rb: 1})),
+    ROW_BY_PATH: new Map(), RB_WRITE_DLG: null, RB_SYNC_COUNTS: null, renderSourcesDot() {}, updateCards() {}, selectView(id) { calls.push({view: id}); },
+    openRekordboxWriteDialog() {}, askConfirmSimple: async () => true,
+    progressToast: () => ({update() {}, done: x => seen.push(["ok", x]), fail: (x, o) => { seen.push(["error", x]); failures.push(...((o || {}).failures || []).map(f => [f.path, f.error])); }}),
+    rbFetchStatus: async () => ({ok: true, running: !!opts.running, jobs: jobs.length}), rbRunning: !!opts.running,
+    fetch: async () => ({json: async () => ({ok: true, jobs: [...jobs]})}),
+    state, VIEWS: [], window: {scrollY: 0, scrollTo() {}}, setTimeout: setImmediate, syncAllLinks() {},
+    t: (k, v) => (k === "tree.copy_name" ? `${v.name} (Kopie)` : k + (v && v.count != null ? ":" + v.count : "")),
+    reloadTagsAfterPull: async () => {}, syncMarks: async () => {}, render() {}, renderTree() {}, saveFilters() {},
+    EXT_SOURCES: {rekordbox: {prefix: "rb:", root: "root:rekordbox"}, music: {prefix: "mu:", root: "root:music"}},
+    loadExtTree: async () => { reloads++; if (opts.refresh) throw new Error("Ansicht"); },
+    note: (text, warn) => seen.push([level(warn), text]), undoToast: text => seen.push(["ok", text]),
+    rbPost: async (url, body) => { calls.push({url, body}); return (plan[url] || routes[url])(body); },
+  }, `() => { [RB_JOBS, RB_QUEUE_BUSY, RB_TMP_IDS, RB_TMP_SEQ, RB_TOUCHED, RB_AFTER, rbEnqueue, rbWorkQueue, rbSettleQueue, rbQueueChanged,
+      rbJobFailed, rbAdoptTmp, rbForgetTmp, rbTmpRoot, extCopyLocal, moveExtNode, rbNewTmpId, rbIsTmp, rbShownId, rbRealId, rbOpenJobs, rbSessionToken, rbRefreshAfterWrite, rekordboxAddDone, extWrite, extNodeEdit,
+      extNodeStyle, setExtNodeStyle, extAddLocal, extMoveLocal, extCountLocal, extSubtreeIds, extSourceOfView,
+      RB_PLAN, RB_PLAN_LOADED, RB_PLAN_BUSY, RB_PLAN_DONE, RB_PLAN_NODES, rbLoadPlan, rbSetPlan, rbPlanApply, rbPlanLabel, rbPlanAppend, rbPlanList, loadExtPlaylist,
+      rbCopyWaits, rbPlanJob, rbDiscardPlan, rbLeaveGoneView, rbRunningError, rbReloadOpenList, deleteExtNode, runRekordboxJobs]; rbOverlay();
+    return {undo: undoRekordboxRemove, reload: rbLoadPlan, contents: rbPlanList, moveNode: moveExtNode, seed: (id, entry) => EXT_CONTENTS.set("rekordbox:" + id, entry), drop: dropTracksOnRekordbox, duplicate: duplicateExtNode, nodes: () => EXT_TREES.rekordbox.nodes, open: () => rbOpenJobs().length,
+      transfer: runRekordboxJobs, discard: rbDiscardPlan, remove: node => deleteExtNode("rekordbox", node), plan: () => RB_PLAN, reopen: rbOverlay,
+      busy: () => RB_QUEUE_BUSY, move: (id, before) => extWrite("rekordbox", {node: id, apply: n => extMoveLocal(n, id, null, before),
+        plan: () => ({op: "move", id: rbShownId(id), before_id: before, node_name: "x"}),
+        run: session => extNodeEdit("rekordbox", {op: "move", id: rbRealId(id), session}), failed() {}})}; }`);
+  return {api, seen, calls, failures, opts, state, reloads: () => reloads, idle: async () => { while (api.busy()) await new Promise(r => setImmediate(r)); }};
+}
+
 const PHRASE_CARRY_NAMES = `djTouched, djRebuildBeats, djCarryPhrases, djCarryTempo, djPhrasesStay, djPhraseKey, djSnapPhrases, djPhrasesFollow, djPhrasesStale, djTempoNow, djTempoMoved, djTempoSig, djSameTempo,
       djNearestBeat, djLowerBeat, djIsRamp, djRampTimes, djRampBpms, djRampAnchors, djRampPeriods, djRampOctaves, djRampFrom, djGridStartTolerance, djMainBpm,
       djRenumberPhrases, djPhraseIsHigh, djPhraseCategory, djRenumberFrom, djSegBeats`;
 
+const CAMELOT = Object.fromEntries(Array.from({length: 12}, (_, k) => [[k + 1 + "A", 1], [k + 1 + "B", 1]]).flat());
+
 const tests = {
+  "Harmonic Mixing: erlaubte Schritte haben eine Richtung"() {
+    const gen = load({KEY_TABLE: CAMELOT}, "() => { [genCamelot, genKeyMove]; return {genKeyMove, genKeyOk}; }");
+    const move = (a, b) => gen.genKeyMove({ky: a}, {ky: b});
+    const from8 = {};
+    for (const k of Object.keys(CAMELOT)) if (move("8A", k)) from8[k] = move("8A", k);
+    same(from8, {"3A": "drama", "5A": "surprise", "7A": "safe", "8A": "safe", "8B": "safe", "9A": "safe", "10A": "boost"});
+    same([move("12A", "2A"), move("12B", "7B"), move("3A", "10A"), move("1A", "10A"), move("10A", "8A"), move("5A", "10A")],
+      ["boost", "drama", "drama", "surprise", null, null]);
+    assert.equal(move("8A", ""), null);
+    // Streng und Locker bleiben, wie sie waren: ohne Richtung, ohne Spruenge.
+    const ok = (a, b, mode) => gen.genKeyOk({ky: a}, {ky: b}, mode);
+    same(["6A", "10A", "9B", "3A", "5A"].map(k => [ok("8A", k, "strict"), ok("8A", k, "loose"), ok("8A", k, "harmonic")]),
+      [[false, true, false], [false, true, true], [false, true, false], [false, false, true], [false, false, true]]);
+  },
+  async "Aus Playlist entfernen: Abbrechen laesst auch die Vormerkungen"() {
+    const real = {key: "a", entryId: "e1", contentId: "c1"}, queued = {key: "b", entryId: null, queued: 3};
+    let answer = false;
+    const calls = [], jobs = [];
+    const api = load({rbRunning: false, RB_PLAN_BUSY: false, rbCopyWaits: () => false, state: {selected: new Set()}, note() {}, t: k => k,
+      EXT_CONTENTS: new Map([["rekordbox:1", {entries: [real, queued]}]]),
+      currentRekordboxPlaylist: () => ({id: "1", key: "rekordbox:1", name: "x"}), rbEntriesForRows: () => [real, queued],
+      askConfirmSimple: async () => answer, rbSetPlan() {}, rbPreviewEntries: (key, next) => { jobs.push(next); },
+      rbEnqueue: async job => { jobs.push(job); }, rbPost: async url => { calls.push(url); return {jobs: []}; },
+    }, "() => removeFromRekordboxPlaylist");
+    await api([{}, {}]);
+    same([calls, jobs.length], [[], 0]);
+    answer = true;
+    await api([{}, {}]);
+    same(calls, ["/api/rekordbox-jobs-discard"]);
+    same(jobs[0], [queued]);
+    assert.equal(jobs.length, 2);
+  },
+  // Nutzervorgabe: Wunschzeit plus rund 10 %, gemessen ohne Intro/Outro.
+  async "Playlist-Builder: Wunschzeit bestimmt die Slotzahl"() {
+    const pool = [];
+    for (let k = 0; k < 400; k++) pool.push({p: "t" + k, a: "a" + k, ky: "8A", eg: 1 + k % 10, gs: [], du: 200 + (k * 37) % 240});
+    const notes = [], none = {querySelectorAll: () => [], querySelector: () => null};
+    let rows = pool;
+    const gen = load({KEY_TABLE: CAMELOT, GEN: null, apiMode: true, document: none, genPool: () => rows, genScheduleSave() {}, genRender() {},
+      note: text => notes.push(text), t: k => k, GENERATOR_CURVES: [],
+      // Intro und Outro je 30 s: gezaehlt werden du - 60.
+      fetch: async (url, req) => ({ok: true, json: async () => ({phrases: Object.fromEntries(JSON.parse(req.body).paths.map(p => {
+        const du = pool[Number(p.slice(1))].du;
+        return [p, [{kind: "intro", start: 0, end: 30}, {kind: "chorus", start: 30, end: du - 30}, {kind: "outro", start: du - 30, end: du}]];
+      }))})}),
+    }, `() => { [genRanks, genRng, genCandidates, genKeyOk, genCamelot, genKeyMove, genMoveCost, genBpmOk, genStyleSim, genFill, genFillSlots, genFillToTime, genEstimateCount,
+        genMeanSeconds, genTrackSeconds, genGoalSeconds, genCleanDuration, genPhrasesReady, genLoadPlaytimePhrases, genUpdatePlaytime, genPlaytime,
+        genSetCount, genResample, genPresetValue, genClampE, genCurveOf, GEN_PHRASES, GEN_PHRASES_LOADING];
+      return {genCleanDuration, fill: (g, which) => { GEN = g; return genFill(which); }}; }`);
+    const make = (duration, n = 4) => ({seed: 5, tracks: Array(n).fill(null), cfg: {preset: "balanced", duration, slots: Array.from({length: n}, () => ({e: 5, lock: false})),
+      gates: {bpm: "any", key: "any"}, knobs: {}, mode: "lean", cohesion: 0}});
+    const minutes = g => g.tracks.reduce((a, r) => a + (r ? r.du - 60 : 0), 0) / 60;
+    for (const want of [30, 60, 180]) {
+      const g = make(want);
+      await gen.fill(g, "empty");
+      assert.ok(minutes(g) >= want * 1.1 - 3 && minutes(g) <= want * 1.1 + 3, `${want}: ${minutes(g)}`);
+      assert.ok(g.tracks.every(Boolean) && g.tracks.length === g.cfg.slots.length && new Set(g.tracks).size === g.tracks.length);
+    }
+    // Gesperrtes und schon Belegtes bleibt, auch wenn das Ziel damit schon ueberschritten ist.
+    const g = make(10, 6);
+    g.tracks = pool.slice(0, 6); g.cfg.slots[5].lock = true;
+    await gen.fill(g, "empty");
+    same(g.tracks.map(r => r.p), ["t0", "t1", "t2", "t3", "t4", "t5"]);
+    await gen.fill(g, "all");
+    assert.ok(g.tracks.some(r => r.p === "t5"), "gesperrter Track noch da");
+    same(notes, []);
+    // Neu wuerfeln meidet, was schon im Set stand (derselbe Pool, dieselbe Kurve).
+    const again = make(60);
+    await gen.fill(again, "empty");
+    const was = new Set(again.tracks.map(r => r.p));
+    await gen.fill(again, "all");
+    const kept = again.tracks.filter(r => was.has(r.p)).length;
+    assert.equal(kept, 0, `wieder dieselben: ${kept} von ${again.tracks.length}`);
+    // Zu wenig Tracks: alles, was passt, ohne leere Slots, und ein Hinweis.
+    rows = pool.slice(0, 3);
+    const few = make(60);
+    await gen.fill(few, "empty");
+    assert.equal(few.tracks.filter(Boolean).length, few.tracks.length);
+    same(notes, ["gen.duration_short"]);
+    same(["", "0", "-5", "60", 99999, null].map(gen.genCleanDuration), [null, null, null, 60, 1440, null]);
+  },
+  // Sonst ergaenzt oder kuerzt genFillToTime() die Slots beim naechsten Fuellen wieder.
+  "Playlist-Builder: Slot von Hand dazu oder weg hebt die Wunschzeit auf"() {
+    const make = () => ({seed: 1, tracks: [{p: "a"}, {p: "b"}], cfg: {preset: "custom", duration: 60, slots: [{e: 5}, {e: 5}], gates: {}, knobs: {}}});
+    const click = load({GEN: null, genScheduleSave() {}, genRender() {}},
+      "() => { [genOnClick, genSetCountByHand, genSetCount]; return (g, dataset) => { GEN = g; genOnClick({target: {closest: () => ({dataset, classList: {contains: () => false}})}}); return g; }; }");
+    for (const [dataset, count] of [[{act: "addslot"}, 3], [{act: "slot-del", slot: "0"}, 1]]) {
+      const g = click(make(), dataset);
+      same([g.cfg.duration, g.cfg.slots.length, g.tracks.length], [null, count, count]);
+    }
+  },
+  "Harmonic Mixing: Fuellen haelt Abstand zwischen Spruengen"() {
+    const pool = [];
+    for (const ky of Object.keys(CAMELOT)) for (let e = 1; e <= 10; e++) for (let k = 0; k < 3; k++) pool.push({p: `${ky}-${e}-${k}`, a: `${ky}${e}${k}`, ky, eg: e, gs: []});
+    // Einmal laden, je Lauf nur GEN tauschen: jedes load() durchsucht den ganzen Quelltext.
+    const gen = load({KEY_TABLE: CAMELOT, GEN: null, genPool: () => pool, genScheduleSave() {}, genRender() {}, note() {}, t: k => k},
+      `() => { [genRanks, genRng, genCandidates, genJumpWish, genRises, genJumpSlots, genJumpRest, genMoveCost, genIsJump, genKeyMove, genSafeSteps,
+        genCamelot, genKeyOk, genBpmOk, genStyleSim, genFill, genFillSlots]; return {genKeyMove, fill: (g, which = "empty") => { GEN = g; genFill(which); }}; }`);
+    const fill = (energy, seed, tracks = [], lock = []) => {
+      const slots = energy.map((e, i) => ({e, lock: lock.includes(i)}));
+      const GEN = {seed, tracks: energy.map((_, i) => tracks[i] || null),
+        cfg: {slots, gates: {bpm: "any", key: "harmonic"}, knobs: {}, mode: "lean", cohesion: 0}};
+      gen.fill(GEN);
+      const moves = GEN.tracks.slice(1).map((r, i) => gen.genKeyMove(GEN.tracks[i], r));
+      if (lock.length) return moves;
+      assert.ok(moves.every(Boolean), "kein Clash");
+      const at = moves.map((m, i) => (m === "safe" ? -1 : i)).filter(i => i >= 0);
+      at.slice(1).forEach((k, i) => assert.ok(k - at[i] > 4, `Spruenge zu dicht: ${moves}`));
+      return moves;
+    };
+    const count = (runs, kind) => runs.flat().filter(m => m === kind).length;
+    const seeds = Array.from({length: 40}, (_, k) => k * 7919 + 1);
+    const rising = seeds.map(s => fill(Array.from({length: 16}, (_, i) => 2 + i * 0.5), s));
+    const falling = seeds.map(s => fill(Array.from({length: 16}, (_, i) => 9.5 - i * 0.5), s));
+    assert.ok(count(rising, "boost") > 40 && count(rising, "drama") > 5);
+    assert.ok(count(rising, "boost") > count(rising, "drama"));
+    same([count(falling, "boost"), count(falling, "drama")], [0, 0]);
+    const rare = count(rising, "surprise") + count(falling, "surprise");
+    assert.ok(rare > 0 && rare < 80, `selten: ${rare}`);
+    // Einen Slot neu wuerfeln: der ungesperrte Folgetrack zaehlt mit, kein Clash, Abstand bleibt.
+    for (const seed of seeds) {
+      const g = {seed, tracks: Array(16).fill(null), cfg: {slots: Array.from({length: 16}, (_, i) => ({e: 2 + i * 0.5})),
+        gates: {bpm: "any", key: "harmonic"}, knobs: {}, mode: "lean", cohesion: 0}};
+      gen.fill(g);
+      for (const slot of [3, 7, 11]) gen.fill(g, slot);
+      const moves = g.tracks.slice(1).map((r, i) => gen.genKeyMove(g.tracks[i], r));
+      assert.ok(moves.every(Boolean), `Clash: ${moves}`);
+      const at = moves.map((m, i) => (m === "safe" ? -1 : i)).filter(i => i >= 0);
+      at.slice(1).forEach((k, i) => assert.ok(k - at[i] > 4, `Spruenge zu dicht: ${moves}`));
+    }
+    // Gesperrter Track bei fallender Kurve: wird angesteuert statt angesprungen.
+    const into = seeds.map(s => fill(Array.from({length: 12}, (_, i) => 9 - i * 0.5), s,
+      {8: pool.find(r => r.ky === "8A" && r.eg === 5)}, [8])[7]);
+    assert.ok(into.every(Boolean) && into.filter(m => m !== "safe").length <= 4, `Spruenge in den gesperrten Track: ${into}`);
+    // Gesperrter Sprung 8A -> 10A (Index 8 -> 9): in seiner Naehe springt nichts. Ausgenommen
+    // die beiden Uebergaenge zum gesperrten Track hin, dort fehlt manchmal ein sicherer Weg.
+    const by = ky => pool.find(r => r.ky === ky && r.eg === 5);
+    for (const s of seeds) {
+      const moves = fill(Array.from({length: 14}, (_, i) => 3 + i * 0.5), s, {8: by("8A"), 9: by("10A")}, [8, 9]);
+      same([5, 6, 10, 11, 12, 13].map(slot => moves[slot - 1]), Array(6).fill("safe"));
+    }
+  },
+  "Harmonic Mixing: ohne passende Tonart lieber ein zweiter Sprung als ein Clash"() {
+    const row = (ky, p = ky) => ({p, a: p, ky, eg: 5, gs: []});
+    const g = {tracks: [row("8A"), row("10A"), null], cfg: {slots: [{e: 5}, {e: 5}, {e: 5}], knobs: {}, mode: "lean", cohesion: 0,
+      gates: {bpm: "any", key: "harmonic"}}};
+    const pick = pool => load({KEY_TABLE: CAMELOT, g, pool}, "() => genCandidates(g, 2, pool, {}, new Set())").map(c => c.r.ky);
+    same(pick([row("12A"), row("11A"), row("1A")]), ["11A"]);
+    same(pick([row("12A"), row("1A")]), ["12A"]);
+    same(pick([row("1A")]), ["1A"]);
+    // Gelockerte Stufe (hier: kein Tempo passt): ein Sprung steht vor dem Clash.
+    const bpm = (ky, bp) => ({...row(ky), bp});
+    const late = {tracks: [bpm("8A", 128), null], cfg: {...g.cfg, slots: [{e: 5}, {e: 5}], gates: {bpm: "3", half: false, key: "harmonic"}}};
+    same(load({KEY_TABLE: CAMELOT, late, pool: [bpm("1B", 141), bpm("10A", 140)], tempoEnds: r => ({start: r.bp, end: r.bp})},
+      "() => genCandidates(late, 1, pool, {}, new Set())").map(c => c.r.ky), ["10A", "1B"]);
+  },
   async "Dateien oeffnen: Zeilen erscheinen waehrend des Laufs, Abbrechen beendet ihn"() {
     // Jede Messung dauert eine Sekunde; `at(n)` laeuft, waehrend Datei n gemessen wird.
     const run = async (count, at = () => {}) => {
       let now = 0;
       const ctl = {drops: [], detail: null, drawn: [], asked: [], done: null, cancel: null, auto: []};
-      const fakes = {console, ctl, drops: ctl.drops, BPMKEY_AUTO: true, BPMKEY_AVAILABLE: true, GENREMOOD_AUTO: false,
+      const fakes = {console, ctl, drops: ctl.drops, BPMKEY_AUTO: ["key"], BPMKEY_AVAILABLE: true, GENREMOOD_AUTO: [],
         GENREMOOD_AVAILABLE: false, t: (k, v) => k + (v ? JSON.stringify(v) : ""), setDropsVisible() {},
         performance: {now: () => now}, document: {querySelector: s => (s.includes("detail") ? ctl.detail : null)},
         renderDrops: () => { ctl.detail = null; ctl.drawn.push(ctl.drops.map(r => r.p)); },
-        fromServerRow: row => ({p: row.path}), analyseBpmKey: async rows => { ctl.auto.push(rows.map(r => r.p)); },
+        fromServerRow: row => ({p: row.path}), analyseBpmKey: async (rows, isDrop, opts) => { ctl.auto.push([...rows.map(r => r.p), ...opts.parts]); },
         progressToast: (text, opts) => { ctl.cancel = opts && opts.onCancel;
           return {update() {}, done: (text, warn, o) => { ctl.done = {text, warn, fails: o.failures.length}; }}; },
         fetch: async (url, req) => {
@@ -74,7 +292,7 @@ const tests = {
     assert.ok(c.drawn.length > 2 && c.drawn.length < 6);        // danach gedrosselt
     same(c.drops.map(r => r.p), ["f6", "f5", "f4", "f2", "f1"]);
     same([c.done.warn, c.done.fails], ["soft", 1]);
-    same(c.auto, [["f1", "f2", "f4", "f5", "f6"]]);
+    same(c.auto, [["f1", "f2", "f4", "f5", "f6", "key"]]);
     // Aufgeklappter Track: erst am Ende wieder zeichnen.
     c = await run(6, (n, x) => { if (n === 2) x.detail = {}; });
     same(c.drawn.map(d => d.length), [1, 5]);
@@ -471,6 +689,145 @@ const tests = {
     assert.equal(go("Song (Free Download)", "\"(Free Download)\"", "").trim(), "Song");
     assert.equal(go("a, b", "\"a, b\"", "c"), "c", "Komma in Anfuehrungszeichen");
     assert.equal(go("", "x", "y"), "");
+    assert.equal(go("Daft _ Punk", "_", " "), "Daft Punk", "Leerzeichen nicht verdoppeln");
+    assert.equal(go("Song ft X", "ft", "feat. "), "Song feat. X");
+  },
+
+  "Standardregeln"() {
+    const python = require("path").join(__dirname, "..", ".venv", "bin", "python");
+    const rules = JSON.parse(require("child_process").execFileSync(python, ["-c",
+      "import json; from app import config; print(json.dumps(config.standard_replace_rules()))"],
+      {cwd: require("path").join(__dirname, "..")}));
+    const go = (value, field = "title") => load({value, field, rules},
+      "() => { REPLACE_RULES = rules; RULE_COMPILED = null; return applyRulesToValue(value, field).value; }");
+    // Klammern nur, wenn sie ganz aus Suchbegriffen bestehen.
+    assert.equal(go("Song (Official Video)"), "Song");
+    assert.equal(go("Song (Official Music Video) [HD]"), "Song");
+    assert.equal(go("[Promo Only] Song"), "Song");
+    assert.equal(go("Song (Free Download) (Club Mix)"), "Song (Club Mix)");
+    assert.equal(go("Song - (Out Now)"), "Song");
+    for (const keep of ["Song (Video Mix)", "Song (Free)", "Song (Music)", "Video", "(Promo)", "Official Girl",
+                        "Buggles - Video Killed the Radio Star", "India.Arie - Video", "Song (Live)", "Song - Dub"])
+      assert.equal(go(keep), keep);
+    assert.equal(go("Song - Official Video"), "Song");
+    assert.equal(go("Song | Lyric Video [HD]"), "Song");
+    // Unterstriche.
+    assert.equal(go("Daft_Punk__Get_Lucky"), "Daft Punk - Get Lucky");
+    assert.equal(go("__Song_"), "Song");
+    assert.equal(go("A _____ B"), "A - B");
+    assert.equal(go("a_b (HD)", "comment"), "a_b (HD)", "Kommentar bleibt");
+    assert.equal(go("Kauf [Beatport]", "comment"), "Kauf");
+  },
+
+  "Titel einer Ersetzungsregel"() {
+    const go = rule => load({STRINGS: {"rule.std_promo": 1}, t: (k, v) => k === "rule.std_promo" ? "Promo-Wörter" : v && v.rule || k,
+      rule: {fields: ["artist"], replace: "feat.", ...rule}},
+      "() => { REPLACE_RULES = [normalizeRule(rule)]; return [ruleTitle(rule), ruleLabel(REPLACE_RULES[0]), issueLabel('rule:' + rule.id)]; }");
+    const own = go({id: "r1", terms: "ft", name: "Featuring"});
+    assert.equal(own[1], "Featuring");
+    assert.ok(own[2].includes("Featuring") && !own[2].includes("ft →"), own[2]);
+    const none = go({id: "r1", terms: "ft"});
+    assert.equal(none[0], "");
+    assert.ok(none[1].startsWith("ft → feat."), "ohne Titel die Suchbegriffe");
+    assert.ok(none[2].includes("ft → feat."));
+    assert.equal(go({id: "std_promo", terms: "promo"})[0], "Promo-Wörter", "mitgelieferter Name");
+    assert.equal(go({id: "std_promo", terms: "promo", name: "Werbung"})[0], "Werbung");
+  },
+
+  "BPM gegen Beatgrid: wer allein steht, wird nie von selbst geaendert"() {
+    const go = (gridBpm, bp, cm, extra) => load({META: {}, t: (k, v) => v ? JSON.stringify(v) : k, r: {p: "/a.mp3", t: "Titel", gridBpm, bp, cm, ...extra}},
+      `() => {
+        const i = bpmIssueOf(r), c = bpmCheck(r);
+        return i ? [i.code, c.fileOff ? c.want : null, c.commentOff ? commentWithTempo(r.cm, c.want) : null] : null;
+      }`);
+    // Alles gleich, auch gerundet oder ohne Tempo im Kommentar.
+    for (const [g, b, c] of [[128, 128, "8A - 128 - E7"], [127.98, 128, "8A - 128"], [127.5, 127, "8A - 128"], [128, 128, "eigener Text"], [128, 128, ""]])
+      assert.equal(go(g, b, c), null, `${g}/${b}/${c}`);
+    // Zwei gegen eins: Feld falsch bzw. Kommentar falsch.
+    same(go(128.01, 98, "4A - 128 - E8"), ["bpm_grid", 128, null]);
+    same(go(128, 64, "4A - 128"), ["bpm_grid", 128, null], "halb, vom Kommentar bestaetigt");
+    same(go(128, 0, "4A - 128"), ["bpm_grid", 128, null], "leeres Feld");
+    same(go(128, 128, "4A - 98 - E8 - Purchased at Beatport"), ["bpm_grid", null, "4A - 128 - E8 - Purchased at Beatport"]);
+    same(go(128, 128, "Mein Text - 4A - 98"), ["bpm_grid", null, "Mein Text - 4A - 128"]);
+    // Grid allein: nur zur Pruefung.
+    same(go(140, 70, "4A - 70"), ["bpm_grid_check", 140, "4A - 140"]);
+    same(go(140, 70, ""), ["bpm_grid_check", 140, null]);
+    same(go(128, 98, "4A - 100"), ["bpm_grid_check", 128, "4A - 128"]);
+    same(go(128, 0, ""), ["bpm_grid_check", 128, null]);
+    // Zahlen im eigenen Text und mehrere Tempi sind kein Tempo im Kommentar.
+    for (const cm of ["Live - 99 - Berlin", "Top - 100", "99 - Problems", "8A - Top - 100"])
+      assert.equal(go(128, 128, cm), null, cm);
+    same(go(100, 128, "Top - 100"), ["bpm_grid_check", 100, null], "eigener Text ist kein zweiter Zeuge");
+    // Nur eine Zahl: vermutlich ein Tempo, aber nur von Hand.
+    same(go(128, 128, "100"), ["bpm_grid_check", null, "128"]);
+    assert.equal(go(110, 110, "12A - 128 - 110"), null);
+    // Kein festes Grid, Tempowechsel, Fremdzeile.
+    assert.equal(go(null, 98, "4A - 128"), null);
+    assert.equal(go(128, 98, "4A - 128", {t: "Song (128 - 98 BPM)"}), null);
+    assert.equal(go(128, 98, "4A - 128", {ext: true}), null);
+    // Mixtapes haben kein einzelnes Tempo.
+    for (const cm of ["---MIXTAPE", "--- Mixtape", "--Mixtape"]) assert.equal(go(123, 0, cm), null, cm);
+    assert.equal(go(123, 0, "", {ge: "Mixtape"}), null);
+  },
+
+  "BPM gegen Beatgrid: Quick Fix und Vorschau"() {
+    const go = (r, codes, skip) => load({META: {}, DATA: [], albumCoverIssueOf: () => null, USER_TAGS: new Map(), t: k => k,
+      r: {p: "/a.mp3", t: "Titel", ti: [], ...r}, codes: codes && new Set(codes), skip: new Set(skip || [])},
+      `() => {
+        rowIssuesAll = x => [bpmIssueOf(x)].filter(Boolean); REPLACE_RULES = [];
+        const p = quickFixPlan(r, false, {codes, skip});
+        return {body: p.body, codes: p.clientCodes, sync: p.sync};
+      }`);
+    const wrong = {gridBpm: 128, bp: 98, cm: "4A - 128 - E8"}, alone = {gridBpm: 140, bp: 70, cm: "4A - 70"};
+    same(go(wrong), {body: {bpm: 128}, codes: ["bpm_grid"], sync: true});
+    same(go({...wrong, bp: 128, cm: "4A - 98 - E8"}), {body: {comment: "4A - 128 - E8"}, codes: ["bpm_grid"], sync: true});
+    same(go(wrong, null, ["bpm"]), {body: {}, codes: [], sync: false}, "abgewaehlt");
+    same(go(alone), {body: {}, codes: [], sync: false}, "der normale Quick Fix laesst es stehen");
+    same(go(alone, ["bpm_grid_check"]), {body: {bpm: 140, comment: "4A - 140"}, codes: ["bpm_grid_check"], sync: true});
+    same(go(alone, ["bpm_grid_check"], ["comment"]).body, {bpm: 140});
+  },
+
+  async "Kommentar-Muster: der Plan laesst die Konfidenz der Zeile stehen"() {
+    const DATA = [{p: "/a.mp3", cf: 0.9}, {p: "/b.mp3", cf: 1}], plan = {old: "", new: "8A"};
+    await load({DATA, state: {}, fetch: async () => ({json: async () => ({ok: true, on: true, plans: {"/a.mp3": plan}})})},
+      "() => { [COMMENT_ON, COMMENT_FILTERS]; return loadCommentPlans; }")();
+    same(DATA, [{p: "/a.mp3", cf: 0.9, cmPlan: plan}, {p: "/b.mp3", cf: 1, cmPlan: null}]);
+  },
+
+  "Kommentar-Muster: eigene Gruppe, zaehlt nicht mit, Ignorieren und veralteter Plan"() {
+    const go = (r, ignored, filter) => load({META: {}, DATA: [], albumCoverIssueOf: () => null, USER_TAGS: new Map(), t: k => k,
+      r: {p: "/a.mp3", t: "Titel", ti: [], bp: 128, cm: "8A - 128", cmPlan: {old: "8A - 128", new: "8A - 128 - E7"}, ...r}, ignored, filter},
+      `() => {
+        rowIssuesAll = x => [bpmIssueOf(x)].filter(Boolean); REPLACE_RULES = [];
+        state.tagIssueFilter = filter || null;
+        if (ignored) IGN_ISSUES.set(r.p, new Set(ignored));
+        const plan = codes => quickFixPlan(r, false, {codes}).body;
+        return {open: !!commentIssueOpen(r), counted: rowIssues(r).length, listed: hasAnyTagIssues(r),
+                normal: plan(null), asked: plan(new Set([COMMENT_CODE]))};
+      }`);
+    const fixed = {comment: "8A - 128 - E7"};
+    same(go({}), {open: true, counted: 0, listed: false, normal: {}, asked: fixed});
+    same(go({}, null, "comment_pattern"), {open: true, counted: 0, listed: true, normal: {}, asked: fixed});
+    same(go({}, ["comment_pattern"], "comment_pattern"), {open: false, counted: 0, listed: false, normal: {}, asked: {}});
+    // Ausgenommene lassen sich wiederfinden, auch wenn ihr Kommentar gerade passt.
+    assert.equal(go({cmPlan: null}, ["comment_pattern"], "__ignored_comment__").listed, true);
+    // Kommentar inzwischen anders, ausgeblendeter Track.
+    assert.equal(go({cm: "von Hand"}).open, false);
+    assert.equal(go({ig: 1}).open, false);
+    // Offener BPM-Widerspruch geht vor, ein ignorierter nicht.
+    const bpm = {gridBpm: 128, bp: 98};
+    same(go(bpm), {open: false, counted: 1, listed: true, normal: {bpm: 128}, asked: {}});
+    assert.equal(go(bpm, ["bpm_grid"]).open, true);
+  },
+
+  "Konverter: angebotene Ziele rechnen nie hoch"() {
+    const go = (fam, kb, p) => load({r: {fam, kb, p}},
+      "() => CONVERT_TARGETS.filter(x => convertDecision(r, x.id) === 'allow').map(x => x.id)");
+    same(go("lossless", 0, "/a.flac"), ["mp3_320", "aac_256", "aiff", "wav", "alac"]);
+    same(go("lossless", 0, "/a.m4a"), ["mp3_320", "aac_256", "aiff", "wav", "flac"]);
+    same(go("lossy_mp3", 320, "/a.mp3"), ["aac_256"]);
+    same(go("lossy_mp3", 192, "/a.mp3"), []);
+    same(go("lossy_aac", 256, "/a.m4a"), []);
   },
 
   "Suchsyntax"() {
@@ -844,8 +1201,351 @@ const tests = {
     same(bad, []);
   },
 
+  // Nutzervorgabe: rot heisst "nicht in der Playlist"; gemeldet wird sonst nur, was schon in
+  // DIESER Playlist steht. Dass ein Track in Rekordbox schon existiert (rb), fragt nichts.
+  async "Rekordbox-Playlist: Ziehen fragt nur nach der Ziel-Playlist"() {
+    const run = async (add, opts = {}) => {
+      const rb = rbQueue({"/api/rekordbox-add-playlist": () => ({added: [], skipped: [], errors: {}, playlist: "Techno", ...add})}, opts);
+      await rb.api.drop("1", "Techno", ["a", "b"]);
+      await rb.idle();
+      return rb;
+    };
+    const both = await run({added: ["a", "b"]});
+    same(both.seen, [["ok", "toast.rekordbox_added:2"]]);
+    same(both.calls.map(c => c.url), ["/api/rekordbox-add-playlist"], "keine Uebertragung auf vorhandene Tracks");
+    same(both.calls[0].body.paths, ["a", "b"]);
+    same((await run({added: ["a"], skipped: ["b"]})).seen, [["ok", "toast.rekordbox_added:1, toast.rekordbox_skipped_suffix:1"]]);
+    same((await run({skipped: ["a", "b"]})).seen, [["ok", "toast.rekordbox_already:2"]]);
+    same((await run({added: ["a"], errors: {b: "x"}})).seen, [["error", "toast.rekordbox_not_added:1"], ["ok", "toast.rekordbox_added:1"]]);
+    // Geschrieben, nur die Ansicht hakt: hoechstens gelb.
+    same((await run({added: ["a", "b"]}, {refresh: true})).seen, [["ok", "toast.rekordbox_added:2"], ["warn", "rbqueue.after_failed"]]);
+  },
+
+  async "Rekordbox-Warteschlange: nacheinander, eine Sicherung, neue Playlist ist sofort Ziel"() {
+    let active = 0, most = 0;
+    const slow = async data => { most = Math.max(most, ++active); await new Promise(r => setImmediate(r)); active--; return data; };
+    const rb = rbQueue({
+      "/api/rekordbox-playlist-edit": b => slow({id: b.op === "move" ? b.id : "77", name: b.name}),
+      "/api/rekordbox-add-playlist": b => slow({added: b.paths, skipped: [], errors: {}}),
+    });
+    const names = () => rb.api.nodes().sort((a, b) => a.seq - b.seq).map(n => n.name);
+    const all = [rb.api.duplicate("rekordbox", rb.api.nodes()[0])];
+    same(names(), ["Eins", "Eins (Kopie)", "Zwei"], "steht sofort hinter dem Original");
+    const copy = rb.api.nodes().find(n => n.name === "Eins (Kopie)");
+    assert.ok(copy.id.startsWith("tmp-"));
+    same([copy.kind, copy.count], ["playlist", 5]);
+    all.push(rb.api.drop(copy.id, copy.name, ["a"]), rb.api.move(copy.id, "9"));
+    assert.equal(rb.api.open(), 3);
+    await Promise.all(all); await rb.idle();
+    same(rb.calls.map(c => [c.body.op || "add", c.body.id || c.body.playlist_id]), [["duplicate", "1"], ["add", "77"], ["move", "77"]]);
+    assert.equal(new Set(rb.calls.map(c => c.body.session)).size, 1, "ein Token je Lauf");
+    assert.equal(most, 1, "nie zwei gleichzeitig");
+    assert.equal(rb.reloads(), 1, "erst am Ende neu gelesen");
+    assert.equal(rb.api.open(), 0);
+    assert.ok(!rb.api.nodes().some(n => String(n.id).startsWith("tmp-")));
+  },
+
+  async "Rekordbox geoeffnet: vormerken, von Hand uebertragen, Reihenfolge und Kennungen"() {
+    const rb = rbQueue({}, {running: true, inList: ["b"]});
+    const urls = () => rb.calls.map(c => c.url).filter(Boolean);
+    await rb.api.duplicate("rekordbox", rb.api.nodes()[0]);
+    const copy = rb.api.nodes().find(n => n.name === "Eins (Kopie)");
+    await Promise.all([rb.api.drop(copy.id, copy.name, ["a", "b"]), rb.api.drop("1", "Eins", ["b"])]);
+    await rb.idle();
+    assert.ok(urls().every(u => u === "/api/rekordbox-jobs"), "nichts nach Rekordbox geschrieben");
+    same(rb.seen, [["ok", "rbplan.queued"], ["ok", "rbplan.queued rbplan.queued_skipped:1"], ["ok", "toast.rekordbox_already:1"]]);
+    same([rb.reloads(), rb.api.plan().map(j => j.op)], [0, ["duplicate", "add"]]);
+    same(rb.api.nodes().find(n => n.id === copy.id).count, 6, "steht samt Anzahl im Baum");
+    // Geschlossen, aber es wartet noch etwas: hinten anstellen, sonst stimmt die Reihenfolge nicht.
+    rb.opts.running = false;
+    await rb.api.move("2", "1");
+    await rb.idle();
+    same([rb.api.plan().map(j => j.op), urls().includes("/api/rekordbox-playlist-edit")], [["duplicate", "add", "move"], false]);
+    // Loeschen saehe einen Baum, den Rekordbox noch nicht hat.
+    await rb.api.remove(rb.api.nodes().find(n => n.id === "1"));
+    same([rb.seen.at(-1), rb.calls.at(-1).url], [["warn", "rbplan.first"], "/api/rekordbox-jobs"]);
+    await rb.api.transfer();
+    same(rb.seen.at(-1), ["ok", "rbplan.done"]);
+    same([rb.api.plan(), new Set(rb.calls.filter(c => /step/.test(c.url || "")).map(c => c.body.session)).size], [[], 1]);
+  },
+
+  async "Rekordbox: Kopie wartet, das Original laesst sich bis dahin nicht aendern"() {
+    const job = {id: 1, op: "duplicate", node_id: "8", parent_id: null, before_id: null, name: "Kopie", node_name: null, folder: true, tmp_id: "tmp-1", paths: [], error: null};
+    const nodes = [{id: "8", parent: null}, {id: "1", parent: "8"}, {id: "2", parent: null}];
+    const notes = [], sent = [];
+    let current = "1";
+    const api = load({EXT_TREES: {rekordbox: {nodes, base: nodes}}, RB_PLAN: [job], rbRunning: false, RB_PLAN_BUSY: false, t: k => k, note: text => notes.push(text),
+      state: {selected: new Set()}, DATA: [{k: "a"}, {k: "b"}], extRowKey: r => r.k, saveFilters() {}, syncSortHeaders() {}, askConfirmSimple: async () => true,
+      currentRekordboxPlaylist: () => ({id: current, key: "k", name: "x"}), EXT_CONTENTS: new Map([["k", {entries: [{key: "a", entryId: "e1"}, {key: "b", entryId: "e2"}]}]]),
+      rbEntriesForRows: () => [{key: "a", entryId: "e1"}], rbPreviewEntries() {}, rbEnqueue: async j => { sent.push(j.node); }},
+      "() => { [rbCopyWaits, rbShownId, RB_TMP_IDS]; return {remove: removeFromRekordboxPlaylist, reorder: reorderRekordboxPlaylist}; }");
+    await api.remove([{}]);
+    await api.reorder([0], {k: "b"}, "after");
+    same([notes, sent], [["rbplan.copy_first", "rbplan.copy_first"], []]);
+    current = "2";
+    await api.remove([{}]);
+    await api.reorder([0], {k: "b"}, "after");
+    same([notes.length, sent], [2, ["2", "2"]]);
+    // Rueckgaengig aus einem Toast von vorher laeuft ueber die Warteschlange.
+    const rb = rbQueue({"/api/rekordbox-restore-entries": () => ({restored: ["c1"]})}, {jobs: [{...job, node_id: "1", folder: false}]});
+    await rb.api.reload();
+    await rb.api.undo("1", "Eins", ["c1"]);
+    await rb.api.undo("2", "Zwei", ["c1"]);
+    await rb.idle();
+    same([rb.seen.map(x => x[0]), rb.calls.map(c => c.body.playlist_id)], [["error", "ok"], ["2"]]);
+  },
+
+  async "Backup einlesen: eigene Backups aller Plaene, neueste zuerst"() {
+    const set = (name, created, ok = true) => ({name, created, parts: {tracktab: {ok}}});
+    const calls = [], picked = {has: {}, source: "/x"};
+    const api = load({MOVE_PICK: null, t: k => k, esc: s => String(s), fbRow: (i, tone, title, sub, btn) => title + btn, moveCard: h => h, fbDate: d => "D" + d,
+      moveBtn: (act, icon, label, arg) => act === "pick-set" ? `[${arg}]` : "", fbParts: () => "", moveDraw() {}, fbNote: () => "",
+      FB_STATUS: {plans: [{id: "bp_a", name: "SSD", sets: [set("alt", 1), set("kaputt", 9, false)]}, {id: "bp_b", name: "NAS", sets: [set("neu", 5)]}]},
+      fbApi: async (url, body) => { calls.push([url, body]); return picked; }}, "() => { [fbUsable]; return {step: moveStepSource, act: moveAction}; }");
+    const html = api.step()[0];
+    same(html.match(/D\d[^\[]*\[[^\]]*\]/g), ["D5 · NAS[bp_b/neu]", "D1 · SSD[bp_a/alt]"]);
+    await api.act("pick-set", "bp_b/neu");
+    same(calls, [["/api/migrate/pick", {plan: "bp_b", name: "neu"}]]);
+  },
+
+  async "Beenden waehrend Backup oder Wiederherstellung: Grund nennen und zum Lauf springen"() {
+    const de = vm.runInNewContext(read("i18n/de.js") + ";I18N_DE"), en = vm.runInNewContext(read("i18n/en.js") + ";I18N_EN");
+    const seen = [];
+    const overlay = {style: {display: "none"}};
+    const show = load({t: k => k, note: (text, warn) => { assert.ok(de[text] && en[text], text); seen.push([text, warn]); },
+      document: {getElementById: id => id === "settingsOverlay" ? overlay : id}, openMove: async () => seen.push("move"),
+      openSettings: async () => { seen.push("settings"); overlay.style.display = "flex"; }, fbLoad: async () => seen.push("load"),
+      showSettingsSpot: (sg, el) => seen.push([sg, el])}, "() => showQuitBlocker");
+    const run = async (blocked, cancellable) => { seen.length = 0; await show({blocked, cancellable}); return [...seen]; };
+    same(await run("backup", true), [["quit.blocked_backup", "soft"], "settings", ["fullbackup", "fbPlans"]]);
+    same(await run("backup", true), [["quit.blocked_backup", "soft"], "load", ["fullbackup", "fbPlans"]]);
+    same(await run("restore", true), [["quit.blocked_restore", "soft"], "move"]);
+    same(await run("restore", false), [["quit.blocked_restore_short", "soft"]]);
+    same(await run("backup", false), [["quit.blocked_backup_short", "soft"]]);
+  },
+
+  async "Automatisches Backup: ein Fehler meldet sich ohne offene Einstellungen"() {
+    const notes = [];
+    let job = {seq: 0, running: false}, watched = 0, plans = [];
+    const plan = more => ({name: "SSD", interval: "daily", due: true, target: {state: "ok"}, last_ok: null, last_error: null, ...more});
+    const api = load({FB_TIMER: null, FB_SEQ: null, MOVE_ACTIVE: false, setInterval() {}, t: k => k, note: (text, warn) => notes.push([text, warn]), fbDate: String, fbErrorText: e => e.code,
+      esc: String, fbSendBrowserState() {}, openMove() {}, fbLoad: async () => ({plans, job}), fbWatch: () => { watched++; }, fbApi: async () => ({job})},
+      "() => { [FB_POLL_MS]; return {init: initFullBackup, poll: fbPollJob}; }");
+    await api.poll();
+    job = {seq: 1, running: true, scheduled: true}; await api.poll();
+    assert.equal(watched, 0);
+    job = {seq: 1, running: false, scheduled: true, error: {code: "space"}}; await api.poll();
+    assert.equal(watched, 1);
+    job = {seq: 2, running: false, scheduled: true, result: {complete: true}}; await api.poll();
+    job = {seq: 3, running: false, kind: "verify", error: {code: "x"}}; await api.poll();
+    assert.equal(watched, 1, "gelungen oder aus einem anderen Fenster: keine Meldung");
+    // Schon vor dem Laden gescheitert; ein Plan ohne Platte meldet sich nur einmal.
+    plans = [plan({last_error: {code: "space", ts: 1}}), plan({last_error: {code: "space", ts: 1}, target: {state: "missing"}}), plan({interval: "off", last_error: {code: "space", ts: 1}})];
+    await api.init();
+    same(notes, [["fb.due_unavailable", "soft"], ["fb.plan_failed", true]]);
+  },
+
+  async "Rekordbox-Ordner duplizieren: Inhalt steht als Vorschau da und bekommt seine echten Kennungen"() {
+    const base = () => [{id: "1", parent: null, kind: "folder", name: "Sets", seq: 1, count: 0}, {id: "2", parent: "1", kind: "folder", name: "Unter", seq: 1, count: 0},
+      {id: "3", parent: "2", kind: "playlist", name: "Tief", seq: 1, count: 4}, {id: "4", parent: null, kind: "playlist", name: "Zwei", seq: 2, count: 1}];
+    const look = () => ({state: {extStyles: {"rekordbox:3": {color: "fl2"}}, treeClosed: ["rekordbox:1", "rekordbox:2"]}, base: base()});
+    const kids = (rb, id) => rb.api.nodes().filter(n => n.parent === id);
+    const copyOf = rb => rb.api.nodes().find(n => n.name === "Sets (Kopie)");
+    // Direkt geschrieben.
+    const rb = rbQueue({"/api/rekordbox-playlist-edit": b => ({id: "70", name: b.name, ids: {2: "72", 3: "73"}})}, look());
+    const all = rb.api.duplicate("rekordbox", rb.api.nodes()[0]), tmp = copyOf(rb).id;
+    same(kids(rb, tmp).map(n => [n.id, n.name, n.preview]), [[tmp + "/2", "Unter", true]]);
+    same(kids(rb, tmp + "/2").map(n => [n.id, n.name, n.count, n.preview]), [[tmp + "/3", "Tief", 4, true]]);
+    await all; await rb.idle();
+    same([kids(rb, "70").map(n => [n.id, n.preview]), kids(rb, "72").map(n => n.id)], [[["72", false]], ["73"]]);
+    same([rb.state.extStyles, rb.state.treeClosed], [{"rekordbox:3": {color: "fl2"}, "rekordbox:73": {color: "fl2"}},
+      ["rekordbox:1", "rekordbox:2", "rekordbox:70", "rekordbox:72"]]);
+    // Vorgemerkt: ansehen ja, verschieben nein; Verwerfen raeumt alles ab.
+    const plan = rbQueue({}, {...look(), running: true, ids: {2: "78", 3: "79"}});
+    await plan.api.duplicate("rekordbox", plan.api.nodes()[0]); await plan.idle();
+    same(plan.api.plan().map(j => [j.op, j.node_id, j.folder]), [["duplicate", "1", true]]);
+    const deep = plan.api.nodes().find(n => n.name === "Tief" && n.preview);
+    plan.api.seed("3", {paths: ["a"], entries: [{key: "a", entryId: "e", contentId: "c"}], set: new Set(["a"])});
+    same((await plan.api.contents(deep.id)).entries, [{key: "a", entryId: null, contentId: "c", queued: null}]);
+    const before = plan.calls.length;
+    await plan.api.moveNode({source: "rekordbox", node: deep}, {dataset: {lazy: "rekordbox"}}, "into");
+    same([plan.calls.length, plan.seen.at(-1)], [before, ["warn", "rbplan.copy_waits"]]);
+    plan.opts.running = false;
+    await plan.api.transfer();
+    same(plan.state.treeClosed, ["rekordbox:1", "rekordbox:2", "rekordbox:77", "rekordbox:78"]);
+    assert.ok(!plan.api.nodes().some(n => String(n.id).startsWith("tmp-")));
+    const drop = rbQueue({}, {...look(), running: true});
+    await drop.api.duplicate("rekordbox", drop.api.nodes()[0]); await drop.idle();
+    await drop.api.discard([1]);
+    same([drop.api.nodes().length, drop.state.treeClosed, drop.state.extStyles], [4, ["rekordbox:1", "rekordbox:2"], {"rekordbox:3": {color: "fl2"}}]);
+    // Scheitert das Schreiben, bleibt ebenfalls nichts zurueck.
+    const bad = rbQueue({"/api/rekordbox-playlist-edit": () => { throw new Error("kaputt"); }}, look());
+    await bad.api.duplicate("rekordbox", bad.api.nodes()[0]); await bad.idle();
+    same([bad.api.nodes().length, bad.state.treeClosed, bad.seen], [4, ["rekordbox:1", "rekordbox:2"], [["error", "tree.duplicate_failed"]]]);
+  },
+
+  async "Rekordbox startet waehrend der Uebertragung: der Rest bleibt vorgemerkt"() {
+    const rb = rbQueue({}, {running: true, startsAfter: 1});
+    await rb.api.duplicate("rekordbox", rb.api.nodes()[0]);
+    const tmp = rb.api.nodes().find(n => n.name === "Eins (Kopie)").id;
+    await rb.api.drop(tmp, "Eins (Kopie)", ["a"]);
+    await rb.idle();
+    await rb.api.transfer();
+    same([rb.seen.at(-1), rb.api.plan().map(j => [j.op, j.node_id])], [["error", "rbplan.interrupted:1"], [["add", "77"]]]);
+    // Startet es genau beim direkten Schreiben, geht die Aenderung nicht verloren.
+    const late = rbQueue({"/api/rekordbox-add-playlist": () => { throw Object.assign(new Error("laeuft"), {sticky: true}); }});
+    await late.api.drop("1", "Eins", ["a"]);
+    await late.idle();
+    same([late.seen, late.api.plan().map(j => j.paths)], [[["ok", "rbplan.queued_behind"]], [["a"]]]);
+  },
+
+  async "Rekordbox-Uebertragung: Mitverworfenes und Abgelehntes steht in der Meldung"() {
+    const job = (id, op, more) => ({id, op, node_id: null, parent_id: null, before_id: null, name: null, node_name: "Eins", folder: false, tmp_id: null, paths: [], error: null, ...more});
+    const jobs = [job(1, "duplicate", {node_id: "1", name: "Kopie", tmp_id: "tmp-1"}), job(2, "add", {node_id: "tmp-1", node_name: "Kopie", paths: ["a", "b"]}),
+      job(3, "add", {node_id: "2", node_name: "Zwei", paths: ["a", "b"]})];
+    const rb = rbQueue({}, {jobs, steps: [
+      () => { const gone = jobs.splice(0, 2); return {job: gone[0], done: true, dropped: "gibt es nicht mehr", dropped_ids: [1, 2], jobs: [...jobs]}; },
+      () => { jobs[0] = {...jobs[0], paths: ["b"]}; return {job: jobs[0], done: false, result: {added: ["a"], errors: {b: "kaputt"}}, jobs: [...jobs]}; },
+      () => { throw new Error("b: kaputt"); }]});
+    await rb.api.transfer();
+    same(rb.failures, [["rbqueue.job_duplicate", "gibt es nicht mehr"], ["rbqueue.job_add:2", "rbplan.dropped_with"], ["b", "kaputt"]]);
+    same([rb.seen.at(-1), rb.api.plan().map(j => j.paths)], [["error", "rbplan.failed:1"], [["b"]]]);
+  },
+
+  async "Rekordbox-Uebertragung: Verwerfen wartet, bis sie fertig ist"() {
+    const jobs = [{id: 1, op: "create", node_id: null, parent_id: null, before_id: null, name: "Neu", node_name: null, folder: false, tmp_id: "tmp-1", paths: [], error: null}];
+    const rb = rbQueue({}, {jobs, steps: [async () => { await rb.api.discard([1]); return {job: jobs.shift(), done: true, result: {id: "77"}, jobs: []}; }]});
+    await rb.api.transfer();
+    same([rb.seen, rb.calls.filter(c => c.url === "/api/rekordbox-jobs-discard").length], [[["warn", "rbplan.discard_busy"], ["ok", "rbplan.done"]], 0]);
+  },
+
+  "Rekordbox geoeffnet: Sperre nur fuer das, was sich nicht vormerken laesst"() {
+    const menu = (rbRunning, node) => load({rbRunning, rbAgent: false, ICONS: {}, EXT_SOURCES: {rekordbox: {prefix: "rb:"}}, document: {addEventListener() {}},
+      t: k => k, node, columnViewMenuItem: () => null}, "() => extNodeMenuItems('rekordbox', node).filter(i => i.label).map(i => [i.label, i.rblock || null, rbLockAttr(i.rblock)])");
+    const list = {id: "1", kind: "playlist", name: "Eins"}, by = rows => Object.fromEntries(rows.map(r => [r[0], r[2]]));
+    const open = by(menu(true, list));
+    same(open["rbpush.menu"], ' data-rblock="rbpush.menu" aria-disabled="true"');
+    same(open["tree.delete"], ' data-rblock="tree.delete" aria-disabled="true"');
+    // Wird vorgemerkt: bleibt bedienbar.
+    same([open["tree.edit"], open["tree.duplicate"]], ["", ""]);
+    // Geschlossen: nur die Kennzeichnung fuer rbSyncLocks(), keine Sperre.
+    same(by(menu(false, list))["tree.delete"], ' data-rblock="tree.delete"');
+    // Nur vorgemerkte Playlist: verwerfen geht immer.
+    same(by(menu(true, {...list, id: "tmp-1"}))["rbplan.discard_node"], "");
+  },
+
+  "Rekordbox geoeffnet: Entfernen gesperrt, ausser fuer blosse Vormerkungen"() {
+    const attr = load({rbRunning: true, extRowKey: r => r.p,
+      EXT_CONTENTS: new Map([["1", {entries: [{key: "a", entryId: "9"}, {key: "b", queued: 3}]}]])},
+      "() => { [rbLockAttr, rbLockEntries, rbLock, rbWrittenKeys, esc]; return paths => rbLockAttr(rbLockEntries({key: '1'}, paths.map(p => ({p})), {title: 'weg'}).rblock); }");
+    same([attr(["a"]), attr(["b"]), attr(["a", "b"])],
+      [' data-rblock="weg" aria-disabled="true"', "", ' data-rblock="weg" aria-disabled="true"']);
+  },
+
+  "Rekordbox geoeffnet: der Hinweis nennt Aktion und Grund"() {
+    const text = rbAgent => load({rbAgent, t: (k, v) => (v ? `${k}:${v.action}` : k)}, "() => rbLockText('Update')");
+    same(text(false), {title: "rbplan.is_open", hint: "rbplan.locked_open:Update"});
+    same(text(true), {title: "rbplan.is_agent", hint: "rbplan.locked_agent:Update"});
+  },
+
+  async "Zweites Fenster: gleiche Anzahl, anderer Inhalt wird neu geladen"() {
+    let loads = 0, jobs = [{id: 1}];
+    const set = [];
+    const api = load({RB_PLAN: [{id: 1}], RB_PLAN_LOADED: true, RB_PLAN_REV: "1.1", RB_PLAN_BUSY: false, RB_QUEUE_BUSY: false, rbRunning: false, rbAgent: false,
+      fetch: async () => { loads++; return {json: async () => ({ok: true, jobs})}; }, renderTree() {}, renderBulkBar() {},
+      rbSetPlan: list => set.push(list.map(j => j.id)), set}, "() => { [rbLoadPlan]; return {adopt: rbAdoptStatus, set}; }");
+    const tick = async rev => { api.adopt({running: false, agent: false, jobs: 1, rev}); await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)); };
+    await tick("1.1");
+    same(loads, 0);
+    jobs = [{id: 2}];
+    await tick("1.2");
+    await tick("1.2");
+    same([loads, api.set], [1, [[2]]]);
+  },
+
+  async "Rekordbox geoeffnet: vorgemerkte Playlist loeschen verwirft nur die Vormerkung"() {
+    const rb = rbQueue({}, {running: true});
+    await rb.api.duplicate("rekordbox", rb.api.nodes()[0]);
+    await rb.idle();
+    await rb.api.remove(rb.api.nodes().find(n => n.name === "Eins (Kopie)"));
+    same([rb.api.plan(), rb.api.nodes().map(n => n.name), rb.calls.at(-1).url], [[], ["Eins", "Zwei"], "/api/rekordbox-jobs-discard"]);
+  },
+
+  async "Rekordbox-Warteschlange: gescheitertes Anlegen schreibt an keine erfundene Kennung"() {
+    // Scheitert nur das Anlegen, geht nichts an eine erfundene Kennung.
+    const bad = rbQueue({"/api/rekordbox-playlist-edit": () => { throw new Error("kaputt"); }, "/api/rekordbox-add-playlist": () => ({added: ["a"], skipped: [], errors: {}})});
+    const first = bad.api.duplicate("rekordbox", bad.api.nodes()[0]);
+    const tmp = bad.api.nodes().find(n => String(n.id).startsWith("tmp-"));
+    await Promise.all([first, bad.api.drop(tmp.id, tmp.name, ["a"])]);
+    await bad.idle();
+    same(bad.calls.map(c => c.url), ["/api/rekordbox-playlist-edit"]);
+    same(bad.seen.map(x => x[0]), ["error", "error"]);
+  },
+
+  "Einstellungen: jede Gruppe steht auf genau einer Seite"() {
+    const {pages, layout, icons} = JSON.parse(load({}, () => JSON.stringify({pages: SETTINGS_PAGES, layout: SETTINGS_LAYOUT,
+      icons: SETTINGS_PAGES.filter(p => !LUCIDE_ICONS[p.icon]).map(p => p.icon)})));
+    // Eine Gruppe ohne Seite waere unsichtbar, bliebe aber im DOM und wuerde gespeichert.
+    same([...layout].sort(), pages.flatMap(p => [...p.groups]).sort(), "Gruppen ohne oder mit zwei Seiten");
+    // Gleiche Reihenfolge: innerhalb einer Seite entscheidet das DOM, bei der Suche ueber alle.
+    same(layout, pages.flatMap(p => [...p.groups]), "Reihenfolge");
+    const py = fs.readFileSync(path.join(UI, "..", "settings.py"), "utf8");
+    const groups = [...py.matchAll(/^        "id": "(\w+)",(?:\s*"parent": "(\w+)")?/gm)];
+    assert.ok(groups.length > 10, "Gruppen in settings.py nicht gefunden");
+    for (const [, id, parent] of groups) if (!parent) assert.ok(layout.includes(id), id + " fehlt in SETTINGS_LAYOUT");
+    same(icons, [], "Icon fehlt");
+    for (const f of ["i18n/de.js", "i18n/en.js"]) for (const p of pages) for (const key of [p.nav, p.label])
+      assert.ok(read(f).includes(`"${key}": `), `${f}: ${key} fehlt`);
+    // Seiten einer Gruppe stehen zusammen, sonst kaeme ihre Ueberschrift doppelt.
+    const navs = pages.map(p => p.nav).filter((n, i, all) => n !== all[i - 1]);
+    assert.strictEqual(new Set(navs).size, navs.length);
+  },
+  "Einstellungen: automatisch gemessen wird nur, was eingeschaltet ist"() {
+    const parts = v => load({v}, '() => autoDropParts(v, ["bpm", "key"])');
+    same(parts({measure_bpm: true, measure_key: true, bpm_auto_drops: false, key_auto_drops: true}), ["key"]);
+    same(parts({measure_bpm: true, measure_key: false, bpm_auto_drops: true, key_auto_drops: true}), ["bpm"]);
+  },
+  "Einstellungen: Sperr-Hinweis nur, wenn die Freigabe woanders liegt"() {
+    const near = id => load({id, document: {getElementById: () => ({checked: false, value: "", closest: () => "rekordbox"})}},
+      '() => !!settingSourceNear(settingRequirement(id), {closest: () => "rekordbox"})');
+    same([near("on:rekordbox_mytags"), near("rekordbox"), near("vocals")], [true, true, false]);
+    const far = load({document: {getElementById: () => ({closest: () => "stems"})}},
+      '() => settingSourceNear(settingRequirement("stems"), {closest: () => "rekordbox"})');
+    assert.strictEqual(far, null);
+  },
+  "Komplettes Backup: Plaene, fehlende Platte, Meldungen am richtigen Ort"() {
+    const boxes = {fbPlans: {}, fbSets: {}, fbMove: {}};
+    const part = {ok: true, size: 5};
+    const plan = (id, state, more) => ({id, name: id.toUpperCase(), folder: "/Users/x/" + id, interval: "weekly", keep: 3,
+      rekordbox: true, music: false, last_ok: 1e9, next_due: 2e9, due: false, last_error: null,
+      target: {state, folder: "/Users/x/" + id, volume: "", free: 0, same_disk: false}, sets: [], ...more});
+    const status = {job: {running: false}, moving: false, has_rekordbox: false, once: {}, plans: [
+      plan("a", "ok", {sets: [{name: "s1", created: 1e9, complete: true, parts: {tracktab: part}}]}),
+      plan("b", "missing", {due: true})]};
+    const draw = (...args) => load({LANG: "de", boxes, status, args, esc: x => String(x), document: {getElementById: id => boxes[id]},
+      t: (key, vars) => key + (vars && vars.name ? ":" + vars.name : ""), SVG: x => x},
+      "function () { FB_STATUS = status; fbDraw(...args); return fbPath('/Users/x/Musik'); }");
+    same(draw(), "~/Musik");
+    const count = (html, act) => html.split(`data-fb="${act}"`).length - 1;
+    same(["start", "edit", "add", "once"].map(a => count(boxes.fbPlans.innerHTML, a)), [1, 2, 1, 1], "Knoepfe");
+    assert.ok(boxes.fbPlans.innerHTML.includes("fb.due_away") && !boxes.fbPlans.innerHTML.includes("fb.part_rekordbox"));
+    assert.ok(boxes.fbSets.innerHTML.includes("fb.sets_away"));
+    draw("MELDUNG", false, "a/s1");
+    same([boxes.fbPlans, boxes.fbSets].map(b => b.innerHTML.includes("MELDUNG")), [false, true], "am Stand");
+    draw("MELDUNG", true, "b/weg");
+    assert.ok(boxes.fbPlans.innerHTML.indexOf("MELDUNG") > boxes.fbPlans.innerHTML.indexOf("fb.due_away"), "am Plan");
+    status.job = {running: true, kind: "once", plan: "", set: "", phase: "music", done: 1, total: 2};
+    draw();
+    same(["start", "edit", "once", "cancel"].map(a => count(boxes.fbPlans.innerHTML, a)), [0, 0, 0, 1], "waehrend eines Laufs");
+    // Ein gelungenes einmaliges Backup meldet nur seinen Abschluss, ein halbes nennt die Dateien.
+    const result = r => load({LANG: "de", r, esc: x => String(x), t: k => k},
+      "function () { return fbResultHtml({kind: 'once', plan: '', result: r}); }");
+    same(result({complete: true, parts: {tracktab: part}}), ["fb.once_done", false]);
+    const [html, bad] = result({complete: false, parts: {music: {ok: false, code: "files", error: "x", failed: [{path: "/Users/x/kaputt.mp3", error: "e"}]}}});
+    assert.ok(bad && html.includes("~/kaputt.mp3") && html.includes("fb.once_partial"));
+  },
   "Keine Inline-Handler im Markup (report._script_policy)"() {
-    for (const f of ["index.html", "app.js", "dj.js", "generator.js", "replace.js"]) {
+    for (const f of ["index.html", "app.js", "dj.js", "generator.js", "replace.js", "backup.js"]) {
       const m = /<[a-z][^<>`]*\son[a-z]+\s*=\s*["'$]/i.exec(read(f));
       assert.ok(!m, `${f}: ${m && m[0]}`);
     }

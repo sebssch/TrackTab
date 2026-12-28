@@ -593,3 +593,65 @@ class SeedJob:
             with self._lock:
                 self.state["running"] = False
                 self.state["finished"] = time.time()
+
+
+# ── Tempo eines Beatgrids fuer den Vergleich mit den Tags ─────────────────
+# Gemessen wird ueber Fenster von TEMPO_WINDOW Schlaegen, nicht je Schlag: Rekordbox
+# speichert ganze Millisekunden, ein einzelner Abstand streut dadurch um bis zu 0,3 BPM.
+TEMPO_WINDOW = 16
+TEMPO_STEADY_BPM = 1.0        # so weit darf ein Fenster vom Median abweichen
+TEMPO_ODD_SHARE = 0.05        # Anteil abweichender Fenster (nachgesetzte 1, kurzer Bruch)
+_TEMPO_CACHE: dict = {}       # (Tabelle, Pfad) -> (Stand, Tempo oder None)
+
+
+def fixed_tempo(beats) -> float | None:
+    """Tempo eines Beatgrids mit durchgehend gleichem Tempo, sonst None (Tempowechsel,
+    schwankend oder zu kurz). beats: [[ms, Nummer], ...]."""
+    times = [b[0] for b in beats or []]
+    if len(times) <= 2 * TEMPO_WINDOW:
+        return None
+    tempi = [60000.0 * TEMPO_WINDOW / (b - a)
+             for a, b in zip(times[::TEMPO_WINDOW], times[TEMPO_WINDOW::TEMPO_WINDOW]) if b > a]
+    if not tempi:
+        return None
+    mid = _median(tempi)
+    odd = sum(abs(v - mid) >= TEMPO_STEADY_BPM for v in tempi)
+    if odd > TEMPO_ODD_SHARE * len(tempi):
+        return None
+    if not odd and times[-1] > times[0]:
+        mid = 60000.0 * (len(times) - 1) / (times[-1] - times[0])     # genauer als der Median
+    return round(mid, 2)
+
+
+def fixed_tempos(conn, source: str = "fallback") -> dict:
+    """{Pfad: Tempo} aller Tracks, deren geltendes Beatgrid ein festes Tempo hat. Es gilt
+    dieselbe Reihenfolge wie in der DJ-Ansicht: Bearbeitung, dann nach beatgrid_source
+    Rekordbox (festgehaltener Stand) bzw. TrackTabs eigene Zeile. Bekannte
+    Tempowechsel (db.grid_change_main()) fehlen. Je Zeile gemerkt, bis sie sich aendert."""
+    tables = [("dj_track", "grid")]
+    if source != "tracktab":
+        tables.append(("rb_snapshot", "grid"))
+    if source != "rekordbox":
+        tables.append(("phrases", "beats"))
+    out: dict = {}
+    for table, col in tables:
+        todo = []
+        for path, ts, size in conn.execute(
+                f"SELECT path, ts, length({col}) FROM {table} WHERE {col} IS NOT NULL").fetchall():
+            if path in out:
+                continue
+            hit = _TEMPO_CACHE.get((table, path))
+            if hit and hit[0] == (ts, size):
+                out[path] = hit[1]
+            else:
+                todo.append((path, (ts, size)))
+        for path, state in todo:
+            row = conn.execute(f"SELECT {col} FROM {table} WHERE path = ?", (path,)).fetchone()
+            try:
+                value = fixed_tempo(_grid_beats(db_mod._load_json(row[0])))
+            except (TypeError, ValueError, IndexError):
+                value = None
+            _TEMPO_CACHE[(table, path)] = (state, value)
+            out[path] = value
+    changing = db_mod.grid_change_main(conn)
+    return {p: v for p, v in out.items() if v and p not in changing}

@@ -53,8 +53,9 @@ Other documents:
 - [Editing tags](#editing-tags)
 - [Find & replace](#find--replace)
 - [Issues (metadata problems)](#issues-metadata-problems)
-- [Converter MP3, AAC, AIFF](#converter-mp3-aac-aiff)
+- [Converter](#converter)
 - [Single check of new files (not in the library)](#single-check-of-new-files-not-in-the-library)
+- [Comment field](#comment-field)
 - [Renaming files automatically](#renaming-files-automatically)
 - [Statistics](#statistics)
 - [Genre, album, artist + correction suggestions](#genre-album-artist--correction-suggestions)
@@ -62,6 +63,7 @@ Other documents:
 - [Deleted and moved files](#deleted-and-moved-files)
 - [Orphaned folders](#orphaned-folders)
 - [Backup](#backup)
+- [Moving to a new Mac](#moving-to-a-new-mac)
 - [Limits](#limits)
 
 ---
@@ -136,7 +138,7 @@ At the top right you switch between the views:
 
   *The reduced Player view.*
 
-- **DJ** — shows TrackTab’s own lists and the lists from Music.app and Rekordbox, including dragging onto their playlists and removing via the bar. Titles there that TrackTab does not know are marked as in Edit with “not in TrackTab” or “no local file” and cannot be expanded or edited. An expanded track opens the editor for cues, loops, beat grid and phrases, see [DJ view](#dj-view). You cannot switch here during a scan either. The sync menu (database icon at the top right) is available here as well. You open files as in Edit via the folder icon or by drag & drop; the [single check](#single-check-of-new-files-not-in-the-library) then appears above the list with all its functions.
+- **DJ** — shows TrackTab’s own lists and the lists from Music.app and Rekordbox, including dragging onto their playlists and removing via the bar. Titles there that TrackTab does not know are marked as in Edit with “not in TrackTab” or “no local file” and cannot be expanded or edited. An expanded track opens the editor for cues, loops, beat grid and phrases, see [DJ view](#dj-view). You cannot switch here during a scan either. You can also open **Scan library** (database icon at the top right) from here. You open files as in Edit via the folder icon or by drag & drop; the [single check](#single-check-of-new-files-not-in-the-library) then appears above the list with all its functions.
 
 ## Settings
 
@@ -150,23 +152,28 @@ The pages at a glance:
 
 | Page | What can be set there |
 |---|---|
-| **Library and appearance** | **Library:** music folders, file extensions, excluded folders, detection of new files, minimum duration, how many files the scan measures at once (smaller = your Mac stays more responsive during the scan, the scan takes longer). **Appearance:** language, colour scheme, font size, accent colour. **Search:** typo tolerance, minimum characters for autocomplete, default search filters (see [Searching and filtering](#searching-and-filtering)) |
+| **Library** | Music folders, file extensions, excluded folders, detection of new files, minimum duration, how many files the scan measures at once (smaller = your Mac stays more responsive during the scan, the scan takes longer) |
+| **Appearance and search** | **Language & font:** language, keyboard layout, font size. **Design:** accent colour, colour scheme, waveform colour. **Behaviour:** filter bar, infinite scrolling, browser, update notice at start-up. **Search:** typo tolerance, minimum characters for autocomplete, default search filters (see [Searching and filtering](#searching-and-filtering)) |
 | **Column views** | Defaults for Edit, Player, review lists and single check; edit the columns of each view, create new views, rename and delete your own (see [Customising columns](#customising-columns)) |
-| **File names** | Name pattern for automatic renaming (see [Renaming files automatically](#renaming-files-automatically)) |
-| **BPM, key and genre** | One shared page for both analyses: which parts are measured (BPM, key, genre suggestions, mood & energy), automation for single checks (per analysis), a shared length limit and – in the sections Key field, BPM field, Comment field and Genre & mood – what is written to which field. The Key field section also holds the key notation (Camelot, Open Key, note names), see [Key](#key) and [Genre, mood and energy](#genre-mood-and-energy) |
+| **Backup and log** | Full backup and move, create and restore a database backup, open the backup folder and the folder of the change log |
+| **Files and comment** | Name pattern for automatic renaming (see [Renaming files automatically](#renaming-files-automatically)), pattern for the [comment field](#comment-field), target formats for conversion |
+| **Title clean-up** | [Replace rules](#replace-rules) and more title checks |
+| **DJ view** | Source, colour and background of the waveform, metronome sound, vocals, beat grid and phrases (see [DJ view](#dj-view)) |
+| **Auto Cue** | How certain Auto Cue must be for each spot, manage models, train your own model (see [Auto Cue](#auto-cue)) |
+| **Cue layout** | Which spot Auto Cue puts on which hot cue and memory cue, with name, colour and loop (see [Slot assignment](#slot-assignment)) |
+| **BPM, key and genre** | At the top the length limit for all analyses, below it one section each for key, BPM, genre and mood & energy: whether it is measured, whether new single checks are measured automatically and what is written to the file. The Key section also holds the key notation (Camelot, Open Key, note names), see [Key](#key) and [Genre, mood and energy](#genre-mood-and-energy) |
 | **Stems** | Load or remove the separation model, title suffix and genre of the new files, length limit (see [Creating stems](#creating-stems-acapella--instrumental)) |
+| **Quality check** | **Analysis:** cutoff and class limits per format. **Loudness:** LUFS reference range, true-peak warning threshold (see [Is the bitrate correct?](#is-the-bitrate-correct)). The defaults are measured and usually fit |
 | **Music.app** | Choose the Music app, take covers from Music.app |
 | **Rekordbox** | Rekordbox app, quality check on import with minimum cutoff, transfer moods and own tags as “My Tag” (see [Genre, mood and energy](#genre-mood-and-energy)), transfer stems to Rekordbox, open the Rekordbox backup folder. Without a selected Rekordbox installation everything except the program choice is greyed out |
-| **Programs and shops** | **External programs:** audio editor, DAW, Mixed In Key. **Shops:** which platforms appear as search icons in the button bar (see [The button bar](#the-button-bar)) |
-| **Backup and log** | Create and restore a database backup, open the backup folder and the folder of the change log |
-| **Measurement values** | **Analysis:** cutoff and class limits per format. **Loudness:** LUFS reference range, true-peak warning threshold (see [Is the bitrate correct?](#is-the-bitrate-correct)) |
+| **Programs and shops** | **External programs:** audio editor, DAW, Mixed In Key. **Shops:** which platforms appear as search icons in the button bar and in which order (drag by the handle, then save; see [The button bar](#the-button-bar)) |
 
 > [!tip]
 > If the Music app is selected on the “Music.app” page, these two options should be enabled in Music.app itself (Settings → Files): “Keep Music Media folder organized” and “Copy files to Music Media folder when adding to library”. Only then does Music.app reliably put imported files into its own media folder, and TrackTab can automatically follow path changes made by Music.app (renaming, reorganising).
 >
 > ![Recommended Music.app settings](docs/apple-music-config.png)
 
-At the bottom of the dialog's sidebar, the running version number is shown in small type, along with a link “Check for updates” — a click compares it with the newest version published on GitHub and reports via popup whether a new version is available or the application is already up to date. In addition, TrackTab checks once by itself when the app starts and only shows a notice with the changes if there is a newer version (“Ignore this version” hides it until an even newer one appears). You can turn this off under **Settings → Library and appearance → “Check for updates at startup”**; the link keeps working.
+At the bottom of the dialog's sidebar, the running version number is shown in small type, along with a link “Check for updates” — a click compares it with the newest version published on GitHub and reports via popup whether a new version is available or the application is already up to date. In addition, TrackTab checks once by itself when the app starts and only shows a notice with the changes if there is a newer version (“Ignore this version” hides it until an even newer one appears). You can turn this off under **Settings → Appearance and search → “Check for updates at startup”**; the link keeps working.
 
 ---
 
@@ -218,7 +225,7 @@ In the dialog that opens, the measured bitrate is already entered as a suggestio
 
 TrackTab also measures the **loudness** of every file (according to the LUFS standard common in the music industry). There is no good/bad judgement for it, since the “right” loudness depends on the music genre and release year — only a warning if a file is technically overdriven (risk of clipping).
 
-The thresholds can be adjusted individually in the settings. After adjusting the thresholds the library must be scanned again.
+The thresholds can be adjusted individually in the settings. New values apply as soon as you save, there is no need to scan again.
 
 The exact thresholds, formulas and the calibration behind them are in the [Technical functions](technical_functions.de.md) *(German)*.
 
@@ -274,16 +281,17 @@ For the most reliable playback of all supported formats, **Safari** is therefore
 - **Add** opens “Scan library” on the **New files** tab (see above). While it runs, the line under the title shows the progress with **Cancel**; the tracks appear in the list immediately, without reloading the page, and Player and DJ stay usable. When everything is added, a green notice says “… tracks added – done.” If Rekordbox was running, a yellow notice adds that the tracks were not looked up in Rekordbox; “Sync with Rekordbox” catches up on that later.
 - **Later** hides the notice until more files arrive; the dot and the number on the tab stay.
 - A file that is still being written (download, copy) only appears once it is complete.
-- You can switch this off under **Settings → Library → “Detect new files in the folders”**. On network drives (NAS) macOS does not report changes made by other computers; the scan still covers those.
+- You can switch this off under **Settings → Library → “Watch folders automatically”**. On network drives (NAS) macOS does not report changes made by other computers; the scan still covers those.
 
 ## Syncing Rekordbox
 
 Syncing runs from the **“…” menu on the “Rekordbox” branch** of the sidebar tree (or a right-click on the branch), section **Source**:
 
 - **Reload playlists** — rereads only the playlist tree (after changes made directly in Rekordbox). Nothing changes in the library.
-- **Sync with Rekordbox** — reads the collection without any choices: first refreshes the Music.app paths (see below), then updates which tracks are in Rekordbox (mark in the review list) and loads beat grid, phrases and cues for everything TrackTab doesn’t have yet. Existing data is never overwritten. If “Show vocals” under Settings → DJ view is set to Rekordbox, Rekordbox's vocal data for the [vocal bar](#dj-view) comes along. Afterwards the playlist tree reloads. Rekordbox may stay open; nothing is written to Rekordbox. The first run reads every track and takes a while, later runs only what is new or changed.
-- **Write to Rekordbox …** — opens a window of its own with three switches (all off when it opens):
-  - **Transfer queued changes** — everything TrackTab couldn’t write to Rekordbox right away because Rekordbox was running: genre, artist and album changes from **merging**, new paths (moved, renamed, converted), tracks moved to the Trash and approved stems. They all go over in one run (only one backup of the Rekordbox database). Locked if nothing is queued.
+- **Sync with Rekordbox** — reads the collection without any choices: first refreshes the Music.app paths (see below), then updates which tracks are in Rekordbox (mark in the review list) and loads beat grid, phrases and cues for everything TrackTab doesn’t have yet. Existing data is never overwritten. If “Show vocals” under Settings → DJ view is set to Rekordbox, Rekordbox's vocal data for the [vocal bar](#dj-view) comes along. Afterwards the playlist tree reloads. Rekordbox may stay open; nothing is written to Rekordbox. The first run reads every track and takes a while, later runs only what is new or changed. If a conspicuous number of known tracks is suddenly missing from Rekordbox, TrackTab asks: if you removed them there, choose **Remove links**. If Rekordbox was reinstalled or your collection has not been restored yet, cancel.
+- **Write to Rekordbox …** — opens a window of its own with four switches (off when it opens, only waiting playlist changes are already selected):
+  - **Transfer playlist changes** — what you changed in the playlists while Rekordbox was open (see [Rekordbox is open](#rekordbox-open)). Every change is listed below it, the × discards it, **Discard all** empties the list. If new paths or tags are waiting too, they go first.
+  - **Transfer queued tags and paths** — genre, artist and album changes from **merging** (TrackTab always collects these) and everything it couldn’t write to Rekordbox right away because Rekordbox was running: new paths (moved, renamed, converted), tracks moved to the Trash and approved stems. They all go over in one run (only one backup of the Rekordbox database). Locked if nothing is queued.
   - **Transfer metadata to Rekordbox** — writes title, artist, album, genre, year, composer, comment, BPM and key from TrackTab for all tracks where they differ from Rekordbox (the red Rekordbox column with “Metadata”; the number in brackets counts them, at 0 the switch is locked). Beat grid, phrases and hot and memory cues are never touched; you transfer those by hand with **Rekordbox update** in the DJ view. Half or double tempo (e.g. 80 instead of 160) stays marked orange and is not written.
   - **Fix deleted/moved files** — searches your own library paths for Rekordbox entries whose file is missing (with a preview before writing).
 
@@ -293,7 +301,7 @@ Syncing runs from the **“…” menu on the “Rekordbox” branch** of the si
 A red dot on the “Rekordbox” branch shows that something needs doing: queued changes (the count then appears after “Write to Rekordbox …”) or My Tags changed in Rekordbox. While a sync runs, the line below the title shows which step is in progress (e.g. “Step 2 of 3: Matching the collection”); when writing metadata and when loading, the bar shows how many tracks are already done.
 
    > [!tip]
->The “Rekordbox” branch only exists once “Rekordbox” is selected as a program in the settings. Until then the other Rekordbox settings (playlist, quality check, My Tag, stems) are greyed out as well; they become available as soon as you select a Rekordbox above.
+>The “Rekordbox” branch only exists once “Rekordbox” is selected as a program in the settings. Until then the other Rekordbox settings (quality check, My Tag, stems) are greyed out as well; they become available as soon as you select a Rekordbox above.
 
 ## Syncing Music.app
 
@@ -302,7 +310,7 @@ Music.app is synced from the **“…” menu on the “Music” branch** of the
 - **Reload playlists** — rereads only the playlist tree, quickly, without reading the media library.
 - **Sync with Music.app** — reads the whole media library (about half a minute, depending on its size), cleans up (see below), updates which tracks are in Music.app, follows moved paths and then reloads the playlists too.
 
-**Renamed files:** when you change a title or artist in TrackTab, Music.app renames the file in its media folder, sometimes only the next time the file is accessed. During the Music.app sync and at the start of the Rekordbox sync (“Refreshing Music.app paths”), TrackTab reads the Music library, finds files renamed this way and corrects their paths in TrackTab and Rekordbox. If Rekordbox is running, the corrections are queued and transferred with the next Rekordbox sync.
+**Renamed files:** when you change a title or artist in TrackTab, Music.app renames the file in its media folder, sometimes only the next time the file is accessed. During the Music.app sync and at the start of the Rekordbox sync (“Refreshing Music.app paths”), TrackTab reads the Music library, finds files renamed this way and corrects their paths in TrackTab and Rekordbox. If Rekordbox is running, the corrections are queued and transferred with “Write to Rekordbox …”.
 
 There is nothing to choose: every sync first looks for two kinds of entries to clean up. Only what you leave ticked in the preview is removed:
 
@@ -314,11 +322,11 @@ Checking the library takes about half a minute. A preview then lists everything 
 When you move a track to the Trash in TrackTab, TrackTab also removes it from Music.app. If it cannot find it there, for example because Music.app never picked up a title changed in TrackTab, a notice appears. “Remove entries without a file” cleans up such an entry later.
 
  > [!tip]
-> For this button to be shown, “Music.app” must be selected as a program in the settings.
+> If the “Music” branch is missing, first select the Music App under **Settings → Music.app**.
 
 ## The media player
 
-A fixed player is docked at the bottom of the screen — it is always visible in both views, even without playback running. It shows cover, title and artist of the current track as well as:
+A fixed player is docked at the bottom of the screen — it is always visible in every view, even without playback running. It shows cover, title and artist of the current track as well as:
 
 - **Play/Pause, Previous/Next track** — also controllable via the space bar or the arrow keys ←/→. A long title that is cut off scrolls through calmly on hover.
 - **Shuffle** — plays the whole list you started playback from in random order; every title comes up exactly once. If nothing is playing yet, a click on it immediately starts a random track from the currently filtered view. When shuffling, TrackTab makes sure that two versions of the same song (same artist, same title core, e.g. “Replay” and “Replay (Remix)”) don’t come shortly after each other, and avoids the same artist twice in a row where possible. Turning it on during playback shuffles everything not yet played; turning it off continues in list order after the current title. Titles queued by hand stay untouched.
@@ -329,7 +337,7 @@ In the **Player view**, a click on a row or its Play button immediately plays th
 
 In the **Edit view**, a row click only expands the waveform (see “Listening with the waveform” further below) without starting playback — that only happens there with a click on the Play button to the left of the waveform or on the ▶ icon in the Open column. From then on the same media player runs as in the Player view, including the automatic queue.
 
-Every row has three buttons in a row in both views:
+Every row in Edit and Player has three buttons in a row:
 
 - **Play** (▶) — plays the whole list from this row as described above (in the Edit view the waveform expands as well).
 - **Play next** — queues the track directly behind the one currently playing, so it is guaranteed to be next, without interrupting the running playback.
@@ -352,7 +360,7 @@ To the right of the progress bar sits a volume slider with its own mute button �
 
 ## The sidebar
 
-On the left is the list tree. Its width is adjustable — grab the edge between the bar and the table and drag it. The width is saved. The tree is the same in both views (Edit and Player), and the chosen list stays selected when you switch.
+On the left is the list tree. Its width is adjustable — grab the edge between the bar and the table and drag it. The width is saved. The tree is the same in all three views, and the chosen list stays selected when you switch.
 
 ![The three root branches of the list tree](docs/021-playlisten-baum.png)
 
@@ -361,26 +369,47 @@ On the left is the list tree. Its width is adjustable — grab the edge between 
 There are three areas:
 
 **📁 TrackTab** — your own database. At the very top the fixed lists:
-**All**, **Recently added** (all tracks, sorted by “Added” when opened, newest first), **Hidden**, **File missing**, **Genre**, **Album**, **Artist**, **Duplicates** and your **favorite lists**. Below that the fixed folder **Review lists** with one list per status, each with a dot in its status colour: ● OK (green), ● Suspicious (orange), ● Fake (red), ● Unclear (grey), ● Manually corrected (blue) — the same colours as the status badges in the table. Also in the “Review lists” folder: **Duplicates** and **Issues** (metadata problems instead of audio quality, see [Issues (metadata problems)](#issues-metadata-problems) further below).
+**All**, **Recently added** (all tracks, sorted by “Added” when opened, newest first), **Hidden**, **File missing**, **Genre**, **Album**, **Artist**, **Tags** and your **favorite lists**. Below that the fixed folder **Review lists** with one list per status, each with a dot in its status colour: ● OK (green), ● Suspicious (orange), ● Fake (red), ● Unclear (grey), ● Manually corrected (blue) — the same colours as the status badges in the table. Also in the “Review lists” folder: **Duplicates** and **Issues** (metadata problems instead of audio quality, see [Issues (metadata problems)](#issues-metadata-problems) further below).
 
  TrackTab brings these lists itself. They behave as far as possible like your own: you can move them, also into a folder and back out. Name and icon stay fixed, and they cannot be deleted. For All, Genre, Album, Duplicates etc. you change the colour via “…” → **Edit**; the status lists (OK, Fake …) keep their status colour. You can rename and recolour the **Review lists** folder and put your own playlists into it. Below are the playlists, folders and smart playlists that you create yourself.
 
 **🎵 Music App** and **🎛 Rekordbox** — the playlists of these two programs. An expanded branch loads its lists by itself (also at start), a collapsed one stays closed until you open it. You edit normal playlists and folders right here, via “…” on the entry:
 - On the branch itself and on a folder: **New playlist**, **New folder**.
 - On every playlist and every folder: **Edit** (the same dialog as for your own lists: name, icon and colour; folders only name and colour. The name is changed in the app, icon and colour are stored in TrackTab only), **Delete** (with confirmation; a folder goes together with all playlists in it, the tracks stay in the collection or library).
-- On a Rekordbox playlist additionally **Compare with TrackTab …** (see below).
+- **Duplicate** on a playlist: the copy, marked “(copy)”, sits right behind the original and contains the same tracks in the same order. In Rekordbox this also works with smart playlists, the copy then gets the same rules. Afterwards you drag it to the place you want in the tree. The smart playlists of Music.app cannot be duplicated.
+- **Duplicate with contents** on a folder in Rekordbox: copies the folder including all subfolders, playlists and smart playlists, in the same order and with the same tracks. You always get the whole copy or none at all. If Rekordbox is open, the copy is queued: you can already look at it in the tree, but you can only change what is inside once it has been transferred. Folders in Music.app cannot be duplicated.
+- On a Rekordbox playlist additionally **Sync with TrackTab …** (see below).
 - Add tracks by drag & drop onto the playlist, remove via the bar for selected tracks.
 - Move playlists and folders by drag & drop in the tree: into a folder (middle of the folder) or before/after (top/bottom edge of an entry), onto the branch itself = top level. Only within the same program. Music.app sorts playlists alphabetically itself, so only the folder counts there; Music.app cannot be remote-controlled to move something back to the top level, that is only possible in Music itself.
-- While a change is running, the branch is greyed out and locked, the affected playlist pulses slightly. The tree stays expanded.
+- **Rekordbox works in the background:** you can carry on right away, so drag more tracks, or create, duplicate and move playlists. Every change shows in the tree at once and is written one after the other. A playlist you have just created takes tracks immediately. The number next to “Rekordbox” shows how many changes are still open, the affected playlists pulse slightly. Only close TrackTab once the number has disappeared; otherwise it asks first, because open changes are lost. If you start Rekordbox in between, TrackTab queues the rest.
+- With Music.app the branch is greyed out and locked while a change is running.
 
-Smart playlists carry a lock: their content is calculated in the respective program, TrackTab only displays them. In Rekordbox the program must be closed for every change (a backup is created automatically beforehand). Music.app cannot be remote-controlled to reorder, so you only change the order in Rekordbox playlists. If a track appears several times in a Music playlist, “Remove” takes out all of its entries.
+<a id="rekordbox-open"></a>
+**Rekordbox is open:** the Rekordbox icon in the tree then carries a yellow dot, **open** is shown next to it, and TrackTab writes nothing to Rekordbox. The same applies while only the background service “rekordboxAgent” is running (menu bar icon → Quit).
+
+| | Rekordbox closed | Rekordbox open |
+|---|---|---|
+| Drag tracks into playlists | at once | queued |
+| Create, duplicate, move, rename playlists | at once | queued |
+| Delete, remove tracks, reorder | at once | locked |
+| Add to Rekordbox, Rekordbox update, Sync with TrackTab | at once | locked |
+| View playlists, load data from Rekordbox | yes | yes |
+
+- Locked buttons and menu entries carry a small lock. Hover over them or click them and TrackTab tells you what they are waiting for. Once Rekordbox is closed, the locks disappear by themselves after a few seconds.
+- Queued changes show in the tree at once and carry a small clock. The number next to “Rekordbox” says how many are waiting. They are kept even if you quit TrackTab.
+- **They are only transferred when you start it:** quit Rekordbox, click the number (or “…” → **Write to Rekordbox …**) and choose **Write**. TrackTab reminds you after Rekordbox closes, but never starts by itself.
+- Before each change TrackTab checks whether it still fits: tracks that are in the playlist by now are skipped. If a playlist no longer exists, the change is dropped along with everything that depends on it, and TrackTab tells you. Tracks that Rekordbox rejects stay queued. If a change cannot be transferred right now, for example because a drive is missing, the others still go through; only what builds on it waits.
+- If you start Rekordbox during the transfer, TrackTab stops. What is finished is in Rekordbox, the rest stays queued.
+- While something is waiting, new changes join the end of the list even if Rekordbox is closed, so that the order stays right. Deleting works again once you have transferred or discarded the changes.
+
+Smart playlists carry a lock: their content is calculated in the respective program, you change tracks and rules only there. TrackTab only writes to Rekordbox when it is closed (a backup is created automatically beforehand). If it is open, playlist changes are queued. Music.app cannot be remote-controlled to reorder, so you only change the order in Rekordbox playlists. If a track appears several times in a Music playlist, “Remove” takes out all of its entries.
 
 A click on the header of an area (TrackTab, Music App, Rekordbox) shows or hides it. On hover, “Hide” or “Show” appears at the right; a hidden area is slightly dimmed.
 
 Each branch only appears if the respective program is chosen in the settings — without it the branch is left out entirely. The two branches themselves can be moved in the tree like your own lists, but TrackTab always stays in first place.
 
 > [!tip]
-> Should an error message occur or data in the connected tools have changed, the data can be reloaded at any time. To do so, click “…” and choose “Reload”.
+> Should an error message occur or data in the connected tools have changed, the data can be reloaded at any time. To do so, click “…” on the program’s branch and choose **Reload playlists**.
 
 
 The **Duplicates** list shows tracks that exist twice — either as an exact copy (even with different tags: the same audio counts, the group header then says “Same audio, different tags”) or as the same song in different quality (e.g. once as MP3, once as FLAC). The same song means the same artist and title with at most 3 seconds difference in length, so the same song on a single and on a compilation is found too. Small differences in spelling do not count: “Rather Be (feat. Jess Glynne)” and “Rather Be feat. Jess Glynne”, “Jubel [Radio Edit]” and “Jubel (Radio Edit)”, “How Long - Throttle Remix” and “How Long (Throttle Remix)”, “Bengang” and “Bengang (Original Mix)” or “LMFAO feat. Lil Jon” and “LMFAO” count as equal. The same applies when a guest is named once in the title and once in the artist (“Disclosure” – “Latch [feat. Sam Smith]” and “Disclosure & Sam Smith” – “Latch”) or only on one of the copies. Different remixes stay different, and so does a radio edit next to an extended version (usually clearly different length). Every group is a card: at the top artist and title, below it what the copies differ in (“Differences: album, genre …” or “Exactly the same file, just in a different place”). In the rows, cells with differing values are highlighted yellow; which columns are visible is determined by the column view as everywhere.
@@ -415,6 +444,8 @@ When creating, you choose name, icon and colour. Without a colour, the list gets
 
 Via the **⋯** menu on every list, in three groups separated by lines: what concerns the list itself (Edit with name, icon and colour; for smart playlists Edit rules; Duplicate) — what happens with its content (To queue, Export playlist) — and Delete. Delete only removes the list — the tracks themselves stay untouched. With a folder its content disappears too, the confirmation says so.
 
+**Copying folders:** **Duplicate with contents** in the ⋯ menu of a folder creates a copy including all subfolders, playlists, smart playlists, generators and their tracks. If a smart playlist or a generator refers to a playlist in the same folder, the copy uses the copied playlist. Links to Music.app and Rekordbox, favorite-playlist marks, locks and column views are not carried over. Music files are not copied.
+
 ## Favorite playlists
 
 Up to four of your own playlists can be marked as a favorite list — for example “Buy new”, “In cart” or “To show”. This is done in the playlist’s edit dialog (right-click → “Edit”): there is a checkbox “Use as a favorite list”, in addition to the playlist’s name, icon and colour. Each row then carries a coloured icon square per marked playlist; a click adds the track, another click removes it again. A track can be in several favorite lists at the same time. Unlike hiding, favorited tracks stay visible everywhere, also in the export — favoriting is a pure label, not a filter.
@@ -439,22 +470,23 @@ It is calculated when the program starts and every time you click the list in th
 
 ## Playlist generator
 
-The playlist generator builds you a set along an **energy curve**. You create it via the curve icon at the top of the list tree (next to “New smart playlist”). It then appears like a playlist in the tree. Each generator remembers its settings and tracks, so you can create several, for example “Warm-up Friday” and “Peak”.
+The playlist generator builds you a set along an **energy curve**. You create it via “…” on the **TrackTab** header → **New playlist generator**. It then appears like a playlist in the tree. Each generator remembers its settings and tracks, so you can create several, for example “Warm-up Friday” and “Peak”.
 
 The generator itself is only available in the **Edit** view. In **DJ** and **Player** it shows its tracks like a regular playlist in slot order, with “Generator playlist” next to its name.
 
 If you select a generator in “Edit”, you see instead of the table:
 
 - **Settings** (collapsible):
-  - **Track pool:** which tracks the generator chooses from. You write it like a search in the search bar, e.g. `/Genre House /BPM 120-128 /Add 30d` (see [Searching and filtering](#searching-and-filtering)). Via **Advanced** you unfold the same parameters as input fields. Hidden tracks stay out by default (`/No /Hidden`, under **Hidden** it says “no”) — with “any” they count too, with “yes” the generator only picks from them. Below it shows how many tracks are currently in the pool.
+  - **Track pool:** which tracks the generator chooses from. You write it like a search in the search bar, e.g. `/Genre House /BPM 120-128 /Add 30d` (see [Searching and filtering](#searching-and-filtering)). Via **Advanced** you unfold the same parameters as input fields. Hidden tracks stay out by default (`/No /Hidden`, under **Hidden** it says “no”) — with “any” they count too, with “yes” the generator only picks from them. Below it shows how many tracks are currently in the pool and how many have been analysed.
   - **Source:** the whole library or one of your own playlists. The fixed review lists (OK, Fake …) are deliberately not offered here; for that there is `/Status` in the track pool.
   - **Transitions** and **Mood** (see below).
 - **Transitions:** rules relative to the previous track.
-  - **BPM** (select field): ±0, ±3 or any. With **Tempo**, “½ · 2×” counts half or double tempo as matching (e.g. 87 ↔ 174 BPM), “Off” switches that off. For tracks with a tempo change, the tempo at the respective end counts: a transition track 100 → 128 fits behind a 100 and before a 128. The change is recognised from the beat grid or from the title or file name (as with `/TempoChange` in the search); the BPM column of the slot then shows “100→128”.
-  - **Key** on the Camelot wheel:
-    - **Strict:** same key, one step further or the A↔B switch.
-    - **Loose:** additionally allows two steps and the diagonal step.
-    - Example from 8A: **Strict** allows 8A, 7A, 9A and 8B. **Loose** additionally allows 6A, 10A, 7B and 9B. The explanation is also shown as a tooltip on the buttons.
+  - **BPM** (select field): ±0, ±3, ±5, ±7 or any. With **Tempo**, “½ · 2×” counts half or double tempo as matching (e.g. 87 ↔ 174 BPM), “Off” switches that off. For tracks with a tempo change, the tempo at the respective end counts: a transition track 100 → 128 fits behind a 100 and before a 128. The change is recognised from the beat grid or from the title or file name (as with `/TempoChange` in the search); the BPM column of the slot then shows “100→128”.
+  - **Key relative to previous track** (on the Camelot wheel). Below the field you see which keys are allowed after 8A:
+    - **Any:** all keys.
+    - **Similar keys:** up to two steps, plus the A↔B switch with at most one step (after 8A: 6A to 10A and 7B to 9B).
+    - **Safe matches only:** same key, one step further or the A↔B switch (after 8A: 7A, 8A, 9A and 8B).
+    - **Harmonic Mixing (with jumps):** the safe matches, plus occasional jumps: **Energy Boost +2** (8A → 10A) and **Dramatic change −5**, the same as +7 on the wheel (8A → 3A), mainly when the energy curve rises; rarely **Surprise −3** (8A → 5A). There are at least four safe transitions between two jumps. They only move closer together when no other track fits. Each jump is marked with a blue note in the slot list.
 - **Mood:** dials for moods such as Dark, Deep, Groovy, Melodic, Euphoric and Aggressive. You add more via **+ Dial** below the dials; a dial disappears via the × below it.
   - Dragging vertically adjusts: up “more”, down “less” or “avoid”. Double-click resets.
   - **Tendency** only weights the dials.
@@ -464,10 +496,10 @@ If you select a generator in “Edit”, you see instead of the table:
   ![Playlist generator: settings](docs/036-playlist-builder.png)
 
   *Generator settings: track pool, transitions and mood dials.*
-- **Progression** (own panel together with the energy curve): a template (Balanced, Warm-up, Energy build, Peak time, Wave, Cool-down) or one of your **own curves**, plus the number of **slots**. You set the slot count with **−** and **+** or by typing. On the right it shows how many slots are filled, next to it the estimated **play time** of the set with two values: the first counts each track from the end of the intro to the start of the outro (intro and outro overlap the neighbouring track when mixing anyway), “half” assumes half a track per slot – the average of “intro end to the breakdown after the first drop” and “that breakdown to the outro start”. It is based on the tracks' phrases (see DJ view). Tracks without phrases count with their full length; the tooltip tells you how many there are. With the save icon you store the current curve under a name. It is then available in every generator under “Own curves” and adapts to the slot count there. The same name overwrites, the trash can next to it deletes a chosen own curve.
+- **Progression** (own panel together with the energy curve): a template (Balanced, Warm-up, Energy build, Peak time, Wave, Cool-down) or one of your **own curves**, plus the number of **slots**. You set the slot count with **−** and **+** or by typing. Or you enter under **Target time (min)** how long the set should last: **Fill** and **Reroll** then work out the slot count themselves and give you about 10% more play time, so you have a choice while playing (so about 1 h 06 for 60 minutes). Locked tracks stay, and with Fill so does everything already filled. If there are not enough matching tracks, a notice tells you. If you change the slot count by hand, the target time no longer applies. On the right there are small boxes: **Filled** (slots with a track), **Target** (only with a target time: the target time plus 10%) and the estimated play time of the set. **Full time** counts each track from the end of the intro to the start of the outro (intro and outro overlap the neighbouring track when mixing anyway), **Half time** assumes half a track per slot – the average of “intro end to the breakdown after the first drop” and “that breakdown to the outro start”. It is based on the tracks' phrases (see DJ view). Tracks without phrases count with their full length; the tooltip tells you how many there are. With the save icon you store the current curve under a name. It is then available in every generator under “Own curves” and adapts to the slot count there. The same name overwrites, the trash can next to it deletes a chosen own curve.
 - **Energy curve:** each point is a slot, on the left is the E1–E10 scale, at the bottom the slot number. A click in the column of a slot sets its target energy exactly to the clicked level — so you can e.g. put slot 1 at E2, slot 2 at E4 and slot 3 at E6 and then let **Fill** run. If you hold the mouse button and drag across several slots, you draw the curve in one stroke. The template is then called “Own curve”. The light-blue dots show the actual energy of the inserted tracks.
 - **Slots:** the tracks in their order.
-  - Every filled slot shows the track’s waveform, coloured as set under ⚙ Settings → Waveform, with the hot cues and memory cues as in Edit and Player (your edits from the DJ view before Rekordbox) and below it a thin bar with TrackTab’s phrases in their fixed colours. A click in it jumps to that spot; if the slot is playing, you see the progress there.
+  - Every filled slot shows the track’s waveform, coloured as set under ⚙ Settings → Appearance and search → “Waveform colour in Edit and Player”, with the hot cues and memory cues as in Edit and Player (your edits from the DJ view before Rekordbox) and below it a thin bar with TrackTab’s phrases in their fixed colours. A click in it jumps to that spot; if the slot is playing, you see the progress there.
   - A click plays, the following slots go into the queue. You reorder by dragging. A slot can also be dragged onto another playlist in the tree.
   - The **lock** locks a track: it stays in place on re-roll.
   - For each slot you can **refill**, choose from **alternatives**, take the track out or delete the slot.
@@ -477,9 +509,9 @@ If you select a generator in “Edit”, you see instead of the table:
 
   *Generator with energy curve and filled slots, warning notes at transitions and a lock icon per slot.*
 
-At the top, **Fill** only fills the empty slots, **Re-roll** refills all unlocked slots, and **Clear** empties them. Via **Export playlist** you export the set (M3U8). **Save as playlist** creates a normal playlist with the current assignment; it no longer changes with the generator afterwards. The “…” menu on the tree entry also holds Queue and Duplicate.
+The bar with the buttons sits between the energy curve and the slots. It always stays visible while scrolling: at the bottom while you work on the settings, at the top while you go through the slots. **Fill** only fills the empty slots (with a target time it also adjusts their number), **Re-roll** refills all unlocked slots, and **Clear** empties them. Via **Export playlist** you export the set (M3U8). **Save as playlist** creates a normal playlist with the current assignment; it no longer changes with the generator afterwards. The “…” menu on the tree entry also holds Queue and Duplicate.
 
-The generator only uses tracks with a genre/mood analysis, because it needs their energy and mood. At the top it shows how many tracks have been analysed. If many are still missing, you start a scan with the “Genre, mood & energy” option via “Scan library” (see [Genre, mood and energy](#genre-mood-and-energy)). If a slot cannot be filled with your rules, the generator relaxes first the key rule, then the BPM rule for that one slot and marks the transition.
+The generator only uses tracks with a genre/mood analysis, because it needs their energy and mood. Below the track pool it shows how many tracks have been analysed. If many are still missing, you start a scan with the “Genre, mood & energy” option via “Scan library” (see [Genre, mood and energy](#genre-mood-and-energy)). If a slot cannot be filled with your rules, the generator relaxes first the key rule, then the BPM rule for that one slot and marks the transition.
 
 ## Playlists from other apps
 
@@ -487,9 +519,13 @@ If you expand **Music App** or **Rekordbox**, TrackTab reads their playlist tree
 
 Tracks for which TrackTab has no file still appear at their place in the list — dimmed and with a note: **no local file** (an Apple Music track from the cloud) or **not in TrackTab** (a file outside the scanned folders). That way the order stays traceable instead of gaps appearing. These rows do not count anywhere and cannot be played or edited. If Music only keeps one of your own tracks as a cloud entry (this happens e.g. when you add it to a playlist on the iPhone), TrackTab still recognises it by title, artist and file size and shows it as a normal track.
 
-**Dragging tracks into a Rekordbox playlist via drag & drop:** Drag one or more tracks from the table onto a normal Rekordbox playlist in the tree. The prerequisite is that **Rekordbox is closed**, because TrackTab writes directly into Rekordbox’s database (a backup is created automatically beforehand). TrackTab checks this several times: if Rekordbox is running, the Rekordbox playlists are marked with a dashed red outline while dragging and accept nothing; if Rekordbox was only started after dragging, a lasting notice appears on drop and nothing is written. Folders and smart playlists are no target. Tracks already in the playlist are skipped.
+**Dragging tracks into a Rekordbox playlist via drag & drop:** Drag one or more tracks from the table onto a normal Rekordbox playlist in the tree. If **Rekordbox is closed**, TrackTab writes them directly into Rekordbox’s database (a backup is created automatically beforehand). If it is open, TrackTab queues the tracks, see [Rekordbox is open](#rekordbox-open). Folders and smart playlists are no target. Tracks already in this playlist are skipped, and TrackTab tells you how many there were. Whether a track is already in the Rekordbox collection or in other playlists does not matter.
 
-What comes along: tracks Rekordbox does not know yet bring TrackTab’s beat grid, phrases and cues with them, as with the **Add to Rekordbox** button in the DJ view. If dragged tracks are already in Rekordbox, a list opens first: ticked ones get beat grid, phrases and cues from TrackTab (like **Rekordbox update**), the others are only entered into the playlist. Preticked are the tracks where TrackTab has something different from Rekordbox (red Rekordbox column). **All**, **None** and **Only differing** set the ticks at once, **Cancel** writes nothing. **Compare with TrackTab …** in the “…” menu of a Rekordbox playlist opens this list for all tracks of the playlist, without adding anything.
+What comes along: tracks Rekordbox does not know yet bring TrackTab’s beat grid, phrases and cues with them, as with the **Add to Rekordbox** button in the DJ view. They are always added to the Rekordbox collection as well. Tracks Rekordbox already knows are only entered into the playlist. Nothing else about them changes except their My Tags, if you have switched on transferring them (see [Genre, mood and energy](#genre-mood-and-energy)).
+
+If you also want to transfer beat grid, phrases and cues of existing tracks, choose **Sync with TrackTab …** in the “…” menu of the Rekordbox playlist. A list of its tracks opens: ticked ones get TrackTab’s version (like **Rekordbox update**), the others stay as they are. Preticked are the tracks where TrackTab has something different from Rekordbox (red Rekordbox column). **All**, **None** and **Only differing** set the ticks at once, **Cancel** writes nothing.
+
+Afterwards TrackTab reports what happened. **Red** always means: the track is not in the playlist, “Details” gives the reason. **Yellow** means: the track is in the playlist, but beat grid, phrases or My Tags did not come along completely.
 
 **Linking playlists:** Via “…” → **Link …** on one of your own playlists or smart playlists you choose one playlist each in Music.app and Rekordbox: a click on the field opens the program’s playlist tree, where you choose the playlist, “not linked” or “Create new playlist” (same name as in TrackTab). Playlists that are already linked to another list are greyed out there. After that all hold the same content: what you add or remove in one of them applies everywhere at the next sync. TrackTab determines the order (adopted in Rekordbox, Music.app does not reorder). It syncs when the list is opened, shortly after every change to it, at start and via **Sync now** in the list header; that is also where it shows when it was last synced. A chain icon in the tree shows linked lists, a dot on it means “pending” (Rekordbox was running, it is caught up at the next sync) or “problem”.
 - TrackTab’s smart playlists fill the linked playlists in one direction only. Changes there are overwritten. That way you get a “smart” list with TrackTab rules in Music.app.
@@ -517,7 +553,7 @@ Some Rekordbox smart playlists use time rules that only Rekordbox itself can eva
 
 ## Searching and filtering
 
-By default the search field above the table searches artist, title, album and path — and does so tolerating typos (how much, you set under “⚙ Settings → Search”). But it can do a lot more. The **ⓘ Search help** button lists all parameters with examples at any time.
+By default the search field above the table searches artist, title, album and path — and does so tolerating typos (how much, you set under “⚙ Settings → Appearance and search”). But it can do a lot more. The **ⓘ Search help** button lists all parameters with examples at any time.
 
 ![Search with parameters](docs/016-suchparameter.png)
 
@@ -655,9 +691,9 @@ The space bar pauses/starts playback, the arrow keys ←/→ switch to the previ
 
 If the track has already been analysed in Rekordbox, its hot cues and memory cues are additionally shown above the waveform; a click on a hot-cue marker jumps there directly in the media player, the number keys 1–8 do the same while the waveform is expanded.
 
-TrackTab always renders the waveform itself here, also for tracks in Rekordbox. Under ⚙ Settings → Appearance → “Waveform colour in Edit and Player” you choose **Standard** (grey), **RGB** or **3-band**. The shape stays the same as with Standard. When a track is opened for the first time, the grey waveform is briefly shown until the colour has been calculated, then it fades in smoothly.
+TrackTab always renders the waveform itself here, also for tracks in Rekordbox. Under ⚙ Settings → Appearance and search → “Waveform colour in Edit and Player” you choose **Standard** (grey), **RGB** or **3-band**. The shape stays the same as with Standard. When a track is opened for the first time, the grey waveform is briefly shown until the colour has been calculated, then it fades in smoothly.
 
-Independently of that, the arrow keys ↑/↓ move a highlight row by row through the table — handy for paging through by keyboard without changing your checkbox selection for bulk actions. If a track is playing, the highlight starts at its row. The Enter key starts playback of the highlighted row. Selected and last-clicked tracks have a frame in the accent colour (⚙ Settings → Appearance), around the whole card when expanded; the track currently playing is marked by its playback icon.
+Independently of that, the arrow keys ↑/↓ move a highlight row by row through the table — handy for paging through by keyboard without changing your checkbox selection for bulk actions. If a track is playing, the highlight starts at its row. The Enter key starts playback of the highlighted row. Selected and last-clicked tracks have a frame in the accent colour (⚙ Settings → Appearance and search), around the whole card when expanded; the track currently playing is marked by its playback icon.
 
 Which formats can actually be played audibly depends on the browser used (AIFF and ALAC e.g. only in Safari) — the full table is in [Supported file formats](#supported-file-formats). Analysis, tags and renaming are not affected.
 
@@ -666,15 +702,15 @@ Which formats can actually be played audibly depends on the browser used (AIFF a
 The **Key** column shows each key as a coloured bubble. The colours follow the Camelot wheel of Mixed In Key: same key, same colour — outside (major, vivid) and inside (minor, lighter) twelve tones each. Matching keys sit next to each other on the wheel and thus also have similar colours.
 
 - **Where it comes from:** TrackTab reads the key when scanning from the file tag “Initial Key”. Only what is in the file is shown — Rekordbox plays no role for this, not even as a fallback.
-- **Notation:** Under ⚙ Settings → Analysis → Key field you choose Camelot (`8A`), Open Key (`1m`) or note names (`Am`). This applies to the table, the tags dialog, newly analysed keys, the value written to the file and the transfer to Rekordbox. All three notations are always read; changing the setting only changes the display, the files themselves initially stay unchanged (see “Align key notation”).
+- **Notation:** Under ⚙ Settings → BPM, key and genre → Key you choose Camelot (`8A`), Open Key (`1m`) or note names (`Am`). This applies to the table, the tags dialog, newly analysed keys, the value written to the file and the transfer to Rekordbox. All three notations are always read; changing the setting only changes the display, the files themselves initially stay unchanged (see “Align key notation”).
 - **Dashed outline:** If the value in the file differs from the display in TrackTab (e.g. the file says `8A`, Open Key is set), the bubble is shown with a dashed outline. The hint text on top names the value from the file (“In the file: 8A”). If you save the key again in the tags dialog, it is written in the chosen notation and the outline disappears.
-- **Align key notation:** After switching the notation, the files still carry the key in the old one; the key bubble then gets a dashed outline. Select the affected tracks and click the clef icon “Align key notation” in the bulk bar (or choose the entry in the ⋮ menu of a row): the existing key is written to the file tag in the chosen notation, the value itself stays. The icon only appears if at least one selected track differs, and also applies in the single checks. Under ⚙ Settings → Analysis → Key field it says how many files of the library differ; **Show** opens them in the [Issues](#issues-metadata-problems) list, where you can align them all at once with Quick Fix. A button for the whole library is deliberately not provided (with many thousands of files it takes very long and is rarely needed).
+- **Align key notation:** After switching the notation, the files still carry the key in the old one; the key bubble then gets a dashed outline. Select the affected tracks and click the clef icon “Align key notation” in the bulk bar (or choose the entry in the ⋮ menu of a row): the existing key is written to the file tag in the chosen notation, the value itself stays. The icon only appears if at least one selected track differs, and also applies in the single checks. Under ⚙ Settings → BPM, key and genre → Key it says how many files of the library differ; **Show** opens them in the [Issues](#issues-metadata-problems) list, where you can align them all at once with Quick Fix. A button for the whole library is deliberately not provided (with many thousands of files it takes very long and is rarely needed).
 - **Changing:** in the tags dialog (pencil icon), individually or for several tracks at once. You can type in any notation. The change is then in the file and in TrackTab.
 - **Sorting and searching:** the column sorts by the position on the wheel (1A, 1B, 2A …), tracks without a key always come last. Search: `/Key 8A`, `/Key Am` or `/Key 8`.
-- **Analysing BPM and key:** TrackTab can measure tempo and key itself from the audio — without Mixed In Key and without the internet. Via the ⋮ menu of a row, or in the bulk bar via the waveform icon “Analyse BPM/key” (always visible as soon as the analysis is available), the analysis is started for the chosen tracks, likewise in the single checks; it takes about 2–4 seconds per track. Newly added files of the single checks are analysed automatically on request (⚙ Settings → Analysis: BPM, key, genre & mood → “Single checks: BPM & key automatically”). Files longer than the set limit (default 10 minutes, e.g. DJ mixes) are skipped. Which fields are written you determine in the three sections of this settings group:
+- **Analysing BPM and key:** TrackTab can measure tempo and key itself from the audio — without Mixed In Key and without the internet. Via the ⋮ menu of a row, or in the bulk bar via the waveform icon “Analyse BPM/key” (always visible as soon as the analysis is available), the analysis is started for the chosen tracks, likewise in the single checks; it takes about 2–4 seconds per track. Newly added files of the single checks are analysed automatically on request (⚙ Settings → BPM, key and genre → “Measure key automatically” and “Measure BPM automatically”, switched separately). Files longer than the set limit (default 10 minutes, e.g. DJ mixes) are skipped. You set which fields are written on the same page:
   - **Key field** and **BPM field:** “Write to …” with **Yes** (overwrites an existing value), **Yes, only if empty** (an existing value stays) or **No**. BPM is stored as a whole number.
-  - **Comment field:** one shared entry for the BPM/key and the genre/mood analysis. “Write to comment field”: nothing, key (`10A`), key and tempo (`10A - 126`), key, tempo and energy (`10A - 126 - E7`), key and energy (`10A - E7`) or energy only (`E7`). Each analysis adds the values it measures, the rest come from the file or the last analysis — so the entry always looks the same, no matter which analysis ran last. With an existing comment you choose “Only if empty”, “Overwrite”, “Prepend” or “Append” (separated by ` - `); an earlier entry of its own — at the front or the back — counts as empty or is replaced, never written twice. **“Add missing parts”** leaves existing values unchanged and only appends the missing parts according to the chosen scheme at the same place: if `8A - 128` is already in the comment (e.g. from Mixed In Key), it becomes `8A - 128 - E7`; `8A - 128 - Favourite mix` becomes `8A - 128 - E7 - Favourite mix`.
-  - The key appears everywhere in the notation you chose in the Key field section (Camelot, Open Key or note names).
+  - **Comment field:** what goes into the comment is set in one place for all analyses, see [Comment field](#comment-field).
+  - The key appears everywhere in the notation you chose in the Key section (Camelot, Open Key or note names).
   - The measurement is an estimate, not a verdict: with tempo, half or double BPM occasionally comes out, with the key sometimes the parallel major/minor key. The function is only available on Macs with Apple Silicon; on other Macs the buttons do not appear and the related settings are greyed out (with a note on the reason).
 - **Rekordbox:** When transferring **new** tracks to Rekordbox, the key is set along. Tracks that are already in Rekordbox stay untouched — Rekordbox can re-read their data from the file at any time itself via “Get Track ID”.
 
@@ -706,7 +742,7 @@ A green outline means: metadata, beat grid, phrases and cues match TrackTab. A c
 
 Red means: TrackTab deviates, below it says in what (metadata, beat grid, phrases, cues), for example because an edit has not yet been written via **Rekordbox update** or the track has changed in Rekordbox. On hover, the hint names the fields individually for metadata, e.g. “Metadata (comment, BPM)”.
 
-**Rekordbox update** writes all these fields, including BPM and key from the file. If under “Show beat grid & phrases from” TrackTab shows only the own analysis, the outline is omitted for unedited tracks. Once the open track has started, the duration shows the elapsed time and next to it the remaining time counting down,
+**Rekordbox update** writes all these fields, including BPM and key from the file. If under “Show beat grid & phrases from” TrackTab shows only the own analysis, the outline is omitted for unedited tracks. Once the open track has started, the duration shows the elapsed time and next to it the remaining time counting down.
 
 The BPM column only changes if you have edited the tempo in the beat grid and it differs from the file’s tag, e.g. 125.50 instead of 125. The value stays in the list, the file does not change. The number turns red if the tempo in the file does not match the beat grid, e.g. after an edit; on hover both values are shown. For tracks with a tempo change or beat ramp, the file should hold the tempo that lasts longest in the track – the number is then only red if the file differs from it. The BPM/key analysis writes exactly this value for such tracks, even when the beat grid is locked. A click on the head of the BPM column in the DJ view sorts ascending, then descending, then brings forward in turn: BPM differs from Rekordbox, BPM half/double relative to Rekordbox, BPM does not match the beat grid (red number); the click after that removes the sorting. In Edit and Player the column only sorts ascending and descending.
 
@@ -735,9 +771,9 @@ If the track already has data from Rekordbox or the own analysis, you start with
 
 **Cue button (key C):** As on the player. If the track is stopped, the spot becomes the cue point, and it plays as long as you hold it. When you release, it goes back. If you press the space bar in the meantime, it keeps playing. If the track is playing, C jumps back to the cue point and stops.
 
-**Level and loudness meter:** Below Play and Cue, two meters stacked on top of each other show how the track is playing right now – independent of the volume control. **At the top** is the classic level (peak) per channel in dBFS: **0** at the very top is full scale, nothing goes above it. Green down to −6 dB, yellow up to −1 dB, red above; a line holds the highest value for two seconds, as in Logic. The lamps at the very top light up red if the track reached 0 dBFS in the last 1.5 seconds – that is clipping. **At the bottom** is the loudness in LUFS, i.e. how loud the track sounds (EBU R128, average of the last 400 ms). The green strip at the edge marks your club range (⚙ Settings, Loudness, default −9 to −6 LUFS), the light line the overall loudness of the whole track. Both meters share the same dB scale: the smaller the gap between the level at the top and the loudness at the bottom, the more compressed the track is. Below each meter is its key figure: below the level the track's highest peak (dB), below the loudness its overall loudness (LUFS). After stopping, the bars fall back slowly. Measuring starts as soon as the track is loaded and takes only a moment. Very long files (over 30 minutes) have no meter.
+**Level and loudness meter:** Below Play and Cue, two meters stacked on top of each other show how the track is playing right now – independent of the volume control. **At the top** is the classic level (peak) per channel in dBFS: **0** at the very top is full scale, nothing goes above it. Green down to −6 dB, yellow up to −1 dB, red above; a line holds the highest value for two seconds, as in Logic. The lamps at the very top light up red if the track reached 0 dBFS in the last 1.5 seconds – that is clipping. **At the bottom** is the loudness in LUFS, i.e. how loud the track sounds (EBU R128, average of the last 400 ms). The green strip at the edge marks your club range (⚙ Settings → Quality check → Loudness, default −9 to −6 LUFS), the light line the overall loudness of the whole track. Both meters share the same dB scale: the smaller the gap between the level at the top and the loudness at the bottom, the more compressed the track is. Below each meter is its key figure: below the level the track's highest peak (dB), below the loudness its overall loudness (LUFS). After stopping, the bars fall back slowly. Measuring starts as soon as the track is loaded and takes only a moment. Very long files (over 30 minutes) have no meter.
 
-**Waveform:** Under ⚙ Settings → DJ view you choose the source (**Rekordbox, otherwise TrackTab** or **TrackTab only**) and the colour (**Standard**, **RGB** or **3-band**). The colour only applies here, Edit and Player have their own setting under Appearance. The app icon at the top right of the zoom shows where the waveform currently comes from: Rekordbox or TrackTab. On hover it is shown as text, along with where TrackTab saves your changes. If you zoom in deeply, you see the individual oscillations of the sound. The **waveform background** is also set there: **Dark** (default), **Light** or **UI colour**, which follows the light or dark theme. On a light background the waveform takes darker colours, with 3-band the highs become dark instead of white.
+**Waveform:** Under ⚙ Settings → DJ view you choose the source (**Rekordbox, otherwise TrackTab** or **TrackTab only**) and the colour (**Standard**, **RGB** or **3-band**). The colour only applies here, Edit and Player have their own setting under “Appearance and search”. The app icon at the top right of the zoom shows where the waveform currently comes from: Rekordbox or TrackTab. On hover it is shown as text, along with where TrackTab saves your changes. If you zoom in deeply, you see the individual oscillations of the sound. The **waveform background** is also set there: **Dark** (default), **Light** or **UI colour**, which follows the light or dark theme. On a light background the waveform takes darker colours, with 3-band the highs become dark instead of white.
 
 **Vocal bar:** Above both waveforms a narrow blue bar shows where in the track there are vocals, as in Rekordbox. The stronger the blue, the clearer the voice. Under ⚙ Settings → DJ view → **Show vocals** you choose the source:
 
@@ -745,7 +781,7 @@ If the track already has data from Rekordbox or the own analysis, you start with
 - **TrackTab acapella analysis only**: only the own analysis. Only selectable if the stem model is loaded (Settings → Stems), works without Rekordbox as well.
 - **Off**: no bar.
 
-The own analysis separates the vocal track like the stem separation does and measures its level, about 10–25 seconds per track. You start it for one track under **Info** in the DJ editor (circle of arrows in the **Vocals** row) or in the row menu **⋮**, for several tracks via the bar of the DJ view (Analysis group). Beforehand a dialog shows the number and the estimated duration; tracks already analysed are skipped unless you tick **Re-measure tracks already analysed**. The run continues even if the page is reloaded. When you create the stem preview of a track, TrackTab measures its vocals at the same time. The curved arrow in the same row deletes the own analysis, after that Rekordbox's data applies again. **Load rekordbox** leaves the own analysis alone.
+The own analysis separates the vocal track like the stem separation does and measures its level, about 10–25 seconds per track. You start it for one track under **Info** in the DJ editor (circle of arrows in the **Vocals** row) or in the row menu **⋮**, for several tracks via the bar of the DJ view (Analysis group). Beforehand a dialog shows the number and the estimated duration; tracks already analysed are skipped unless you tick **Re-measure tracks already analysed**. The run continues even if the page is reloaded. When you create the stem preview of a track, TrackTab measures its vocals at the same time. The trash icon in the same row deletes the own analysis, after that Rekordbox's data applies again. **Load rekordbox** leaves the own analysis alone.
 
 An own analysis that Rekordbox does not have yet counts as a difference (“Vocals” in the Rekordbox column). **Update rekordbox** writes it into Rekordbox's analysis files, **Add to rekordbox** takes it along right away. For stems in Rekordbox the acapella gets the vocals of the main track, the instrumental an empty bar. If a different separation model is set up later, the analysis uses it automatically; older analyses stay visible (note “measured with an older model or rule”) and are measured again in the next bulk analysis.
 
@@ -767,7 +803,7 @@ Setting a memory cue (with the arrows to the previous and next memory cue) and A
 
 **Beat grid**
 
-The buttons are laid out like the GRID field in Rekordbox: you readjust the grid, the tempo follows from it. The first row contains metronome, tempo with TAP, ×½ and ×2 and the tempo changes with the section display, the second Whole grid / from here, crosshair and 1.1, shift and beat intervals, the third the ramps.
+The buttons are laid out like the GRID field in Rekordbox: you readjust the grid, the tempo follows from it. They sit next to each other in groups: tempo with TAP, ×½, ×2 and metronome, whole grid / from here, 1.1 and crosshair, shift, beat intervals and finally the tempo changes with the section display. Below them is a separate box for the ramps.
 
 - Type in the tempo, tap it with **TAP** (key **B**, only while the track is running), halve or double it.
 - **Whole grid** or **from here:** determines what the buttons apply to. “From here” starts a section of its own at the next beat, before it everything stays as it is.
@@ -783,7 +819,7 @@ The buttons are laid out like the GRID field in Rekordbox: you readjust the grid
   If one tempo is counted in half time, such as trap at 70 going into 128, the ramp really runs from 140 to 128. TrackTab checks this against the audio and then counts the beats at double tempo; the section before the ramp stays at 70. To correct an older ramp with the wrong number of beats, jump to its end with **⌥→** and click **Ramp end** again (only without own anchors).
   3. Check the tempo after the ramp in the tempo field. If TrackTab counts double there, such as 140 instead of 70, click **×½** and then **Analyse ramps**. Your halved tempo is kept.
 
-  The beats in between go smoothly from the old to the new tempo, the area gets an orange stripe at the top and the marker “Ramp · 16” (number of beats). The tools of the ramp are in the second row and are only usable as long as the playback position is in a ramp. There the tempo field shows the tempo of the beat at the playback position; tempo field, TAP, ×½/×2 and beat intervals are locked, because the tempo results from the beats:
+  The beats in between go smoothly from the old to the new tempo, the area gets an orange stripe at the top and the marker “Ramp · 16” (number of beats). The tools of the ramp appear in the ramp box as long as the playback position is in a ramp. There the tempo field shows the tempo of the beat at the playback position; tempo field, TAP, ×½/×2 and beat intervals are locked, because the tempo results from the beats:
   - **− / +** changes the number of beats in the ramp by one. Your own anchors stay in the process, the other beats are fitted anew. If the beat that would drop out with **−** carries an own anchor, you must release it first. Next to it it says on which beat in the bar the end lies: “End on 1 ✓” (green) or e.g. “End on 3”. A transition is practically always whole bars long, so the number suggested is the one that puts the end on the 1. If it does not lie on the 1 despite fitting beats, the 1 before the ramp is usually already wrong.
   - You can drag a beat in the ramp in the zoom directly onto the audible beat. It becomes your own anchor (filled diamond at the top of the line), the others redistribute. **Beat here** pins the next beat exactly to the playback position, handy when listening with a pause on the beat. Own anchors only disappear when you release them yourself.
   - **Insert beat** (diamond with +) sets an additional beat exactly at the playback position, between the two beats around it, as an own anchor. **Remove beat** (diamond with −) takes out the beat nearest the playback position. In both cases all other beats stay where they are; only the bar count after the ramp moves on or back by one beat (see “End on …”).
@@ -838,7 +874,7 @@ Phrases and beat grid stay aligned with each other: newly measured phrases snap 
 
 ### Auto Cue
 
-Auto Cue sets a track’s cues by itself: hot cues on Break 1, 32 beats before the last drop and the last drop, plus memory cues on Intro, Drop 1, Break 2 and Outro and in between on the 32-beat grid. Which cue goes where you set under ⚙ Settings → **Auto Cue**.
+Auto Cue sets a track’s cues by itself: hot cues on Break 1, 32 beats before the last drop and the last drop, plus memory cues on Intro, Drop 1, Break 2 and Outro and in between on the 32-beat grid. Which cue goes where you set under ⚙ Settings → **Cue layout**.
 
 The first time, go like this: [set the slot assignment](#slot-assignment), [train a model](#training-a-model) (or import one), then [set cues](#setting-cues).
 
@@ -849,7 +885,7 @@ The first time, go like this: [set the slot assignment](#slot-assignment), [trai
 - **Loop per slot:** With the **Loop** switch, Auto Cue sets the cue as a loop of 4, 8, 16, 32 or 64 beats. If there isn’t enough room before the end of the track or the fade-out, Auto Cue halves the length until it fits; if even 4 beats don’t fit, it stays a normal cue. Other cues don’t matter here: a loop may run across them and may also sit at the same spot as a memory cue.
 - **Active automatically** is only available for memory cues: the loop starts by itself as soon as playback reaches it (“Active Loop” in Rekordbox). The switch is shown in every memory row in use and turns on the loop as well. This works only once per track: while it is on in one row, it is locked in all others, and the tooltip names the row where you have to turn it off first. Rows with an automatic distance can set several cues; each of them gets the loop, but it can’t be active automatically. A hot cue loop always starts only when you press the pad.
 
-![Settings → Auto Cue: slot assignment of the hot cues](docs/033-dj-autocue-setting.png)
+![Settings → Cue layout: slot assignment of the hot cues](docs/033-dj-autocue-setting.png)
 
 *Slot assignment of the hot cues: role or rule, name and colour per slot.*
 
@@ -912,7 +948,7 @@ A spot needs at least 10 tracks with your hot cue, otherwise it is not learned. 
 - **Use automatic phrases as a hint:** Measured phrases count as a weight, never as a fixed position. On 50 tracks cued by hand, Auto Cue with phrases was right more often at Break 1, without phrases somewhat more often at the last drop. Overall the two are even.
 - **Phrases edited by hand** always apply, even if the switch is off: drops, breaks and the outro snap to the nearest phrase boundary (at most 4 bars away). This only applies to boundaries that lie exactly on a bar 1. A boundary set in the middle of a bar counts as not cleanly set, there the cue stays where Auto Cue found it.
 - **Confidence per spot:** Very safe, Safe, Normal, Risky or Very risky. Safe only sets a spot if Auto Cue is very sure, and otherwise rather leaves it out. Risky sets more often, also on suspicion. Normal is tuned to the models; only change it if too many or too few cues are missing. A rule with a fixed distance follows its spot: if the cue on the last drop is set, so is the one 32 beats before it. **Other cues** applies to the automatically distributed memory cues.
-- **Log:** On every run TrackTab writes how sure Auto Cue was about each spot, which cues are missing and why to the file `autocue.log` in the log folder (⚙ Settings → Open log folder). For a single track you also find it in the **History** (“…” menu of the row).
+- **Log:** On every run TrackTab writes how sure Auto Cue was about each spot, which cues are missing and why to the file `autocue.log` in the log folder (⚙ Settings → Backup and log → “Open log folder”). For a single track you also find it in the **History** (“…” menu of the row).
 
 Auto Cue is an estimate. It hits the last drop best, Break 1 least often. For tracks without a clear structure it deliberately sets fewer or no hot cues.
 
@@ -938,7 +974,7 @@ The buttons are at the bottom right. The text above them says what is not yet in
 TrackTab listens to a track and estimates which style it is, what mood it has and how much energy it brings — entirely on your Mac, without internet and without uploading anything. The basis is the freely available music models from Essentia (Music Technology Group, Universitat Pompeu Fabra Barcelona).
 
 - **Starting:** Via the ⋮ menu of a row or, in the bulk bar, via the icon “Analyse genre & mood”, likewise in the single checks. It takes about one second per track.
-- **Whole library:** In the “Scan library” dialog there is the switch “Genre, mood & energy”. After the normal scan, all tracks that do not have a result yet are then analysed. For a large library, the first time takes several hours; you can cancel at any time, the next scan continues with the rest. The switch is called “Genre, mood, energy, BPM & key” there: it additionally fills in missing BPM and key (only where they are empty in the file, never overwriting). TrackTab always stores the result of the genre/mood analysis; only what the write options (BPM & key, comment, mood) allow is written to the files — if they are off, the files stay untouched. Newly added single checks can be analysed automatically (⚙ Settings → Analysis: BPM, key, genre & mood → “Single checks: genre & mood automatically”; runs after the BPM/key analysis). Files above the shared length limit (default 10 minutes, e.g. DJ mixes) are skipped.
+- **Whole library:** In the “Scan library” dialog there is the switch “Genre, mood & energy”. After the normal scan, all tracks that do not have a result yet are then analysed. For a large library, the first time takes several hours; you can cancel at any time, the next scan continues with the rest. BPM and key have their own switch there. TrackTab always stores the result of the genre/mood analysis; only what the write options (BPM & key, comment, mood) allow is written to the files — if they are off, the files stay untouched. Newly added single checks can be analysed automatically (⚙ Settings → BPM, key and genre → “Single checks: genre & mood automatically”; runs after the BPM/key analysis). Files above the shared length limit (default 10 minutes, e.g. DJ mixes) are skipped.
 - **Genre suggestions:** If you click into the genre field in the tags dialog, the selection list shows at the top under “Suggestions” up to five hits with probability, e.g. “Electro House 69 %”. Below follow all genres of your library (marked “✓ in your library”) and then the remaining roughly 380 styles that the detection knows; typing filters the list. A click puts the style into the field, saving is as always with “Save”. If the track has not been analysed yet, the button “Determine genre suggestions” in the list starts the analysis directly. Weak hits are hidden by the setting “Genre suggestions from … %”.
 - **Energy:** column with ten segments and a number from 1 (calm) to 10 (driving). It takes loudness and the character of the track into account, so it is an estimate for sorting and pre-sorting, not a measured quantity. Sortable and usable in the search as `/Energy 7`.
 - **Mood:** column with coloured labels. Filled: the five basic moods Aggressive, Happy, Party, Relaxed, Sad — each that applies. Outlined: the two strongest DJ moods out of Energetic, Groovy, Dark, Deep, Euphoric, Melancholic, Bouncy, Epic, Melodic, Summery, Romantic. A track can have several or none. Tracks analysed before the DJ moods get them at the next library scan with the switch “Genre, mood & energy” switched on or by re-analysing.
@@ -946,8 +982,8 @@ TrackTab listens to a track and estimates which style it is, what mood it has an
 - **Own tags and the file:** Own tags only exist in TrackTab unless “Write mood & own tags to the file” is switched on (see below). Then they follow the moods in the file’s mood field, e.g. “Party, Happy, Warm-up”. The tooltip of an entry tells where it is stored. When a file is newly added to the library, TrackTab reads its mood field: known moods become moods (in English or German, e.g. “Happy” or “Fröhlich”), everything else own tags. An analysis only replaces the moods in the mood field, own tags always stay; a word TrackTab does not know yet (e.g. from another program) is first taken over as an own tag.
 - **“Tags” list:** In the sidebar next to Genre, Album and Artist. At the top of the list header all tags of the library appear as bubbles with track count — detected moods fully in their colour, own tags neutral with a dashed edge. A click filters, several chosen tags must all apply (e.g. “Party” and “Deep”). Own tags have an Edit button like the genre bubbles: with it you rename the tag in all tracks; if the new name already exists, both are merged.
 - **Searching:** `/Energy 8`, `/Energy >7` or `/Energy 3-5` (energy as shown in the column, i.e. rounded); `/Mood Party` or `/Tag Warm-up` for detected moods and own tags — after the parameter, all assigned tags appear for selection. Exclude with `/No` in front.
-- **Writing to the file (optional):** By default the file stays untouched, the results are only in TrackTab. Energy can become part of the shared comment entry (⚙ Settings → Analysis → Comment field, e.g. `8A - 128 - E7`, thus also visible in Rekordbox). Moods and own tags go into the mood field (Genre & mood section, “Write mood & own tags to the file”): **Yes** always writes, **Yes, only if empty** leaves a field with content alone during the analysis (e.g. from another program), **No** never writes. Changes made by hand in the tags dialog are always written with “Yes” and “Yes, only if empty”. TrackTab never writes the genre itself unasked — the click on a suggestion is there for that.
-- **As “My Tag” to Rekordbox (optional):** Rekordbox does not read the mood tag from the file, but has “My Tag” for this. If ⚙ Settings → Rekordbox → “Transfer tags as ‘My Tag’” is switched on, TrackTab sets the same entries as in the file’s mood field (moods in English, then your own tags) as My Tags when adding to a Rekordbox playlist (button or drag & drop), when syncing linked playlists and on “Rekordbox Update” — also for tracks that are already in the playlist. Adding again creates nothing twice. Beforehand, rename one of the four My Tag columns in Rekordbox once (right-click the column header in the My Tag window), e.g. to “TrackTab”, and enter the same name in the field “My Tag column”; Rekordbox does not allow new columns. If a track’s My Tags in Rekordbox differ (e.g. because you only changed a mood), TrackTab shows this like changed metadata and “Rekordbox Update” includes the track. TrackTab is the source here. If you change something in this column in Rekordbox itself (tag added, removed or renamed), TrackTab does not take it over on its own: after “Sync with Rekordbox” the dialog “My Tags changed in Rekordbox” appears, later via ⛁ Sources → “Check Rekordbox tags” (a dot on the sources icon shows open changes). Changes are grouped per tag there, a rename as “old → new”. For each row you choose **Take over** (TrackTab changes its tags; a mood name, also in German, becomes a mood), **Discard** (TrackTab’s state is written back at the next update) or **Later**. While something is open, TrackTab writes no My Tags for these tracks. If you switch the My Tag column in the settings, its existing tags appear there as new; nothing is taken over or overwritten without asking. Tags no longer assigned to any track after writing are removed from the column. Other tags in this column that no longer apply to a track are removed there. The other My Tag columns stay untouched.
+- **Writing to the file (optional):** By default the file stays untouched, the results are only in TrackTab. Energy can become part of the shared comment entry ([Comment field](#comment-field), e.g. `8A - 128 - E7`, thus also visible in Rekordbox). Moods and own tags go into the mood field (Mood & energy section, “Write mood & own tags to the file”): **Yes** always writes, **Yes, only if empty** leaves a field with content alone during the analysis (e.g. from another program), **No** never writes. Changes made by hand in the tags dialog are always written with “Yes” and “Yes, only if empty”. TrackTab never writes the genre itself unasked — the click on a suggestion is there for that.
+- **As “My Tag” to Rekordbox (optional):** Rekordbox does not read the mood tag from the file, but has “My Tag” for this. If ⚙ Settings → Rekordbox → “Transfer tags as ‘My Tag’” is switched on, TrackTab sets the same entries as in the file’s mood field (moods in English, then your own tags) as My Tags when adding to a Rekordbox playlist (button or drag & drop), when syncing linked playlists and on “Rekordbox Update” — also for tracks that are already in the playlist. Adding again creates nothing twice. Beforehand, rename one of the four My Tag columns in Rekordbox once (right-click the column header in the My Tag window), e.g. to “TrackTab”, and enter the same name in the field “My Tag column”; Rekordbox does not allow new columns. If a track’s My Tags in Rekordbox differ (e.g. because you only changed a mood), TrackTab shows this like changed metadata and “Rekordbox Update” includes the track. TrackTab is the source here. If you change something in this column in Rekordbox itself (tag added, removed or renamed), TrackTab does not take it over on its own: after “Sync with Rekordbox” the dialog “My Tags changed in Rekordbox” appears, later via “…” on the “Rekordbox” branch → “Review changed My Tags” (a red dot on the branch shows open changes). Changes are grouped per tag there, a rename as “old → new”. For each row you choose **Take over** (TrackTab changes its tags; a mood name, also in German, becomes a mood), **Discard** (TrackTab’s state is written back at the next update) or **Later**. While something is open, TrackTab writes no My Tags for these tracks. If you switch the My Tag column in the settings, its existing tags appear there as new; nothing is taken over or overwritten without asking. Tags no longer assigned to any track after writing are removed from the column. Other tags in this column that no longer apply to a track are removed there. The other My Tag columns stay untouched.
 - **Good to know:** The models were trained on Discogs data and know 400 styles; with niche genres or edits they are sometimes off. The function is only available on Macs with Apple Silicon from macOS 14; otherwise the buttons do not appear and the related settings are greyed out. The models are under the CC BY-NC-SA 4.0 licence and may only be used non-commercially.
 
 ![Genre suggestions in the tags dialog](docs/027-genre-vorschlag.png)
@@ -964,9 +1000,9 @@ TrackTab can separate a track into **vocals (acapella)** and **accompaniment (in
 
 - **Starting:** ⋮ menu of a row → “Generate stems …”. You choose whether you want acapella, instrumental or both, plus the quality (Fast: about 15 % shorter processing time, rarely slight artefacts at the section transitions; Precise: full overlap), and start with “Generate stems”. The progress is shown in percent in the dialog, a running separation can be cancelled; with “Minimise” it no longer blocks the interface, a progress notice runs along at the bottom, and on completion a click on the notice reopens the listening preview.
 - **Listening preview first:** After separating (on the graphics chip and Neural Engine of the Mac; a 4-minute track takes about 15–25 seconds. The very first time, TrackTab additionally prepares the model for up to a minute, after that once for about 10 seconds after every app start) a waveform with Play/Pause, Stop and time display appears for each stem. A click (or drag) in the waveform jumps to the spot and plays from there; only one stem plays at a time. **Nothing is saved yet.** Only “Save” creates the file; “Download” only downloads the stem as a file (with the same tags, cover and name as when saving, but without putting it next to the original or entering it anywhere; afterwards you can still save it); “Delete” or closing discards the preview.
-- **What happens on “Save”:** The file lands in the original’s folder. The name follows the name pattern from ⚙ Settings → File names. All tags and the cover come from the main track; only the **title** gets “(Acapella)” or “(Instrumental)” appended and the **genre** becomes “Acapella” or “Instrumental” (both changeable under ⚙ Settings → Stems). After that the file is added to TrackTab, imported into the Music library (if Music is set) and — if the main track is in Rekordbox — created there.
-- **Format:** Lossless originals (AIFF, WAV, FLAC, ALAC) yield AIFF, MP3/AAC originals yield MP3 at 320 kbps.
-- **Rekordbox:** The stem is only taken over if the main track is in Rekordbox and stem and main track have the same format — i.e. MP3 → MP3 or WAV/AIFF/FLAC → AIFF. An AAC track (.m4a) yields an MP3 stem whose beat grid would not fit; it stays in TrackTab and Music, Rekordbox does not get it (the dialog says so). Under ⚙ Settings → Rekordbox → “Transfer stems to Rekordbox” (greyed out as long as the stem model is not loaded; the link below leads to the Stems page) you choose “Yes, with cues” (default), “Yes, without cues” or “No”. The stem gets BPM, key, duration, beat grid and cover of the main track — with cues additionally all hot cues, memory cues and loops — and appears in the same playlists. As a waveform Rekordbox initially shows that of the main track. If you re-analyse the stem in Rekordbox, it gets its own, but Rekordbox also re-sets the beat grid in the process (usually worse for an acapella). If Rekordbox is running, the stem is queued (counter after “Write to Rekordbox” in the menu on the “Rekordbox” branch) and only taken over when you close Rekordbox and start “Sync Rekordbox” → “Transfer queued items”. Taking over beat grid and cues has not yet been checked in Rekordbox itself — have a look at the first stem there.
+- **What happens on “Save”:** The file lands in the original’s folder. The name follows the name pattern from ⚙ Settings → Files and comment. All tags and the cover come from the main track; only the **title** gets “(Acapella)” or “(Instrumental)” appended and the **genre** becomes “Acapella” or “Instrumental” (both changeable under ⚙ Settings → Stems). After that the file is added to TrackTab, imported into the Music library (if Music is set) and — if the main track is in Rekordbox — created there.
+- **Format:** The stem always has the format of the original: MP3 gives MP3 (320 kbit/s), AAC gives AAC (256 kbit/s), and AIFF, WAV, FLAC and ALAC stay AIFF, WAV, FLAC and ALAC. Lossless stems have 16 or 24 bits like the original. Only Ogg, Opus and WMA yield an MP3. FLAC stems are not added to the Music library because Music.app does not support FLAC.
+- **Rekordbox:** The stem is taken over if the main track is in Rekordbox. Ogg, Opus and WMA are the exception: their stem is an MP3 whose beat grid would not fit (the dialog says so). Under ⚙ Settings → Rekordbox → “Transfer stems to Rekordbox” (greyed out as long as the stem model is not loaded; the link below leads to the Stems page) you choose “Yes, with cues” (default), “Yes, without cues” or “No”. The stem gets BPM, key, duration, beat grid and cover of the main track — with cues additionally all hot cues, memory cues and loops — and appears in the same playlists. As a waveform Rekordbox initially shows that of the main track. If you re-analyse the stem in Rekordbox, it gets its own, but Rekordbox also re-sets the beat grid in the process (usually worse for an acapella). If Rekordbox is running, the stem is queued (counter after “Write to Rekordbox …” in the menu on the “Rekordbox” branch). It is taken over when you close Rekordbox and run “Transfer queued tags and paths” there. Taking over beat grid and cues has not yet been checked in Rekordbox itself — have a look at the first stem there.
 - **Good to know:** Separation is never perfect — vocal remnants in the instrumental or instrument remnants in the acapella occur. Files above the limit (default 15 minutes) are not separated. According to its source the model is under CC BY-NC 4.0 (non-commercial). Only in the library’s row menu, not yet in the bulk bar and the single checks.
 
 ![Generate stems: selection and quality](docs/038-stem-generieren.png)
@@ -1013,11 +1049,26 @@ Before writing, TrackTab asks and names the number of files, the fields and wher
 
 ### Replace rules
 
-“Save as rule” keeps the current search including fields and options, “Load rule …” brings a saved one back. Under ⚙ Settings → File names → **Replace rules**, each rule is one row: checkbox (active), search terms → replacement, the fields as abbreviations (T = Title, Ar = Artist, Al = Album, AA = Album artist, Co = Composer, G = Genre, Cm = Comment, Tag = Own tags; the tooltip spells them out), the options that are switched on and the number of **matches** – how many library tracks the rule on its own would change right now (“–” = none). For a saved, active rule, clicking the number jumps to the affected tracks under Issues. Clicking the row opens the editor: find → replace with, the same field and option chips as in the dialog and up to three examples from the library with before and after. Above the list are a search field, the sort order (saved order, by matches, A–Z) and filters (Active, Inactive, With matches, No matches, Duplicates and one per field). If several rules have the same terms and replacement and differ only in their fields, a note with **Merge** appears: one rule with all fields remains. All changes take effect only after “Save rules”. Active rules work in three places:
+“Save as rule” keeps the current search including fields and options, “Load rule …” brings a saved one back. Under ⚙ Settings → Title clean-up → **Replace rules**, each rule is one row: checkbox (active), search terms → replacement, the fields as abbreviations (T = Title, Ar = Artist, Al = Album, AA = Album artist, Co = Composer, G = Genre, Cm = Comment, Tag = Own tags; the tooltip spells them out), the options that are switched on and the number of **matches** – how many library tracks the rule on its own would change right now (“–” = none). For a saved, active rule, clicking the number jumps to the affected tracks under Issues. Clicking the row opens the editor: an optional title, find → replace with, the same field and option chips as in the dialog and up to three examples from the library with before and after. Above the list are a search field, the sort order (saved order, by matches, A–Z) and filters (Active, Inactive, With matches, No matches, Duplicates and one per field). If several rules have the same terms and replacement and differ only in their fields, a note with **Merge** appears: one rule with all fields remains. If a rule has a **title**, it is shown everywhere instead of the search terms, also under Issues. All changes take effect only after “Save rules”. Active rules work in three places:
 
 - **Issues:** every active rule appears as **its own category** (bubble “Rule: ft … → feat.”, on its own line behind the label “Replace rules”; “Ignored issues” comes first) with a quick fix, one track at a time or for all tracks via the bubble. The eye ignores the issue for a track; the quick fix doesn't apply an ignored rule there. If you change a rule's find or replace text in the settings, it counts as a new rule: its ignored issues are dropped and all affected tracks show up again. Deleting a rule deletes its ignored issues as well. Switching a rule on/off, fields and options don't affect this.
 - **Tags dialog:** below the affected field, “Apply suggestion” shows the value after all rules, also while you type. The tooltip names the rule.
 - **Single checks:** “Rules & issues” (before “Import into Music library”) shows a preview for the selected files with all rule hits and the [issues](#issues-metadata-problems) checked at import, and can rename the files automatically afterwards.
+
+#### Standard rules
+
+Four rules are included. They behave like your own: change the title or terms, choose fields, switch them off or delete them. “Restore standard rules” resets them and adds deleted ones again; your own rules stay.
+
+| Rule | Effect |
+|---|---|
+| **Promo words** | removes “[Promo]”, “(Beatport)”, “[Free DL]” and the like, also in the comment |
+| **Video and download additions** | removes “(Official Video)”, “[HD]”, “(Free Download)”, “(Out Now)” or “- Official Audio” at the end |
+| **Double underscores** | two or more underscores become “ - ” |
+| **Underscores** | a single underscore becomes a space; “Daft_Punk__Get_Lucky” thus becomes “Daft Punk - Get Lucky” |
+
+The first two use the option **Whole additions only**, which your own rules can use as well: a bracket is only removed if it consists entirely of search terms. “(Video Mix)” and “(Free)” therefore stay. Without brackets, only an addition at the end after “ - ” or “ | ” made up of several terms counts. “Title - Official Video” is shortened, “Title - Video” stays.
+
+If you had changed the former word lists or switches of the title clean-up, TrackTab carries them over into these rules.
 
 The former check “Featuring not in the chosen notation” no longer exists. Create a rule for it instead, e.g. `ft, ft., feat, featuring` → `feat.` in the artist.
 
@@ -1071,17 +1122,19 @@ Every problem found belongs to one of two groups:
 | **Cover unusually large** | The embedded cover is clearly larger than usual (> 2 MB) — bloats the file unnecessarily. Quick Fix shrinks it to the usual edge length of about 1000 pixels and recompresses it as JPEG; the aspect ratio is kept. | ✨ Quick Fix |
 | **Cover image data corrupted** | The embedded image data cannot be opened as an image. | ✎ Manual |
 | **File extension doesn't match the actual codec** | The file is called e.g. `.mp3` but actually contains AAC audio data — can cause playback problems in some programs. | ✎ Manual |
-| **Key notation differs from the setting** | The file carries the key in a different notation than chosen under ⚙ Settings → Analysis → Key field (e.g. `8A` instead of `1m`); the key bubble has a dashed outline. Quick Fix writes the existing key in the chosen notation to the file, the value itself stays (like “Align key notation”). | ✨ Quick Fix |
-| **Web address or promo leftover in tag** | A tag contains a web address (`http://…`, `www.…`, `name.com`), a promo word in brackets (“[Promo]”, “(Beatport)”, “[Free DL]”) or “Downloaded from …” — typical of downloads, often in the comment. Which words and domain endings apply is in the lists **Promo words in brackets** and **Domain endings** (default: promo, promo only, free dl, beatport, traxsource, junodownload, juno download, bandcamp, soundcloud, zippyshare; com, net, org, info, biz, ru, de, io, …) and can be extended. Quick Fix removes the leftover (a comment that consists only of it becomes empty). | ✨ Quick Fix |
-| **Unwanted term in tag (e.g. "Official Video")** | The title contains appendages like “(Official Video)”, “[HD]”, “(Free Download)”, “(Out Now)” or “- Official Audio”. A bracket is removed if it consists only of words from the list **Terms to delete** (default: video, audio, lyric(s), hd, hq, 4k, 1080p, 720p, download, dl, visualizer, official, clip, premiere); “free”, “music”, “out” and “now” may stand alongside but are not enough on their own — so “(Free)” and “(Radio Edit)” stay untouched. The list can be extended. | ✨ Quick Fix |
-| **Underscores or double spaces in tag** | A single underscore becomes a space (or hyphen), a double one becomes “ - ” (adjustable: “ - ”, “ – ”, “ | ” or space), multiple spaces become one, spaces and underscores at the edge are dropped. “Daft_Punk__Get_Lucky” thus becomes “Daft Punk - Get Lucky” (not in the comment). | ✨ Quick Fix |
+| **Key notation differs from the setting** | The file carries the key in a different notation than chosen under ⚙ Settings → BPM, key and genre → Key (e.g. `8A` instead of `1m`); the key bubble has a dashed outline. Quick Fix writes the existing key in the chosen notation to the file, the value itself stays (like “Align key notation”). | ✨ Quick Fix |
+| **BPM field or comment differs from the beat grid** | Beat grid, BPM field and the tempo in the comment (e.g. `8A - 128 - E7`) should be the same apart from rounding. Here two of them agree and one differs. Only tracks with a beat grid and a steady tempo are checked, no mixtapes. The tooltip shows all three values | ✨ Quick Fix (the differing field gets the rounded tempo of the beat grid) |
+| **BPM does not match the beat grid, please check** | Only the beat grid differs. The grid itself may be wrong, or half or double tempo (87 instead of 174) is intended | ✎ Manual; the pencil on the bubble opens a preview with nothing preselected. In the tags dialog, the tempo of the beat grid appears as a suggestion below the BPM field |
+| **Comment doesn't match the pattern** | Its own “Comment field” group, not included in the number of issues. See [Comment field](#comment-field) | ✨ Preview, then written in one go |
+| **Web address in tag** | A tag contains a web address (`http://…`, `www.…`, `name.com`) or “Downloaded from …”, typical of downloads, often in the comment. Which domain endings apply is in the list **Domain endings** (com, net, org, info, biz, ru, de, io, …) and can be extended. Quick Fix removes the leftover (a comment that consists only of it becomes empty). Promo words such as “[Promo]” are handled by a [standard rule](#standard-rules). | ✨ Quick Fix |
+| **Multiple spaces in tag** | Several spaces in a row become one (not in the comment). Underscores are handled by two [standard rules](#standard-rules). | ✨ Quick Fix |
 | **Track number in the title** / **Artist repeated in the title** | “01 - Title” or “Artist - Title” when the artist tag is set. The cleaned title is stored as a suggestion. | ✎ Manual |
 | **Remix not in the chosen notation** | “Title (X Remix)”, “Title [X Remix]” and “Title - X Remix” are recognised; what deviates from the chosen notation (round, square or hyphen at the end) is reported. A remix note is an addition that ends with a word from the list **Words that mark a remix note** (remix, mix, edit, bootleg, rework, vip, dub, version; extendable). Only the title is checked. | ✎ Manual |
 | **Rule: … → …** | A field changes when an active [replace rule](#replace-rules) is applied, e.g. “ft.” instead of “feat.” in the artist. Each rule has its own category. | ✨ Quick Fix |
 | **Title/album: capitalisation differs from the target** | Off by default (can be intentional). Target: every word capitalised (“Get Lucky”), only the first word capitalised, UPPER CASE or lower case. With the first two, only values written entirely in upper or entirely in lower case are reported, with the last two every deviation. | ✎ Manual |
 | **Quotes/apostrophes differ from the chosen style** | “Straight” means the plain characters `'` and `"`, “typographic” the curly ones (’ ‘ “ ”). The target form is chosen; the default is straight, the check is off by default. | ✎ Manual |
 
-Each of these rules can be switched off individually under ⚙ Settings → File names → **Title clean-up**; the word lists and the target notations are there too. After a change, TrackTab re-checks the issues by itself in the background.
+The title checks (web addresses, spaces, track number, remix, upper/lower case, quotation marks) can be switched off individually under ⚙ Settings → Title clean-up → **More title checks**; the word lists and the target notations are there too. After a change, TrackTab re-checks the issues by itself in the background.
 
 In the tags dialog, an **Apply suggestion** button appears under title, artist and album, which puts the completely cleaned value (all rules together) into the field. Active [replace rules](#replace-rules) provide such suggestions for all text fields. The button shows “Use suggestion” in small print with the new value below it; if the value is too long, hovering shows it in full in the tooltip. The eye on the right of the same box ignores the suggestion for this track (the underlying issue or rule). All other issues of the track, such as “No cover embedded”, are listed at the top of the dialog under **Issues** and can be ignored there with the eye as well.
 
@@ -1089,7 +1142,7 @@ In the tags dialog, an **Apply suggestion** button appears under title, artist a
 
 As with the quality verdict: an issue is re-checked with every kind of analysis — on the regular scan, on “Re-analyse track”, in the single checks and after a bitrate correction. If only the **detection itself** has been improved (e.g. after a TrackTab update), without anything having changed on the files, TrackTab re-checks all files once in the background on the next start (see [Scanning the library](#scanning-the-library)) — tags only, not the audio data.
 
-## Converter MP3, AAC, AIFF
+## Converter
 
 If at least one track is selected (main table or single check), an additional icon for the converter appears in the button bar. A popup lets you choose the target format:
 
@@ -1100,13 +1153,15 @@ If at least one track is selected (main table or single check), an additional ic
 
 - **MP3 320 kbit/s** — every frame has 320 kbit/s (like CBR), sample rate of the source (sources with 88.2/96 kHz and more are brought to 44.1 or 48 kHz, MP3 only knows 32/44.1/48 kHz). With the bundled `lame`, the frequency range above 20 kHz is preserved as well, a normal 320 CBR cuts off there. If `lame` is missing, TrackTab encodes via ffmpeg (low-pass at about 20 kHz). In the spectral analysis, such a file has no edge and resembles an MP3 without a low-pass.
 - **AAC 256 kbit/s** — as `.m4a`, with Apple’s encoder (the same as in Music.app), 256 kbit/s like the titles from the iTunes Store. Allowed from lossless files and from lossy ones from 256 kbit/s (so an MP3 320 yes, an MP3 192 no); an AAC from 256 kbit/s is already in the target format.
-- **AIFF** — lossless, sample rate and bit depth of the source are preserved.
+- **AIFF, WAV, FLAC, ALAC** — lossless, sample rate and bit depth of the source are preserved. ALAC is hidden at first. Music.app does not support FLAC: the file is then only in TrackTab, and a replaced original is removed from the Music library.
 
-TrackTab prevents “upscaling” in the process: a file that is already lossy cannot be converted to AIFF, and an MP3 with less than 320 kbit/s cannot be re-encoded up to 320 kbit/s. Such tracks are skipped, as are files that are already exactly in the target format (nothing to gain). At the end a report shows how many files were converted and how many were skipped for which reason.
+You choose which formats are offered under ⚙ Settings → Files and comment → **Convert format**. For each format, the dialog shows how many of the selected files it fits.
 
-Tags, key, mood and cover are taken from the original file (the key in the same notation as in the original; if it is missing there, it comes from TrackTab’s database in the set notation). In the main table the converted file is **always automatically added to your Music.app library** — regardless of whether the original was already listed there or not (Music.app has no “replace” function, so an already existing track is removed when replacing and the converted file imported anew, see below). In the single check this does **not** happen — there TrackTab has no database row anyway and does not touch Music.app.
+Every format comes only at its highest quality, and TrackTab prevents “upscaling”: a file that is already lossy cannot be converted to a lossless format, and an MP3 with less than 320 kbit/s cannot be re-encoded up to 320 kbit/s. Such tracks are skipped, as are files that are already exactly in the target format (nothing to gain). At the end a report shows how many files were converted and how many were skipped for which reason.
 
-After converting, TrackTab re-measures BPM, key as well as genre, mood and energy of the new files in the background (if the analyses are set up). What gets written to the file follows the settings under ⚙ Settings → Analysis as usual.
+Tags, key, mood and cover are taken from the original file (the key in the same notation as in the original; if it is missing there, it comes from TrackTab’s database in the set notation). In the main table the converted file is **always automatically added to your Music.app library** (except FLAC) — regardless of whether the original was already listed there or not (Music.app has no “replace” function, so an already existing track is removed when replacing and the converted file imported anew, see below). In the single check this does **not** happen — there TrackTab has no database row anyway and does not touch Music.app.
+
+After converting, TrackTab re-measures BPM, key as well as genre, mood and energy of the new files in the background (if the analyses are set up). What gets written to the file follows ⚙ Settings → BPM, key and genre as usual.
 
 A switch in the popup, “Move original file to Trash”, determines what happens to the original (on by default):
 
@@ -1122,7 +1177,7 @@ For a file that is not yet in the library there are two different ways — both 
 - **Drag & drop** — if you drag an audio file onto the page, it is measured and shown immediately: a pure quick analysis. In the row only limited actions are available (Play, Delete, shop search).
 - **“Open files”** — the “Open file” icon in the header (or the button in the Single checks area) opens a selection dialog. There you choose files, whole folders or both together; folders are searched including their subfolders. With more than 100 files TrackTab asks first, more than 2,000 at once are not possible. Each track appears in the list as soon as it has been measured; “Cancel” in the message stops early, and everything measured so far stays. Only this way do you get the full scope of functions: edit metadata, re-measure, convert, rename automatically and — via “Import into Music library” — afterwards add the track to your Music.app library (the button only appears if the Music app is chosen in the settings); TrackTab takes over the new location automatically.
 
-The **Rules & issues** button sits before “Import into Music library”. It checks the selected files against the active [replace rules](#replace-rules) and the [issues](#issues-metadata-problems) that make sense before an import: all automatically fixable ones (control characters, spaces, Unicode, duplicate tags, genre code, ID3 version, web addresses, unwanted words, underscores, key notation) and the ones switched on under ⚙ Settings → File names → Title clean-up (track number or artist in the title, remix notation, upper/lower case, quotation marks). The preview shows every change with before and after, each one can be unticked; with “Then rename the files automatically” ticked, the files are then renamed with the pattern from the settings. Anything that can only be fixed by hand (e.g. “Artist missing”, garbled umlauts) and all cover checks are left for the library. The “Issues” column of the single checks shows the same issues, and in the tags dialog “Use suggestion” below the affected field offers the cleaned value (the tooltip names the reason).
+The **Rules & issues** button sits before “Import into Music library”. It checks the selected files against the active [replace rules](#replace-rules) and the [issues](#issues-metadata-problems) that make sense before an import: all automatically fixable ones (control characters, spaces, Unicode, duplicate tags, genre code, ID3 version, web addresses, multiple spaces, key notation) and the ones switched on under ⚙ Settings → Title clean-up → More title checks (track number or artist in the title, remix notation, upper/lower case, quotation marks). The preview shows every change with before and after, each one can be unticked; with “Then rename the files automatically” ticked, the files are then renamed with the pattern from the settings. Anything that can only be fixed by hand (e.g. “Artist missing”, garbled umlauts) and all cover checks are left for the library. The “Issues” column of the single checks shows the same issues, and in the tags dialog “Use suggestion” below the affected field offers the cleaned value (the tooltip names the reason).
 
 **Already in the library?** Every opened file is compared with the library right away, using the same rules as the [Duplicates](#the-sidebar) list. If a copy already exists there, the row gets a purple frame with the label **Already in library** (same audio) or **Already in library?** (only artist, title and length match). Hovering over the label lists the matches with format and bitrate. A click shows them in the library. After editing the tags or measuring again, the comparison is repeated.
 
@@ -1136,11 +1191,38 @@ The difference at a glance — the same file once via drag & drop (limited actio
 
 *Drag & drop (bottom) compared with “Open files” (top).*
 
+## Comment field
+
+TrackTab writes key, tempo, energy and other values to the comment following a pattern, for example `8A - 128 - E7 - Purchased at Beatport`. You set the pattern under ⚙ Settings → Files and comment → **Comment field**. If it is empty, TrackTab doesn't write comments.
+
+| Placeholder | Value |
+|---|---|
+| `{key}` | key in your notation, e.g. `8A` |
+| `{bpm}` | tempo, e.g. `128` |
+| `{energy}` | TrackTab's energy, e.g. `E7` |
+| `{energy_mik}` | Mixed In Key's energy, e.g. `Energy 7`. It uses a different scale than `{energy}` |
+| `{mood}` · `{genre}` · `{year}` | mood, genre, release year |
+| `{comment}` | your own text already in the comment |
+
+- **It writes what is known.** A missing value is dropped along with its separator. If it turns up later, it is added: `E7` becomes `8A - 128 - E7` once Mixed In Key has supplied key and tempo. TrackTab doesn't have to measure anything itself; the tag fields take precedence.
+- **Your own text stays.** It goes where the pattern has `{comment}`. Without `{comment}`, TrackTab leaves tracks with text of their own unchanged. `Energy 7` from Mixed In Key doesn't count as your own text and is removed.
+- **Existing values:** “Keep” leaves what is in the comment and only adds missing values. “Update” takes the values from the tag fields.
+- **Write automatically:** after an analysis, and during a scan when a value is added to an entry written by TrackTab. When off, TrackTab only writes from the “Issues” list.
+- **Markers** such as `---` and `---MIXTAPE` are left alone, as are tracks of the **Genres without an entry** (default: Mixtape). You can change both lists. For long recordings without a comment the preview suggests `---MIXTAPE` without preselecting it.
+
+Below the pattern you immediately see examples from your library and how many tracks differ, even before saving.
+
+**Completing the library:** Under **Issues** there is a “Comment field” group. The sparkles on the bubble open a preview with the old and new comment. You can untick single tracks, and nothing is written until you confirm. A preview shows at most 1,000 tracks; open it again for the next ones. If tracks in the list are selected, it only covers those. Tracks whose BPM still contradicts the beat grid only appear once that is settled.
+
+**Excluding a track:** The ignore icon on the badge excludes a track from the pattern. The analyses then no longer write a comment to it either, and that still applies after you change the pattern. You find excluded tracks via the “Excluded from the pattern” bubble; the settings let you include all of them again at once.
+
+If Mixed In Key also writes to the comment, switch that off there, otherwise the two overwrite each other.
+
 ## Renaming files automatically
 
 Freshly bought tracks come, depending on the shop, with very different file names — the metadata in the file, however, is uniform. The “Rename files automatically” button in the single checks builds a uniform name from it, for all currently selected rows at once.
 
-You set the pattern in the settings under **File names → Name pattern**. Default:
+You set the pattern in the settings under **Files and comment → Name pattern**. Default:
 
 ```
 {artist}_{title}_{bpm}_{key}_{bitrate}_{year}
@@ -1196,7 +1278,7 @@ If Rekordbox is chosen in the settings, the history is loaded from Rekordbox and
 
 ## Genre, album, artist + correction suggestions
 
-In the sidebar there is one list each for genre, album and artist (plus “Duplicates”, see above) — each shows the complete library grouped by the respective value, with its own column view, queue and export like any other list. In the list header a letter index appears: at the top an A–Z bar (digits and special characters under “#”, umlauts under their base letter; letters without entries are grey), below it one section per letter with all values as bubbles including count. A click on a letter jumps directly to the section; an “expand” link below enlarges the area when there are many values. The pencil icon on a bubble or on a group heading in the table opens the same rename dialog and renames the value for ALL affected tracks at once — written into the file tags themselves as well as, where applicable, into the Music.app import and into Rekordbox, so that all three places stay in step. If Rekordbox is running at the moment, taking over there is skipped (the message points this out); the change to file and database happens anyway. For album the artist is also fixed, so that two albums of the same name by different artists are never mixed up by accident.
+In the sidebar there is one list each for genre, album and artist — each shows the complete library grouped by the respective value, with its own column view, queue and export like any other list. In the list header a letter index appears: at the top an A–Z bar (digits and special characters under “#”, umlauts under their base letter; letters without entries are grey), below it one section per letter with all values as bubbles including count. A click on a letter jumps directly to the section; an “expand” link below enlarges the area when there are many values. The pencil icon on a bubble or on a group heading in the table opens the same rename dialog and renames the value for ALL affected tracks at once — written into the file tags themselves as well as, where applicable, into the Music.app import and into Rekordbox, so that all three places stay in step. For Rekordbox TrackTab queues the change; it is transferred with “Write to Rekordbox …” in the menu on the “Rekordbox” branch. For album the artist is also fixed, so that two albums of the same name by different artists are never mixed up by accident.
 
 ![Dialog for editing the metadata](docs/027-genre.png)
 *All genres are shown as bubbles, with the number of affected tracks. With a click on a bubble it is applied as a filter for the list.*
@@ -1208,24 +1290,24 @@ At the top right of the list header, a toggle like Player/DJ/Edit switches betwe
 
 ## Hiding tracks
 
-The eye icon marks a track as a false alarm — it disappears from the key figures and the export. Via “Show hidden” you bring it back for checking; nothing is lost in the process, the file itself is never touched.
+The eye icon marks a track as a false alarm — it disappears from the key figures and the export. You find it in the **Hidden** list in the sidebar and show it again there with the same icon; nothing is lost in the process, the file itself is never touched.
 
 ## Deleted and moved files
 
-If you delete a file outside TrackTab, its entry first stays as “File missing”; a button cleans up such entries. If Music.app moves or renames a file by itself after a tag change, TrackTab recognises this automatically and re-links the entry.
+If you delete a file outside TrackTab, its entry first stays as “File missing”; a button cleans up such entries. If an unusual number is missing or a whole music folder cannot be reached, it asks first. If Music.app moves or renames a file by itself after a tag change, TrackTab recognises this automatically and re-links the entry.
 
 **Files missing in Rekordbox:** if a track is in Rekordbox, TrackTab updates its path there as well. If that fails (e.g. because Rekordbox was running and the entry could not be found later), a notice appears. Fix it via the menu on the “Rekordbox” branch → “Write to Rekordbox” → “Fix deleted/moved files”. The dialog walks you through up to four pages, with “Next”/“Back” or by clicking the step bar at the top (its number shows the selected out of all entries): **Moved** (new location found; “certain” via the Rekordbox ID or TrackTab's log, “estimated” via attributes – estimated ones are not pre-ticked), **Duplicate in Rekordbox** (Rekordbox already lists the file under a second entry; merging moves the playlist entries and removes the missing entry. Per track, two small waveforms show the hot cues and memory cues of both entries and you choose which to keep – with a different file format only those of the existing entry), **Ambiguous** (several files match: each file is shown with waveform, length, bitrate and the cues of the Rekordbox entry on it; if the cues sit on drops and breaks and none lies past the end of the file, it is usually the right one) and **Without file** (nothing found; ticked entries are removed from the Rekordbox collection, their analysis is backed up first). The last page, **Summary**, lists what “Apply” will write. If an entry says “Also missing in TrackTab”, run “Auto-Relocate” in TrackTab first.
 
 ## Orphaned folders
 
-A button in the settings finds empty folders in your music folders (e.g. leftovers after deleting tracks in Music.app) and, after a confirmation, moves them to the Trash.
+**⚙ Settings → Library → Orphaned folders** finds empty folders in your music folders (e.g. leftovers after deleting tracks in Music.app) and, after a confirmation, moves them to the Trash.
 
 ![Dialog for editing the metadata](docs/029-verweiste-ordner.png)
-**Deleting orphaned folders.**
+*Deleting orphaned folders.*
 
 ## Backup
 
-When TrackTab is quit, a backup of your analysis data is created automatically. The last 10 backups and in addition one per day for 7 days are kept — so even after many sessions on the same day an older state remains. Anything beyond that is removed automatically. Backups are stored compressed and take up only about a fifth of the database’s size. If several backups are created within the same hour, only the last one counts. Via the settings, a backup can be created manually at any time or an earlier state restored; the current one is backed up separately beforehand. Only TrackTab’s own analysis data is affected — the backup does not touch your music files.
+When TrackTab is quit, a backup of your analysis data is created automatically. The last 3 backups and in addition one per day for 3 days are kept, and the same goes for the Rekordbox database, which TrackTab backs up before every change — so even after many sessions on the same day an older state remains. Anything beyond that is removed automatically. Backups are stored compressed and take up only about a fifth of the database’s size. If several backups are created within the same hour, only the last one counts. Via the settings, a backup can be created manually at any time or an earlier state restored; the current one is backed up separately beforehand. Only TrackTab’s own analysis data is affected — the backup does not touch your music files.
 
 **If a library folder is not reachable** (external drive not connected), a scan does not clean up the tracks in it. The same applies if an unusually large number of files is missing at once. The tracks stay with the note “File missing”, the scan message names their number. If they really are deleted, you remove them via the button in the yellow notice bar.
 
@@ -1233,9 +1315,82 @@ When TrackTab is quit, a backup of your analysis data is created automatically. 
 
 **If writing tags is interrupted** (disk full, crash, drive disconnected), TrackTab restores the music file’s previous state, if necessary at the next start.
 
-**Error log:** TrackTab writes unexpected errors into the file `errors.log` in the log folder (⚙ Settings → Open log folder). The file helps if something does not work and you want to report the error.
+**Error log:** TrackTab writes unexpected errors into the file `errors.log` in the log folder (⚙ Settings → Backup and log → “Open log folder”). The file helps if something does not work and you want to report the error.
 
 > **Still, remember:** TrackTab can edit, rename, re-encode or move your music files to the Trash. Back up your music library regularly and independently of TrackTab, so that an earlier state is always available if in doubt.
+
+### Full backup
+
+In addition to the daily database backup, **⚙ Settings → Backup and log → Full backup** saves everything to a folder of your choice, ideally on an external disk. Backup plans do this regularly; a one-time backup is there for everything in between. The local backups of TrackTab and Rekordbox continue unchanged.
+
+| Part | Contents |
+|---|---|
+| `TrackTab.zip` | Database with playlists, watch lists, measurements and DJ data, settings, logs, your own models. Always included |
+| `Rekordbox.zip` | Collection, playlists, cues, analysis files and artwork (if switched on) |
+| `Musik/` | your music folders as normal files (if switched on). Later backups copy only what is new or changed |
+
+**Backup plans**
+
+**Add plan …** sets where to back up, what to include, how often, and how many backups to keep. You can create several plans, for example everything to one disk every week and only TrackTab and Rekordbox to another disk every month.
+
+- **Schedule:** daily, weekly, monthly or manual only, while TrackTab is running. The first backup of a new plan starts on its own shortly after you save it, except with “Manual only”. **Back up now** starts immediately, using the saved settings of the plan.
+- **Last backup:** each plan shows when the last complete backup was made, even if its disk is not connected at the moment.
+- **Disk not connected:** TrackTab tells you at startup if a backup is due. It starts on its own once the disk is back. Other plans keep running.
+- **One folder per plan:** two plans cannot back up to the same folder.
+- **Backups to keep:** by default, 3 complete backups are kept; the oldest gives way to the new one.
+- **Delete plan:** the backups of the plan stay on the disk.
+
+**One-time backup**
+
+**One-time backup …** creates a separate folder in the folder you choose, named “TrackTab-Backup einmalig” plus date and time, for example before a move or to put away. It is an entirely new backup each time, so with music it takes as long as the first time. At the end, TrackTab only reports that it has finished. The backup does not appear in the list, and your plans do not change. If something could not be backed up, TrackTab gives the reason and adds “(unvollständig)” (incomplete) to the folder name. If you cancel, nothing is left behind.
+
+**For all backups**
+
+- **Verify** reads a backup back completely and compares checksums, for music the number and size of the files. This tells you whether the backup is readable and complete. This also happens automatically after every backup.
+- **Delete:** the trash icon next to an existing backup deletes it permanently after a prompt. The music copy stays, all backups share it.
+- **Compare** (with Rekordbox) shows what has changed in Rekordbox since the backup: tracks, playlists, cues, beatgrids and My Tags. It only reads.
+- **Deleted music:** anything deleted or replaced in the library moves to `Musik-Archiv` in the backup for 30 days. If an unusual number of files is missing at once, the music copy is left alone and TrackTab asks.
+- **Files that cannot be read** are reported and the rest is backed up. Their last copy in the backup stays. The backup then counts as incomplete and is tried again the next day.
+- **Quitting:** while a backup or a restore is running, TrackTab cannot be quit. Wait until it has finished, or cancel it. If you click **Quit**, TrackTab takes you to the running task with its **Cancel** button. Logging out or shutting down the Mac is held up for that time as well.
+- The backup is **not encrypted**. Anyone who has the disk can read everything.
+
+---
+
+## Moving to a new Mac
+
+This also covers a different user account, a different music folder or a new disk. Playlists, measurements, watch lists and DJ data are kept; nothing has to be measured again.
+
+**On the old Mac**
+
+1. In TrackTab, go to **⚙ Settings → Backup and log → Full backup**, open **One-time backup …**, choose a folder on an external disk, switch on Rekordbox and music, and click **Back up now**. If a plan with Rekordbox and music already backs up to that disk, **Back up now** on that plan is enough.
+2. Quit Rekordbox once and open it again so that the latest changes are saved. Then, in Rekordbox, run **File → Library → Backup Library**. You need this backup to fill Rekordbox on the new Mac. Quit Rekordbox afterwards.
+3. Do not erase the old Mac until you have checked everything on the new one.
+
+**On the new Mac**
+
+1. Install Rekordbox and TrackTab. Rekordbox should be at least as new as on the old Mac.
+2. In Rekordbox, run **File → Library → Restore Library**, then quit Rekordbox. It is normal for tracks to show as missing at this point.
+3. In TrackTab, open **⚙ Settings → Backup and log → Read backup / move …** and choose the backup folder. If it holds backups from several Macs, choose the folder with the old Mac’s name. A single `TrackTab.zip` or a database backup (`.db`, `.db.zst`) works too.
+4. **Music folders:** if you have already copied the music, choose the new folder. Otherwise TrackTab copies it from the backup; it never overwrites existing files.
+5. **Match:** TrackTab finds the file for every track, even if it was renamed or moved. You decide the uncertain cases yourself. Tracks without a file are kept with all their data.
+6. **Apply** replaces the database on this Mac. The current state is backed up first. Up to this point you can cancel the move at any time without consequences.
+7. **Check Rekordbox**, then **Correct paths**. Only the file paths change, and a backup is made first. **Compare with the backup** shows whether playlists, cues and beatgrids are complete.
+8. **Finish move.**
+
+While the move is open, scanning, tag changes and syncing with Music.app and Rekordbox are locked. You can quit TrackTab in between and continue later.
+
+**What TrackTab may find in Rekordbox**
+
+| Rekordbox is … | What happens |
+|---|---|
+| restored from the backup | paths are corrected |
+| still empty | TrackTab changes nothing and asks you to restore the Rekordbox backup first |
+| filled again with the same music | the paths are already right, there is nothing to correct. Playlists and cues from the old Rekordbox are then missing |
+| a different collection | TrackTab changes nothing |
+
+This has been tested with Rekordbox 7.3.0 (7.3.0.0379). With another version TrackTab points this out and asks; if it is older than the one in the backup, it does not write. If the installed Rekordbox is older than the one in the backup, or is not found, TrackTab already says so when you choose the backup.
+
+**TrackTab version:** A backup from an older version can always be read. TrackTab refuses one from a newer version until you have updated TrackTab, also when you restore a single database backup. Database backups from before version 2.6.0 do not contain a version yet and are read without this check.
 
 ---
 

@@ -1,8 +1,8 @@
 """
 Format wechseln: MP3 320 kbit/s CBR (maximale LAME-Qualitaetsstufe), AAC
 256 kbit/s CBR in .m4a (Apples Encoder ueber afconvert wie Music.app,
-Rueckfall ffmpegs 'aac', siehe media.encode_aac()) oder AIFF (verlustfrei,
-Bittiefe der Quelle erhalten).
+Rueckfall ffmpegs 'aac', siehe media.encode_aac()) oder verlustfrei AIFF, WAV,
+FLAC und ALAC (Bittiefe der Quelle erhalten, nur aus verlustfreier Quelle).
 
 Wie rewrite.py zuerst komplett bauen und pruefen, dann erst das Original
 anfassen -- hier zusaetzlich: die neue Datei traegt eine andere Endung,
@@ -12,7 +12,7 @@ Originals (kein os.replace an gleicher Stelle wie bei rewrite.py).
 Tags/Cover werden -- anders als bei rewrite.py -- nicht als Ganzes vom
 Original uebernommen (das setzt denselben Containertyp voraus), sondern ueber
 tags.py's formatunabhaengige Feld-API neu geschrieben, mit optionalem
-DB-Fallback je Feld. Einzige Ausnahme: WAV->AIFF, wo beide Seiten ID3-
+DB-Fallback je Feld. Einzige Ausnahme: WAV<->AIFF, wo beide Seiten ID3-
 Container sind -- dort wird zusaetzlich das komplette Tag-Objekt der Quelle
 uebernommen, damit unbekannte Frames (GEOB/PRIV, Serato-/Rekordbox-
 Cuepunkte) erhalten bleiben.
@@ -34,7 +34,15 @@ _ENCODE_TIMEOUT_S = 600
 TARGET_MP3_320 = "mp3_320"
 TARGET_AAC_256 = "aac_256"
 TARGET_AIFF = "aiff"
-TARGETS = (TARGET_MP3_320, TARGET_AAC_256, TARGET_AIFF)
+# Verlustfreie Ziele -> (Endung der neuen Datei, Endungen, die schon das Ziel sind).
+# Der Name ist zugleich das Format fuer media.lossless_args().
+_LOSSLESS = {
+    TARGET_AIFF: (".aiff", (".aiff", ".aif", ".aifc")),
+    "wav": (".wav", (".wav",)),
+    "flac": (".flac", (".flac",)),
+    "alac": (".m4a", (".m4a", ".mp4", ".alac")),
+}
+TARGETS = (TARGET_MP3_320, TARGET_AAC_256, *_LOSSLESS)
 # 256 kbit/s = "iTunes Plus", die Qualitaet der Apple-Downloads.
 _AAC_KBPS = 256
 
@@ -57,10 +65,10 @@ def decide(codec_family: str, declared_kbps: int, suffix: str, target: str) -> t
     """Reine Entscheidungsfunktion ohne I/O -- Client (app.js) und Server
     nutzen dieselbe Tabelle:
 
-    Ziel AIFF: nur erlaubt, wenn die Quelle schon verlustfrei ist (sonst
-    waere AIFF eine Qualitaetsverbesserung, die es real gar nicht gibt --
-    "eine MP3 darf nicht zu AIFF konvertiert werden"). Liegt sie bereits als
-    AIFF/AIF vor, gibt es nichts zu tun.
+    Verlustfreie Ziele (AIFF, WAV, FLAC, ALAC): nur erlaubt, wenn die Quelle
+    schon verlustfrei ist (sonst waere das eine Qualitaetsverbesserung, die es
+    real gar nicht gibt -- "eine MP3 darf nicht zu AIFF konvertiert werden").
+    Liegt sie bereits im Zielformat vor, gibt es nichts zu tun.
 
     Ziel MP3 320: eine verlustfreie Quelle darf immer (echte Abwaertskodierung).
     Eine bereits verlustbehaftete Quelle nur, wenn ihre deklarierte Bitrate
@@ -77,10 +85,10 @@ def decide(codec_family: str, declared_kbps: int, suffix: str, target: str) -> t
     in {'', 'upscale', 'already_target'}.
     """
     suffix = suffix.lower()
-    if target == TARGET_AIFF:
+    if target in _LOSSLESS:
         if codec_family != "lossless":
             return "skip", "upscale"
-        if suffix in (".aiff", ".aif"):
+        if suffix in _LOSSLESS[target][1]:
             return "skip", "already_target"
         return "allow", ""
     if target == TARGET_MP3_320:
@@ -101,7 +109,7 @@ def decide(codec_family: str, declared_kbps: int, suffix: str, target: str) -> t
 def convert_format(path: str, target: str, cfg: dict,
                     db_fallback: dict | None = None,
                     trash_original: bool = True) -> dict:
-    """Konvertiert 'path' nach 'target' (TARGET_MP3_320 | TARGET_AAC_256 | TARGET_AIFF).
+    """Konvertiert 'path' nach 'target' (eines aus TARGETS).
 
     db_fallback: optionale Metadaten aus der DB-Zeile (artist/title/album/
     album_artist/composer/genre/year/bpm/comment), fuer Felder, die die
@@ -146,7 +154,8 @@ def convert_format(path: str, target: str, cfg: dict,
         raise ConvertSkip("already_target", "Datei liegt bereits im Zielformat.")
 
     orig_duration = orig_probe.duration_s
-    target_suffix = {TARGET_MP3_320: ".mp3", TARGET_AAC_256: ".m4a"}.get(target, ".aiff")
+    target_suffix = _LOSSLESS[target][0] if target in _LOSSLESS else \
+        {TARGET_MP3_320: ".mp3", TARGET_AAC_256: ".m4a"}[target]
     new_path = _unique_target(src.parent, src.stem, target_suffix,
                               replaces=src if trash_original else None)
 
@@ -157,8 +166,7 @@ def convert_format(path: str, target: str, cfg: dict,
         elif target == TARGET_AAC_256:
             _encode_aac(src, tmp)
         else:
-            bit_depth = probe_mod.source_bit_depth(str(src))
-            _encode_aiff(src, tmp, bit_depth)
+            _encode_lossless(src, tmp, target, probe_mod.source_bit_depth(str(src)))
 
         new_duration = probe_mod.probe(str(tmp)).duration_s
         if new_duration <= 0 or abs(new_duration - orig_duration) > max(1.0, orig_duration * 0.02):
@@ -302,19 +310,17 @@ def _encode_aac(src: Path, dst: Path) -> None:
         raise ConvertError(str(exc)) from exc
 
 
-def _encode_aiff(src: Path, dst: Path, bit_depth: int) -> None:
-    # AIFF ist ein Big-Endian-Container -- anders als WAV (Little-Endian).
-    # pcm_s16le/pcm_s24le liefert ffmpeg dafuer klaglos eine kaputte Datei
-    # (Muxer-Fehler "Could not write header"), es muss die *be-Variante sein.
-    codec = "pcm_s24be" if bit_depth >= 24 else "pcm_s16be"
+def _encode_lossless(src: Path, dst: Path, fmt: str, bit_depth: int) -> None:
     cmd = [
         media.ffmpeg_path(), "-v", "error", "-y", "-nostdin",
         "-i", str(src),
         "-map", "0:a:0", "-map_metadata", "-1",
-        "-c:a", codec,
+        *media.lossless_args(fmt, bit_depth),
         str(dst),
     ]
     _run(cmd, dst)
+    if fmt == "wav":
+        media.plain_wav_header(dst)
 
 
 def _run(cmd: list[str], dst: Path) -> None:
@@ -337,7 +343,7 @@ def _transfer_tags(src: Path, dst: Path, orig_probe, db_fallback: dict | None,
     """Metadaten und Cover von 'src' (bzw. der DB-Zeile als Rueckfallebene)
     auf 'dst' (die neu kodierte, noch namenlose Zieldatei) uebertragen.
 
-    Sonderfall WAV -> AIFF: beide sind ID3-Container mit demselben
+    Sonderfall WAV <-> AIFF: beide sind ID3-Container mit demselben
     Wrapper-Prinzip (mutagen.wave.WAVE / mutagen.aiff.AIFF) -- hier wird
     zuerst das GESAMTE Tag-Objekt der Quelle uebernommen, damit unbekannte
     Frames (GEOB/PRIV, Serato-/Rekordbox-Cuepunkte) erhalten bleiben. Danach
@@ -352,12 +358,12 @@ def _transfer_tags(src: Path, dst: Path, orig_probe, db_fallback: dict | None,
     traegt, die Analyse schreibt die Stimmung ausschliesslich nach Einstellung.
 
     Fuer jede andere Quelle/Ziel-Kombination gibt es nichts zu bruecken:
-    MP3/AAC/ALAC/FLAC-Container kennen kein GEOB/PRIV (ID3-exklusiv), und ein
-    MP3/AAC-Quelle -> AIFF-Ziel ist ohnehin durch die Upscale-Regel blockiert,
+    AAC/ALAC/FLAC-Container kennen kein GEOB/PRIV (ID3-exklusiv), und eine
+    MP3/AAC-Quelle -> verlustfreies Ziel ist ohnehin durch die Upscale-Regel blockiert,
     bevor diese Funktion ueberhaupt aufgerufen wird.
     """
-    if src.suffix.lower() == ".wav" and dst.suffix.lower() == ".aiff":
-        _bridge_wav_to_aiff(src, dst)
+    if _id3_wrapper(src) and _id3_wrapper(dst):
+        _bridge_id3(src, dst)
 
     extra = tags_mod.read_extra(str(src))
     fallback = db_fallback or {}
@@ -411,20 +417,25 @@ def _transfer_tags(src: Path, dst: Path, orig_probe, db_fallback: dict | None,
         tags_mod.write_cover(str(dst), data, mime)
 
 
-def _bridge_wav_to_aiff(src: Path, dst: Path) -> None:
-    """Uebernimmt das komplette ID3-Tag-Objekt einer WAV-Quelle wortwoertlich
-    auf die neu kodierte AIFF-Datei, damit GEOB/PRIV (Serato-/Rekordbox-
-    Cuepunkte) erhalten bleiben -- dieselbe "ganzes Objekt umladen"-Idee wie
-    rewrite.py, nur ueber die Wrapper-Klassengrenze WAVE -> AIFF hinweg."""
-    from mutagen.wave import WAVE
+def _id3_wrapper(path: Path):
+    """mutagen-Klasse fuer ID3 im WAV-/AIFF-Container, sonst None."""
     from mutagen.aiff import AIFF
+    from mutagen.wave import WAVE
+    return {".wav": WAVE, ".aiff": AIFF, ".aif": AIFF, ".aifc": AIFF}.get(path.suffix.lower())
+
+
+def _bridge_id3(src: Path, dst: Path) -> None:
+    """Uebernimmt das komplette ID3-Tag-Objekt wortwoertlich zwischen WAV und
+    AIFF, damit GEOB/PRIV (Serato-/Rekordbox-Cuepunkte) erhalten bleiben --
+    dieselbe "ganzes Objekt umladen"-Idee wie rewrite.py, nur ueber die
+    Wrapper-Klassengrenze hinweg."""
     try:
-        source_tags = WAVE(str(src))
+        source_tags = _id3_wrapper(src)(str(src))
     except Exception:                                  # noqa: BLE001
         return
     if source_tags.tags is None or len(source_tags.tags) == 0:
         return
-    audio = AIFF(str(dst))
+    audio = _id3_wrapper(dst)(str(dst))
     if audio.tags is None:
         audio.add_tags()
     for frame in list(source_tags.tags.values()):

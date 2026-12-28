@@ -160,9 +160,10 @@ def local_config_path() -> Path:
 
 
 @contextmanager
-def atomic_open(path, encoding: str = "utf-8", newline: str | None = None,
+def atomic_open(path, encoding: str | None = "utf-8", newline: str | None = None,
                 fsync: bool = True):
     """Wie open(pfad, "w"), aber die Datei erscheint erst als Ganzes.
+    encoding=None schreibt Bytes statt Text.
 
     Verlaesst der with-Block mit einer Ausnahme, bleibt die bisherige Datei
     unveraendert stehen.
@@ -183,7 +184,7 @@ def atomic_open(path, encoding: str = "utf-8", newline: str | None = None,
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     try:
-        with open(tmp, "w", encoding=encoding, newline=newline) as fh:
+        with open(tmp, "w" if encoding else "wb", encoding=encoding, newline=newline) as fh:
             yield fh
             if fsync:
                 fh.flush()
@@ -216,6 +217,28 @@ def _autocue_slot_defaults() -> dict:
     # Spaeter Import: app.autocue importiert seinerseits app.config.
     from .autocue.slots import defaults
     return defaults()
+
+def standard_replace_rules() -> list[dict]:
+    """Mitgelieferte Ersetzungsregeln, sonst wie jede eigene (aenderbar, abschaltbar,
+    loeschbar). Feste Kennungen: an ihnen haengen Anzeigename (i18n "rule.<id>", solange
+    der Nutzer keinen eigenen Titel "name" vergibt),
+    Ignorierungen und "Standardregeln wiederherstellen". Reihenfolge zaehlt: "__" vor "_"."""
+    text = ["title", "artist", "album", "album_artist", "composer"]
+
+    def rule(rid: str, terms: str, replace: str, fields: list[str], bracket: bool = False) -> dict:
+        return {"id": rid, "name": "", "on": True, "terms": terms, "fields": fields, "replace": replace,
+                "case": False, "accents": False, "bracket": bracket}
+    return [
+        rule("std_promo", "promo, promo only, free dl, beatport, traxsource, junodownload, "
+                          "juno download, bandcamp, soundcloud, zippyshare", "",
+             [*text, "comment"], True),
+        rule("std_video", "official, video, music video, audio, lyric, lyrics, visualizer, "
+                          "visualiser, clip, premiere, hd, hq, 4k, 1080p, 720p, download, dl, "
+                          "free download, free dl, out now", "", list(text), True),
+        rule("std_underscore2", "____, ___, __", " - ", list(text)),
+        rule("std_underscore", "_", " ", list(text)),
+    ]
+
 
 def defaults() -> dict:
     return {
@@ -256,31 +279,28 @@ def defaults() -> dict:
         # verlustfreien Formaten also z.B. {bitrate}. Umbenannt werden nur
         # Dateien AUSSERHALB der library_paths oben.
         "rename_pattern": "{artist}_{title}_{bpm}_{key}_{bitrate}_{year}",
-        # Titel-Bereinigung (Auffaelligkeiten, app/taganomaly.py): die drei
-        # tagclean_* sind sicher automatisch behebbar, tagwatch_* melden nur.
+        # Zielformate, die der Dialog "Format konvertieren" anbietet
+        # (convert.TARGETS), mindestens eines.
+        "convert_mp3_320": True,
+        "convert_aac_256": True,
+        "convert_aiff": True,
+        "convert_wav": True,
+        "convert_flac": True,
+        "convert_alac": False,
+        # Feste Titel-Pruefungen (Auffaelligkeiten, app/taganomaly.py): was sich nicht
+        # als Ersetzungsregel schreiben laesst (standard_replace_rules()). tagclean_*
+        # ist sicher automatisch behebbar, tagwatch_* meldet nur.
         "tagclean_web": True,
-        "tagclean_video": True,
         "tagclean_spaces": True,
         "tagwatch_trackno": True,
         "tagwatch_remix": True,
         "tagwatch_case": False,
         "tagwatch_quotes": False,
-        # Wortlisten und Ziel-Schreibweisen der Titel-Bereinigung.
-        "tagclean_web_words": ["promo", "promo only", "free dl", "beatport",
-                                "traxsource", "junodownload", "juno download",
-                                "bandcamp", "soundcloud", "zippyshare"],
+        # Wortlisten und Ziel-Schreibweisen dazu.
         "tagclean_web_tlds": ["com", "net", "org", "info", "biz", "ru", "ws",
                                "cc", "to", "tv", "fm", "me", "us", "de", "eu",
                                "io", "xyz", "club", "top", "site", "co.uk",
                                "pw", "sx", "ac", "nu", "vc"],
-        # Woerter, die eine Klammer als Video-Zusatz kennzeichnen. Fuellwoerter
-        # (free, music, out, now) duerfen daneben stehen, genuegen allein aber nicht.
-        "tagclean_video_remove": ["video", "audio", "lyric", "lyrics", "hd",
-                                   "hq", "4k", "1080p", "720p", "download",
-                                   "dl", "visualizer", "visualiser", "official",
-                                   "clip", "premiere"],
-        "tagclean_underscore_single": "space",   # space | hyphen
-        "tagclean_underscore_double": "dash",    # dash | endash | pipe | space
         "tagwatch_remix_words": ["remix", "mix", "edit", "bootleg", "rework",
                                   "vip", "dub", "version"],
         "tagwatch_remix_style": "round",         # round | square | dash
@@ -377,9 +397,17 @@ def defaults() -> dict:
         # backup_keep und zusaetzlich je das letzte Backup der juengsten
         # backup_keep_days Tage mit Backup -- sonst belegten mehrere Sitzungen
         # am selben Tag alle Plaetze und es gaebe keinen aelteren Stand mehr.
+        # Dieselben Zahlen gelten fuer die Sicherungen von Rekordbox' master.db
+        # (rekordbox._backup_master_db()): hoechstens 5 Dateien je Datenbank.
         "backup_path": "backup",
-        "backup_keep": 10,
-        "backup_keep_days": 7,
+        "backup_keep": 3,
+        "backup_keep_days": 3,
+
+        # Komplettes Backup (fullbackup.py), zusaetzlich zu den lokalen Sicherungen:
+        # Liste von Plaenen {id, name, folder, interval, keep, rekordbox, music, training},
+        # interval: off | daily | weekly | monthly. Geschrieben nur ueber
+        # settings.save_backup_plan(); der Ordner kommt nur aus der nativen Auswahl.
+        "fullbackup_plans": [],
 
         # Taegliches Aenderungsprotokoll (siehe audit_log.py) -- eine Datei
         # pro Kalendertag (JSON Lines), wird nicht automatisch geloescht.
@@ -502,11 +530,13 @@ def defaults() -> dict:
         "generator_curves": [],
 
         # Gespeicherte Ersetzungsregeln (Suchen & Ersetzen, Einstellungen ->
-        # Dateien -> Ersetzungsregeln). Je Eintrag {id, on, terms, field,
-        # replace, case, accents}; die Treffer-Logik steht nur in app.js
+        # Titel bereinigen -> Ersetzungsregeln). Je Eintrag {id, name, on, terms,
+        # fields, replace, case, accents, bracket}; name = Titel, darf leer sein. Die Treffer-Logik steht nur in app.js
         # (replaceInValue()). Aktive Regeln melden Abweichungen als
         # Auffaelligkeit und liefern Vorschlaege im Tags-Dialog.
-        "replace_rules": [],
+        # Vorgabe sind die Standardregeln; sobald der Nutzer Regeln speichert,
+        # steht die ganze Liste in config.local.yaml.
+        "replace_rules": standard_replace_rules(),
 
         # Frueher: globale Standard-Spaltenansicht fuer Bearbeiten UND Player.
         # Wird nicht mehr gesetzt -- settings.migrate_column_view_default()
@@ -591,7 +621,6 @@ def defaults() -> dict:
         # Energie (onnxruntime, app/genremood.py) -- eine gemeinsame
         # Einstellungsgruppe. Die Tonart steht in Feld UND Kommentar in der
         # Schreibweise von key_notation.
-        # Neue Einzelpruefungs-Dateien automatisch analysieren (je Analyse):
         # Was gemessen wird (je Teilanalyse einzeln): BPM und Tonart sind zwei
         # getrennte libsonare-Aufrufe (abgeschaltet = wirklich uebersprungen),
         # Genre/Stimmung+Energie teilen sich einen Modelllauf (abgeschaltet =
@@ -600,8 +629,11 @@ def defaults() -> dict:
         "measure_key": True,
         "measure_genre": True,
         "measure_mood": True,
-        "bpmkey_auto_drops": True,
-        "genremood_auto_drops": False,
+        # Neue Einzelpruefungs-Dateien automatisch messen (je Teilanalyse):
+        "bpm_auto_drops": True,
+        "key_auto_drops": True,
+        "genre_auto_drops": False,
+        "mood_auto_drops": False,
         # Laengere Dateien (DJ-Mixe) werden nicht analysiert, Minuten (beide):
         "bpmkey_max_minutes": 10,
         # Erkannte Tonart in das Tonart-Feld schreiben: yes (immer, ueberschreibt)
@@ -609,15 +641,17 @@ def defaults() -> dict:
         "bpmkey_write_key": "yes",
         # Dasselbe fuer die BPM im BPM-Feld.
         "bpmkey_write_bpm": "yes",
-        # Gemeinsamer Kommentar-Eintrag beider Analysen (tags.plan_comment()):
-        # none | key ("10A") | key_bpm ("10A - 126") | key_bpm_energy
-        # ("10A - 126 - E7") | key_energy ("10A - E7") | energy ("E7");
-        # bei vorhandenem Kommentar: if_empty (nur wenn leer) | overwrite
-        # (ueberschreiben) | prepend (dem bestehenden voranstellen) | append
-        # (anhaengen). Ein frueherer eigener Eintrag zaehlt als leer bzw.
-        # wird ersetzt.
-        "bpmkey_comment_content": "none",
-        "bpmkey_comment_existing": "overwrite",
+        # Kommentar-Feld nach Muster (commentfield.py), leer = TrackTab schreibt keinen
+        # Kommentar. Platzhalter: commentfield.PLACEHOLDERS.
+        "comment_pattern": "",
+        # Weicht ein vorhandener Wert ab: keep (behalten, nur Fehlendes ergaenzen) |
+        # update (aus den Tag-Feldern aktualisieren).
+        "comment_mode": "keep",
+        # Nach einer Analyse bzw. beim Scan automatisch schreiben, sonst nur auf Klick.
+        "comment_auto": True,
+        # Kommentare, die als Markierung gelten, und Genres ohne Eintrag.
+        "comment_markers": ["---", "---MIXTAPE"],
+        "comment_skip_genres": ["Mixtape"],
         # Genre-Vorschlaege unter dieser Wahrscheinlichkeit (Prozent) ausblenden:
         "genremood_min_percent": 5,
         # Beatgrid der Phrasen-Analyse: auto | normal | flex (siehe beatgrid.py).
@@ -798,6 +832,7 @@ def _normalize_columns(cfg: dict) -> None:
 @lru_cache(maxsize=1)
 def load() -> dict:
     cfg = defaults()
+    old_comment: dict = {}
     for source in (config_path(), local_config_path()):
         values = {k: v for k, v in _read_yaml(source).items() if v is not None}
         # Hiess frueher rekordbox_waveform_style. Je Datei umbenennen, nicht erst am Ende:
@@ -806,12 +841,15 @@ def load() -> dict:
         if "rekordbox_waveform_style" in values:
             old = values.pop("rekordbox_waveform_style")
             values.setdefault("waveform_style", old)
+        split_auto_drops(values)
+        _collect_old_comment(values, old_comment)
         cfg.update(values)
 
     _normalize_cutoff_classes(cfg)
     _normalize_columns(cfg)
-    _migrate_energy_comment(cfg)
+    cfg.update(comment_from_old(old_comment))
     _migrate_autocue_conf(cfg)
+    _migrate_backup_plan(cfg)
     # Stimmungs-Feld: frueher "tag" (immer schreiben), jetzt Ja / nur wenn leer / Nein.
     if cfg.get("genremood_write_mood") == "tag":
         cfg["genremood_write_mood"] = "yes"
@@ -821,20 +859,58 @@ def load() -> dict:
     return cfg
 
 
-# Alte Einstellung (vor dem Zusammenlegen der Analyse-Einstellungen): Energie
-# hing ueber eine eigene Option "genremood_write_energy: comment" am
-# Kommentar. Jetzt ist Energie ein Teil von bpmkey_comment_content. Solange der
-# alte Schluessel in config.local.yaml steht, wird er hier eingerechnet;
-# settings.save() entfernt ihn, sobald die Kommentar-Auswahl einmal neu
-# gespeichert wird -- danach gilt nur noch die neue Auswahl.
-_ENERGY_UPGRADE = {"none": "energy", "key": "key_energy", "key_bpm": "key_bpm_energy"}
+# Frueher ein Schalter je Analyse, jetzt einer je Teilanalyse.
+_OLD_AUTO_DROPS = {"bpmkey_auto_drops": ("bpm_auto_drops", "key_auto_drops"),
+                   "genremood_auto_drops": ("genre_auto_drops", "mood_auto_drops")}
 
 
-def _migrate_energy_comment(cfg: dict) -> None:
-    if cfg.pop("genremood_write_energy", None) != "comment":
-        return
-    content = cfg.get("bpmkey_comment_content", "none")
-    cfg["bpmkey_comment_content"] = _ENERGY_UPGRADE.get(content, content)
+def split_auto_drops(values: dict) -> None:
+    """Ersetzt die alten Schluessel einer Konfigurationsdatei durch die neuen. Was dort schon
+    unter dem neuen Namen steht, gilt. settings.save() und reset() schreiben das Ergebnis fest."""
+    for old, new in _OLD_AUTO_DROPS.items():
+        if old in values:
+            value = values.pop(old)
+            for key in new:
+                values.setdefault(key, value)
+
+
+# Frueher gab es statt des Musters eine Auswahl fester Zusammenstellungen
+# (bpmkey_comment_content) und davor die Energie als eigene Option
+# (genremood_write_energy: comment). Solange die alten Schluessel in einer der Dateien
+# stehen und dort kein Muster, werden sie hier uebersetzt; settings.save() und reset()
+# entfernen sie, sobald die neuen gespeichert werden.
+OLD_COMMENT_KEYS = ("bpmkey_comment_content", "bpmkey_comment_existing", "genremood_write_energy")
+_OLD_COMMENT_PARTS = {"key": ["{key}"], "key_bpm": ["{key}", "{bpm}"],
+                      "key_bpm_energy": ["{key}", "{bpm}", "{energy}"],
+                      "key_energy": ["{key}", "{energy}"], "energy": ["{energy}"]}
+
+
+def _collect_old_comment(values: dict, old: dict) -> None:
+    """Nimmt die alten Schluessel einer Konfigurationsdatei heraus. Ein Muster in einer
+    spaeteren Datei schlaegt alte Schluessel aus der frueheren."""
+    found = {k: values.pop(k) for k in OLD_COMMENT_KEYS if k in values}
+    if "comment_pattern" in values:
+        old.clear()
+    else:
+        old.update(found)
+
+
+def comment_from_old(old: dict) -> dict:
+    """Muster und Verhalten zu den alten Schluesseln, {} wenn nichts eingestellt war.
+    "Nur wenn leer" wird ein Muster ohne {comment}: Tracks mit eigenem Text bleiben, wie sie
+    sind. "Ueberschreiben" behaelt den eigenen Text jetzt, statt ihn zu verwerfen."""
+    parts = list(_OLD_COMMENT_PARTS.get(old.get("bpmkey_comment_content"), []))
+    if old.get("genremood_write_energy") == "comment" and "{energy}" not in parts:
+        parts.append("{energy}")
+    if not parts:
+        return {}
+    mode = old.get("bpmkey_comment_existing", "overwrite")
+    if mode == "append":
+        parts.insert(0, "{comment}")
+    elif mode != "if_empty":
+        parts.append("{comment}")
+    return {"comment_pattern": " - ".join(parts),
+            "comment_mode": "keep" if mode in ("complete", "if_empty") else "update"}
 
 
 def _migrate_autocue_conf(cfg: dict) -> None:
@@ -849,6 +925,23 @@ def _migrate_autocue_conf(cfg: dict) -> None:
     cfg.pop("autocue_max_memory", None)
     cfg.pop("autocue_conf_setup", None)         # die Stelle "Build vor Drop 2" gibt es nicht mehr
     cfg["autocue_slots"] = upgrade(cfg.get("autocue_slots"))
+
+
+# Vor den Backup-Plaenen gab es genau einen Ordner. Er wird zum ersten Plan; die alten
+# Schluessel entfernt settings._write_backup_plans(), sobald ein Plan gespeichert wird.
+LEGACY_BACKUP_PLAN = "bp_1"
+LEGACY_BACKUP_KEYS = tuple(f"fullbackup_{k}" for k in (
+    "folder", "interval", "keep", "rekordbox", "music", "training"))
+
+
+def _migrate_backup_plan(cfg: dict) -> None:
+    old = {k.removeprefix("fullbackup_"): cfg.pop(k) for k in LEGACY_BACKUP_KEYS if k in cfg}
+    folder = str(old.get("folder") or "")
+    if cfg.get("fullbackup_plans") or not folder:
+        return
+    parts = Path(folder).parts
+    name = parts[2] if len(parts) > 2 and parts[1] == "Volumes" else Path(folder).name
+    cfg["fullbackup_plans"] = [{"interval": "off", **old, "id": LEGACY_BACKUP_PLAN, "name": name or folder}]
 
 
 def reload() -> dict:

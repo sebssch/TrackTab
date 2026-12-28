@@ -17,6 +17,24 @@ def wait_for(cond, seconds=5.0):
         time.sleep(0.01)
 
 
+class ExcludeDirs(unittest.TestCase):
+    """exclude_dirs: Name trifft ueberall, Pfad nur genau diesen Ordner."""
+
+    def test_name_and_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("a/Alt/1.mp3", "a/Neu/2.mp3", "b/Neu/3.mp3", "b/Neu/x/4.mp3"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).touch()
+            cfg = {"extensions": [".mp3"], "library_paths": [tmp],
+                   "exclude_dirs": ["alt", str(root / "b" / "Neu") + "/"]}
+            found = [str(Path(p).relative_to(root)) for p, _s, _m in scanner.iter_files(cfg)]
+            self.assertEqual(found, ["a/Neu/2.mp3"])
+            self.assertTrue(scanner.is_library_file(cfg, str(root / "a/Neu/2.mp3")))
+            for name in ("a/Alt/1.mp3", "b/Neu/3.mp3", "b/Neu/x/4.mp3"):
+                self.assertFalse(scanner.is_library_file(cfg, str(root / name)), name)
+
+
 class ExpandPicked(unittest.TestCase):
     """Dateien oeffnen: Dateien und Ordner gemischt."""
 
@@ -133,3 +151,26 @@ class AnalysisErrors(unittest.TestCase):
         self.assertEqual(result["genremood_failed"], 1)
         self.assertEqual(result["analysis_errors"], [{"path": path, "error": "Genre & Stimmung: kaputt"}])
         log.assert_called_once()
+
+
+class RekordboxBatchReasons(unittest.TestCase):
+    """/api/dj-rekordbox-batch nennt, warum ein Track nicht uebertragen wurde. Ohne Rekordbox:
+    kein Track hat etwas zu schreiben, update_tracks() darf nicht laufen."""
+
+    def test_unchanged_absent_and_unreadable(self):
+        states = {"/same.mp3": {"available": True, "present": True},
+                  "/absent.mp3": {"available": True, "present": False},
+                  "/broken.mp3": {"available": False, "present": False, "error": "gesperrt"}}
+        handler = server._Handler.__new__(server._Handler)
+        with mock.patch.object(server._Handler, "_json_payload", return_value={"paths": list(states)}), \
+                mock.patch.object(server._Handler, "_known_file", return_value={"path": "x"}), \
+                mock.patch.object(server._Handler, "_dj_update_fields", return_value=[]), \
+                mock.patch.object(server.rekordbox_mod, "track_state", side_effect=states.get), \
+                mock.patch.object(server.rekordbox_mod, "update_tracks") as write, \
+                mock.patch.object(server._Handler, "_json") as answer:
+            handler._post_dj_rekordbox_batch()
+        write.assert_not_called()
+        data = answer.call_args.args[0]
+        self.assertEqual(data["skipped"], ["/same.mp3", "/absent.mp3"])
+        self.assertEqual(data["unchanged"], ["/same.mp3"])
+        self.assertEqual(data["errors"], {"/broken.mp3": "Rekordbox nicht lesbar: gesperrt"})

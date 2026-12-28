@@ -22,7 +22,7 @@
 #   vendor/lame --version | head -1       (Konverter-Programm, gleiche LAME-Version)
 #   strings vendor/libs/libmpg123.0.dylib | grep -m1 '1\.[0-9]*\.[0-9]'
 #   brew list --versions x264 x265        (x264/x265 tragen keine Version im Binary;
-#                                          Build-Nummer: libx264.165 / libx265.217)
+#                                          Build-Nummer: libx264.165 / libx265.224)
 # Wurde vendor/ aus einer anderen Homebrew-Version gebaut, hier anpassen.
 #
 # GCC (libquadmath aus scipy): Die Version liest das Skript aus scipys Build-
@@ -44,11 +44,11 @@ if [ ! -x "$VENV/bin/python" ]; then
   exit 1
 fi
 
-FFMPEG_VERSION="9.0.2"
+FFMPEG_VERSION="9.1"
 X264_COMMIT="b35605ace3ddf7c1a5d67a2eb553f034aef41d55"   # Homebrew-Formel x264 r3222
-X265_VERSION="4.3"
-LAME_VERSION="4.0"
-MPG123_VERSION="1.33.7"
+X265_VERSION="4.4"
+LAME_VERSION="4.1"
+MPG123_VERSION="1.34.1"
 # scipy 1.18.1 (macosx_14_0_arm64, hochgeladen 2026-08-21): gfortran 13.4.0 aus
 # Homebrew gcc@13, Formel-Stand d17f3939 (einziger Patch: gcc-13.4.0.diff).
 GCC_VERSION="13.4.0"

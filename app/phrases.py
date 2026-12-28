@@ -114,18 +114,13 @@ def _decode_bands(path: str) -> tuple:
         for n in names:
             cmd += ["-map", f"[{n}]", "-c:a", "pcm_f32le", "-f", "f32le", str(Path(td) / f"{n}.raw")]
         subprocess.run(cmd, check=True, capture_output=True, timeout=600)
-        return sr, {n: np.fromfile(Path(td) / f"{n}.raw", dtype=np.float32) for n in names}
-
-
-def _block_means(x, frames: int):
-    n = len(x) // frames
-    return (x[:n * frames].astype(np.float64) ** 2).reshape(n, frames).mean(axis=1)
+        return sr, {n: media.map_pcm(Path(td) / f"{n}.raw") for n in names}
 
 
 def _energy_per_beat(data: dict, sr: int, times: list):
     """Je Schlag drei Werte in dB, bezogen auf das 95. Perzentil des Bandes."""
     frames = max(1, int(_BLOCK * sr))
-    blocks = np.stack([_block_means(data[k], frames) for k in ("sub", "mid", "high")], axis=1)
+    blocks = np.stack([media.row_power(data[k], frames) for k in ("sub", "mid", "high")], axis=1)
     n = len(blocks)
     track = n * _BLOCK
     out = []
@@ -148,12 +143,20 @@ def _overview(data: dict) -> tuple:
     st = data["st"]
     frames = len(st) // 2
     fpb = max(1, frames // _BUCKETS)
-    idx = np.minimum(_BUCKETS - 1, np.arange(frames) // fpb)
-    sq = (st[:frames * 2].astype(np.float64) ** 2).reshape(frames, 2).mean(axis=1)
-    cnt = np.maximum(np.bincount(idx, minlength=_BUCKETS), 1)
-    all_ = np.floor(np.minimum(1.0, np.sqrt(np.bincount(idx, sq, _BUCKETS) / cnt)) * 255.0)
-    lowsq = data["low"][:frames].astype(np.float64) ** 2
-    low = np.floor(np.minimum(255.0, 255.0 * np.minimum(1.0, np.sqrt(np.bincount(idx, lowsq, _BUCKETS) / cnt)) + 0.5))
+    sums, cnt = np.zeros((2, _BUCKETS)), np.ones(_BUCKETS)
+    # Je Lauf nur ganze Werte: so entstehen dieselben Summen wie ueber den ganzen Track.
+    step = max(1, (1 << 18) // fpb)
+    for b in range(0, _BUCKETS, step):
+        z = min(_BUCKETS, b + step)
+        a, e = b * fpb, frames if z == _BUCKETS else min(frames, z * fpb)
+        if e <= a:
+            break
+        idx = np.minimum(_BUCKETS - 1, np.arange(a, e) // fpb) - b
+        cnt[b:z] = np.maximum(np.bincount(idx, minlength=z - b), 1)
+        sums[0, b:z] = np.bincount(idx, media.row_power(st[a * 2:e * 2], 2), z - b)
+        sums[1, b:z] = np.bincount(idx, data["low"][a:e].astype(np.float64) ** 2, z - b)
+    all_ = np.floor(np.minimum(1.0, np.sqrt(sums[0] / cnt)) * 255.0)
+    low = np.floor(np.minimum(255.0, 255.0 * np.minimum(1.0, np.sqrt(sums[1] / cnt)) + 0.5))
     return all_, low
 
 

@@ -58,8 +58,21 @@ def _progress() -> Progress:
 
 # ── scan ──────────────────────────────────────────────────────────────────
 
+def _move_open(cfg: dict) -> bool:
+    """Waehrend eines Umzugs aendert das Terminal nichts an der Datenbank: sie wird
+    beim Uebernehmen durch die aus dem Backup ersetzt."""
+    from . import migrate
+    if not migrate.active(cfg):
+        return False
+    console.print("[yellow]Ein Umzug ist offen — bitte zuerst in der Oberfläche beenden "
+                  "oder abbrechen. Übersprungen.[/yellow]")
+    return True
+
+
 def cmd_scan(args) -> int:
     cfg = cfgmod.load()
+    if _move_open(cfg):
+        return 0                     # 0: './run.command' soll die Oberflaeche noch starten
 
     if args.covers:
         if not cfg.get("external_music"):
@@ -341,6 +354,8 @@ def cmd_reclassify(args) -> int:
     """Neubewertung aus gespeicherten Messwerten — ohne erneutes Dekodieren."""
     from . import report as report_mod
     cfg = cfgmod.load()
+    if _move_open(cfg):
+        return 1
     conn = db_mod.connect(cfg)
     stats = classify_mod.reclassify_all(conn, cfg)
     console.print(f"{stats['total']:,} Dateien neu eingeordnet · "
@@ -357,6 +372,8 @@ def cmd_recheck_tags(args) -> int:
     -- ohne ffprobe/Spektralanalyse, deutlich billiger als 'scan --force'."""
     from . import report as report_mod
     cfg = cfgmod.load()
+    if _move_open(cfg):
+        return 1
     conn = db_mod.connect(cfg)
     stats = taganomaly_mod.recheck_all(conn, cfg)
     console.print(f"{stats['total']:,} Dateien geprüft · "
@@ -381,8 +398,63 @@ def cmd_calibrate(args) -> int:
 
 # ── backup ────────────────────────────────────────────────────────────────
 
+def _full_backup(args, cfg) -> int:
+    """'backup full' und 'backup check' (fullbackup.py). Einlesen gibt es nur in der
+    Oberflaeche: dort sieht man die Zuordnung, bevor etwas ersetzt wird."""
+    from . import fullbackup, migrate
+    last = {"phase": ""}
+    names = {"tracktab": "TrackTab wird gesichert", "rekordbox": "Rekordbox wird gesichert",
+             "verify": "Backup wird geprüft", "music_list": "Musikdateien werden verglichen",
+             "music": "Musik wird kopiert"}
+
+    def progress(phase: str, _done: int, _total: int) -> None:
+        if phase != last["phase"]:
+            last["phase"] = phase
+            console.print(f"[dim]{names.get(phase, phase)} …[/dim]")
+
+    try:
+        if args.backup_action == "check":
+            # Auch der Ordner darueber geht, etwa der eines einmaligen Backups.
+            folder = Path(args.folder).expanduser()
+            result = fullbackup.verify(migrate._find_set(folder) or folder, progress)
+            for problem in result["problems"]:
+                console.print(f"[red]{problem['part']}:[/red] {problem['error']}")
+            if result["ok"]:
+                console.print("[bold green]Das Backup ist in Ordnung.[/bold green]")
+            return 0 if result["ok"] else 1
+        if migrate.active(cfg):
+            console.print("[red]Während eines Umzugs ist kein Backup möglich.[/red]")
+            return 1
+        plans = fullbackup.plans(cfg)
+        if args.plan:
+            plans = [p for p in plans if p["name"].casefold() == args.plan.casefold()]
+        if len(plans) != 1:
+            known = ", ".join(f"„{p['name']}“" for p in fullbackup.plans(cfg))
+            console.print(f"[red]Bitte mit --plan einen Backup-Plan nennen:[/red] {known}" if known else
+                          "[red]Es gibt noch keinen Backup-Plan. Lege ihn in den Einstellungen an.[/red]")
+            return 1
+        cfg = fullbackup.for_plan(cfg, plans[0])
+        given = {"music": True} if args.music else {}
+        manifest = fullbackup.run(cfg, fullbackup.options(cfg, given), progress)
+    except fullbackup.BackupError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return 1
+    except (fullbackup.Cancelled, KeyboardInterrupt):
+        console.print("[yellow]Abgebrochen.[/yellow]")
+        return 1
+    for name, part in manifest["parts"].items():
+        if not part.get("ok"):
+            console.print(f"[red]{name}:[/red] {part.get('error')}")
+    state = "[bold green]Backup fertig und geprüft:[/bold green]" if manifest["complete"] \
+        else "[bold red]Backup unvollständig:[/bold red]"
+    console.print(f"{state} {manifest['folder']}")
+    return 0 if manifest["complete"] else 1
+
+
 def cmd_backup(args) -> int:
     cfg = cfgmod.load()
+    if args.backup_action in ("full", "check"):
+        return _full_backup(args, cfg)
     if args.backup_action == "create":
         path = backup_mod.create_backup(cfg)
         backup_mod.prune_backups(cfg)
@@ -404,6 +476,8 @@ def cmd_backup(args) -> int:
         return 0
 
     if args.backup_action == "restore":
+        if _move_open(cfg):
+            return 1
         source = Path(args.file).expanduser()
         try:
             safety = backup_mod.restore_backup(source, cfg)
@@ -503,6 +577,11 @@ def build_parser() -> argparse.ArgumentParser:
     bk_sub.add_parser("list", help="Vorhandene automatische Backups anzeigen")
     bk_restore = bk_sub.add_parser("restore", help="Datenbank aus einem Backup wiederherstellen")
     bk_restore.add_argument("file", help="Pfad zur Backup-Datei (.db)")
+    bk_full = bk_sub.add_parser("full", help="Komplettes Backup nach einem Backup-Plan aus den Einstellungen")
+    bk_full.add_argument("--plan", metavar="NAME", help="Name des Plans (nötig, wenn es mehrere gibt)")
+    bk_full.add_argument("--music", action="store_true", help="Musikdateien mitsichern")
+    bk_check = bk_sub.add_parser("check", help="Komplettes Backup prüfen")
+    bk_check.add_argument("folder", help="Ordner eines Backups")
     bk.set_defaults(func=cmd_backup)
 
     at = sub.add_parser(

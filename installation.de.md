@@ -10,7 +10,7 @@ Diese Anleitung beschreibt, wie du TrackTab einrichtest — in drei unabhängige
 
 Die einfachste Variante: eine fertig gepackte App, kein Terminal nötig. Voraussetzung ist ein Mac mit Apple-Silicon-Prozessor (M1 oder neuer) — auf einem Intel-Mac läuft diese Variante nicht, dort Abschnitt 2 oder 3 verwenden.
 
-Die App läuft ab der macOS-Version, auf der sie gebaut wurde; Version 2.5.0 braucht **macOS 27**. Auf einem älteren System Abschnitt 3 verwenden.
+Die App läuft ab der macOS-Version, auf der sie gebaut wurde; Version 2.6.0 braucht **macOS 27**. Auf einem älteren System Abschnitt 3 verwenden.
 
 1. Die `.dmg`-Datei doppelklicken — öffnet automatisch ein Fenster mit der App und einer Verknüpfung „Programme".
 2. `TrackTab.app` auf die Verknüpfung „Programme" ziehen.
@@ -23,7 +23,7 @@ Die BPM-/Tonart-Analyse ist in der App enthalten (libsonare), ebenso die Genre-/
 
 Deine Daten (Datenbank, Einstellungen, Backups) liegen in `~/Library/Application Support/TrackTab/`, nicht in der App. Wie es nach der Installation weitergeht, zeigt der [Schnellstart](quickstart.de.md).
 
-**Aktualisieren:** TrackTab meldet beim Start eine neue Version auf GitHub (abschaltbar unter Einstellungen → Bibliothek und Darstellung → „Beim Start nach Updates suchen“). Zum Aktualisieren TrackTab beenden, die neue `.dmg` öffnen und `TrackTab.app` wie oben in „Programme“ ziehen; die vorhandene App ersetzen. Deine Daten bleiben dabei erhalten. macOS kann die Freigabe aus Schritt 4 danach erneut verlangen.
+**Aktualisieren:** TrackTab meldet beim Start eine neue Version auf GitHub (abschaltbar unter Einstellungen → Darstellung und Suche → „Beim Start nach Updates suchen“). Zum Aktualisieren TrackTab beenden, die neue `.dmg` öffnen und `TrackTab.app` wie oben in „Programme“ ziehen; die vorhandene App ersetzen. Deine Daten bleiben dabei erhalten. macOS kann die Freigabe aus Schritt 4 danach erneut verlangen.
 
 ---
 
@@ -129,6 +129,8 @@ Alle Befehle laufen über `./run.command <Befehl>`:
 | `backup create` | Backup der Analysedaten jetzt erstellen |
 | `backup list` | Vorhandene automatische Backups anzeigen |
 | `backup restore <Datei>` | Analysedaten aus einem Backup wiederherstellen (der bisherige Stand wird davor selbst gesichert) |
+| `backup full [--plan NAME] [--music]` | Komplettes Backup nach einem Backup-Plan aus den Einstellungen, auf Wunsch mit Musikdateien. `--plan` ist nur bei mehreren Plänen nötig |
+| `backup check <Ordner>` | Ein komplettes Backup prüfen |
 | `autocue-train` | Auto Cue neu trainieren (siehe unten) |
 | `autocue-eval` | Auto-Cue-Modelle auf der Prüfliste bewerten, ohne zu trainieren |
 
