@@ -1,4 +1,5 @@
 """Zielformate: Konverter (convert.py) und Stems im Format des Haupttracks."""
+import json
 import shutil
 import subprocess
 import tempfile
@@ -8,9 +9,10 @@ from unittest import mock
 
 import numpy as np
 
-from mutagen.id3 import COMM, GEOB, ID3, TIT2
+from mutagen.id3 import COMM, GEOB, ID3, PRIV, TIT2
+from mutagen.mp4 import MP4
 
-from app import config, convert, db, media, probe, rewrite, settings, stemjob, stems, taganomaly, tags
+from app import analyzer, config, convert, db, media, probe, rewrite, server, settings, stemjob, stems, taganomaly, tags
 from tests import make_audio
 
 # Endung der Quelle -> (Encoder-Argumente, Format und Bittiefe des Stems)
@@ -175,6 +177,61 @@ class Rewrite(unittest.TestCase):
             after = ID3(str(path))
             self.assertEqual((str(after["TIT2"]), after.getall("GEOB")[0].data), ("Titel", b"cues"), name)
             self.assertAlmostEqual(probe.probe(str(path)).duration_s, 3.0, delta=0.3)
+
+    def post(self, method, **payload):
+        h, sent = server._Handler.__new__(server._Handler), {}
+        h._body = lambda *a: json.dumps(payload).encode()
+        h._json = lambda data, *a, **k: sent.update(data)
+        h._fail = lambda msg, *a, **k: self.fail(msg)
+        h._rebuild = lambda *a, **k: None
+        getattr(h, method)()
+        self.assertTrue(sent["ok"])
+        return sent
+
+    def test_purchase_data_and_origin_are_dropped(self):
+        # Neu kodiert = kein Original mehr: Kaufdaten und Herkunft fallen weg, sonst nichts.
+        path = make_audio("kauf.m4a", 3.0, "-c:a", "aac", "-b:a", "192k")
+        audio = MP4(path)
+        audio.update({"\xa9nam": ["Titel"], "apID": ["jemand@example.invalid"], "ownr": ["Jemand"],
+                      "purd": ["2020-01-01 00:00:00"], "cnID": [1]})
+        audio.save()
+        cfg = config.load()
+        conn = db.connect(cfg)
+        self.addCleanup(conn.close)
+        st = path.stat()
+        db.save(conn, [analyzer.analyse_file((str(path), st.st_size, st.st_mtime, cfg))])
+        self.assertEqual(db.sources_map(conn).get(str(path)), "iTunes")
+        self.assertEqual(self.post("_post_rewrite", path=str(path), kbps=128)["row"]["pu"], "")
+        self.assertNotIn(str(path), db.sources_map(conn))
+        self.assertEqual((tags.read_origin(str(path)), MP4(path)["\xa9nam"]), ("", ["Titel"]))
+        self.assertFalse(any(x in path.read_bytes() for x in (b"example.invalid", b"Jemand")))
+
+    def test_amazon_mark_is_dropped_but_other_private_frames_stay(self):
+        path = make_audio("amazon.mp3", 3.0, "-b:a", "192k")
+        frames = ID3()
+        for owner in ("www.amazon.com", "Serato"):
+            frames.add(PRIV(owner=owner, data=b"daten"))
+        frames.save(str(path))
+        self.assertEqual(tags.read_origin(str(path)), "Amazon")
+        self.assertEqual(rewrite.rewrite_bitrate(str(path), 128, config.load())["file_origin"], "")
+        self.assertEqual(tags.read_origin(str(path)), "")
+        self.assertEqual([(f.owner, f.data) for f in ID3(str(path)).getall("PRIV")], [("Serato", b"daten")])
+
+    def test_converting_drops_the_origin_of_the_new_file_only(self):
+        cfg = config.load()
+        conn = db.connect(cfg)
+        self.addCleanup(conn.close)
+        for keep in (False, True):
+            path = make_audio(f"quelle{keep}.wav", 3.0, "-c:a", "pcm_s16le")
+            st = path.stat()
+            db.save(conn, [analyzer.analyse_file((str(path), st.st_size, st.st_mtime, cfg))])
+            db.set_sources(conn, {str(path): "Beatport"})
+            tags.write_tags(str(path), {"comment": "Purchased at Beatport"})     # wandert mit
+            item = self.post("_post_convert", paths=[str(path)], target="aiff", trash_original=not keep)["results"][0]
+            self.assertEqual((item["status"], item["row"]["pu"]), ("converted", ""), item)
+            left = db.sources_map(conn)
+            self.assertNotIn(item["new_path"], left)
+            self.assertEqual(left.get(str(path)), "Beatport" if keep else None)
 
 
 class CommentFrames(unittest.TestCase):

@@ -10,6 +10,7 @@ Zwei Quellen:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -286,7 +287,11 @@ def probe(path: str) -> ProbeResult:
         res.encoder = (tags.get("encoder") or tags.get("tsse") or "").strip()
     _mutagen_info(path, res)
 
-    res.ok = res.duration_s > 0 and res.sample_rate > 0
+    # Eine erfundene Rate (bis 4 GHz im WAV-Kopf) triebe den Speicherbedarf jeder Messung hoch.
+    if res.sample_rate > 768_000:
+        res.error = f"Unplausible Samplerate: {res.sample_rate} Hz"
+        res.sample_rate = 0
+    res.ok = math.isfinite(res.duration_s) and res.duration_s > 0 and res.sample_rate > 0
     if not res.ok and not res.error:
         res.error = "Keine verwertbaren Stream-Daten"
     return res

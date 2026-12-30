@@ -73,7 +73,7 @@ class Cancelled(RuntimeError):
 # Meta/Demucs, Nutzung laut Projekt zu wissenschaftlichen Zwecken -- deshalb
 # laedt der Nutzer sie selbst (Einstellungen), siehe THIRD_PARTY_LICENSES.md.
 MODEL_BASE_URL = "https://huggingface.co/HRSadeghi/demucs-onnx/resolve/main"
-MODEL_SIZE = {"htdemucs.json": 279, "htdemucs.onnx": 168683222}   # nur fuer den Fortschritt
+MODEL_SIZE = {"htdemucs.json": 279, "htdemucs.onnx": 168683222}   # genau, siehe _download()
 MODEL_SHA256 = {
     "htdemucs.json": "d808ba80fc27032bf9e035af8de7efc1c31306a3c156322e1c56d8312f3b4117",
     "htdemucs.onnx": "abaac48bc8fd55fa672268c8f13228b9b00f52f0c4cd10945048982eca4643bc",
@@ -131,6 +131,10 @@ def model_size() -> int:
 # ── Modell laden / entfernen ──────────────────────────────────────────────
 
 class DownloadError(RuntimeError):
+    pass
+
+
+class TooBig(DownloadError):
     pass
 
 
@@ -193,6 +197,8 @@ def _download() -> None:
         part = dest / (n + ".part")
         for attempt in range(6):
             have = part.stat().st_size if part.exists() else 0
+            if have >= sizes[n]:                      # schon ganz da: der Server lehnte "ab hier" ab
+                break
             req = urllib.request.Request(f"{MODEL_BASE_URL}/{n}")
             if have:
                 req.add_header("Range", f"bytes={have}-")
@@ -207,13 +213,18 @@ def _download() -> None:
                             chunk = r.read(1 << 20)
                             if not chunk:
                                 break
-                            f.write(chunk)
                             have += len(chunk)
+                            if have > sizes[n]:       # die Pruefsumme koennte nicht mehr stimmen
+                                raise TooBig(f"{n}: Datei ist größer als erwartet")
+                            f.write(chunk)
                             with _DL_LOCK:
                                 _DL_STATE["pct"] = min(99, int(
                                     (done_before + have) * 100 / total))
                 break
             except Cancelled:
+                raise
+            except TooBig:
+                part.unlink(missing_ok=True)
                 raise
             except Exception as exc:                  # noqa: BLE001
                 if attempt == 5:

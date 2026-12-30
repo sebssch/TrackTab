@@ -22,6 +22,7 @@ from . import config as cfgmod
 from . import errlog
 from . import probe as probe_mod
 from . import rename as rename_mod
+from . import safewrite
 from . import stemproc
 from . import stems
 from . import tags as tags_mod
@@ -387,10 +388,16 @@ class StemJobs:
 
         stem, ext = _tag_and_name(info["path"], src, kind, cfg)
         folder = Path(src).parent
-        target = rename_mod._unique_target(folder, stem, ext, Path(info["path"]))
         # Erst getaggt (in der Vorschau-Datei), dann verschoben: so liegt
         # unter dem Zielnamen nie eine Datei ohne Tags.
-        shutil.move(info["path"], str(target))
+        for attempt in range(5):
+            target = rename_mod._unique_target(folder, stem, ext, Path(info["path"]))
+            try:
+                safewrite.move_new(info["path"], target)
+                break
+            except FileExistsError:
+                if attempt == 4:
+                    raise
         with self._lock:
             if self._state.get("id") == job_id:
                 self._state["previews"].pop(kind, None)

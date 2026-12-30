@@ -63,12 +63,15 @@ def _ordered_unique(paths) -> list[str]:
 
 
 def merge(kind: str, tracktab: list[str], sides: dict[str, list[str]],
-          base: dict[str, set[str]], first: dict[str, bool]) -> dict:
+          base: dict[str, set[str]], first: dict[str, bool],
+          unsupported: dict[str, set[str]] | None = None) -> dict:
     """
     Reine Abgleich-Regel. kind: "playlist" oder "smart". tracktab: aktueller Inhalt
     der TrackTab-Liste (Reihenfolge). sides: {quelle: [bekannte Pfade in deren
     Reihenfolge]} nur fuer Seiten, die in dieser Runde mitmachen. base: {seite:
-    Menge}, first: {seite: True} fuer Seiten ohne frueheren Abgleich.
+    Menge}, first: {seite: True} fuer Seiten ohne frueheren Abgleich. unsupported:
+    {quelle: Pfade, die sie nicht aufnehmen kann} (FLAC in Music.app): dort nie
+    hinzufuegen, und ihr Fehlen dort heisst nicht "entfernt".
 
     Liefert {"items": S (Reihenfolge), "tracktab": {add, remove}, "<quelle>": {add,
     remove}, "guard": [{side, remove, of}]}.
@@ -76,6 +79,7 @@ def merge(kind: str, tracktab: list[str], sides: dict[str, list[str]],
     t_list = _ordered_unique(tracktab)
     t_set = set(t_list)
     side_sets = {s: set(_ordered_unique(v)) for s, v in sides.items()}
+    cannot = {s: set((unsupported or {}).get(s) or ()) for s in sides}
     if kind == "smart":
         result_set = set(t_set)
     else:
@@ -88,7 +92,7 @@ def merge(kind: str, tracktab: list[str], sides: dict[str, list[str]],
                 adds |= x
             else:
                 adds |= x - b_x
-                rms |= b_x - x
+                rms |= b_x - x - cannot[s]
         result_set = (b_t | adds) - (rms - adds)
     # Reihenfolge: TrackTab, dann Neues von aussen (Rekordbox vor Music, je in deren Folge).
     order = [p for p in t_list if p in result_set]
@@ -104,7 +108,7 @@ def merge(kind: str, tracktab: list[str], sides: dict[str, list[str]],
     out["tracktab"] = {"add": [p for p in order if p not in t_set],
                        "remove": [p for p in t_list if p not in result_set]}
     for s, x in side_sets.items():
-        out[s] = {"add": [p for p in order if p not in x],
+        out[s] = {"add": [p for p in order if p not in x and p not in cannot[s]],
                   "remove": [p for p in _ordered_unique(sides[s]) if p not in result_set]}
     # Schutz: ploetzlich leere Seite (frueher nicht leer) oder viele Entfernungen.
     if kind != "smart":

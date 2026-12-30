@@ -40,6 +40,7 @@ import os
 import shutil
 import threading
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -50,6 +51,56 @@ _SUFFIX = ".tracktab-journal"      # keine Audio-Endung: kein Scanner nimmt sie 
 _LIBC = None
 _LOCKS: dict[str, list] = {}       # echter Pfad -> [RLock, Anzahl Nutzer]
 _LOCKS_GUARD = threading.Lock()
+
+
+def _libc():
+    global _LIBC
+    if _LIBC is None:
+        lib = ctypes.CDLL(None, use_errno=True)
+        lib.clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+        lib.renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        lib.clonefile.restype = lib.renamex_np.restype = ctypes.c_int
+        _LIBC = lib
+    return _LIBC
+
+
+def _rename_excl(src: str, dst: str) -> None:
+    """renamex_np(RENAME_EXCL): umbenennen, nie ueberschreiben. Kennt das Dateisystem
+    das nicht (ExFAT, Netzlaufwerk), bleibt die Pruefung unmittelbar davor."""
+    if _libc().renamex_np(os.fsencode(src), os.fsencode(dst), 4) == 0:       # RENAME_EXCL
+        return
+    err = ctypes.get_errno()
+    if err not in (errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
+        raise OSError(err, os.strerror(err), src, None, dst)
+    if os.path.lexists(dst):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), src, None, dst)
+    os.rename(src, dst)
+
+
+def move_new(src, dst) -> None:
+    """Verschiebt eine Datei auf einen freien Namen. Liegt dort inzwischen eine andere,
+    kommt FileExistsError und nichts wird angefasst (os.rename() ersetzte sie still).
+    Nur andere Gross-/Kleinschreibung oder Unicode-Form derselben Datei ist erlaubt."""
+    src, dst = str(src), str(dst)
+    same = lambda p: unicodedata.normalize("NFC", p).casefold()      # noqa: E731
+    if same(src) == same(dst) and os.path.lexists(dst) and os.path.samefile(src, dst):
+        os.rename(src, dst)
+        return
+    try:
+        _rename_excl(src, dst)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    # Andere Platte: neben das Ziel kopieren, erst dann den Namen vergeben.
+    part = os.path.join(os.path.dirname(dst), f".{uuid.uuid4().hex[:12]}.part")
+    try:
+        shutil.copy2(src, part)
+        _rename_excl(part, dst)
+    except BaseException:
+        _unlink(part)
+        raise
+    _unlink(src)
 
 
 @contextlib.contextmanager
@@ -68,14 +119,9 @@ def _path_lock(path: str):
                 _LOCKS.pop(key, None)
 
 
-def _clonefile(src: str, dst: str) -> int:
-    """0 oder errno."""
-    global _LIBC
-    if _LIBC is None:
-        _LIBC = ctypes.CDLL(None, use_errno=True)
-        _LIBC.clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
-        _LIBC.clonefile.restype = ctypes.c_int
-    if _LIBC.clonefile(os.fsencode(src), os.fsencode(dst), 0) == 0:
+def clone_file(src: str, dst: str) -> int:
+    """APFS-Klon, 0 oder errno. Auch fuer placement.place()."""
+    if _libc().clonefile(os.fsencode(src), os.fsencode(dst), 0) == 0:
         return 0
     return ctypes.get_errno() or errno.EIO
 
@@ -92,10 +138,10 @@ def _begin(path: str) -> dict | None:
         d.mkdir(parents=True, exist_ok=True)
         name = uuid.uuid4().hex
         clone = str(d / (name + _SUFFIX))
-        code = _clonefile(path, clone)
+        code = clone_file(path, clone)
         if code == errno.EXDEV:                     # anderes Volume: daneben ablegen
             clone = os.path.join(os.path.dirname(path), f".{name}{_SUFFIX}")
-            code = _clonefile(path, clone)
+            code = clone_file(path, clone)
         if code:
             return None
         st = os.stat(path)

@@ -30,7 +30,9 @@ from . import tags as tags_mod
 # (neuer Code, andere Schwelle): beim naechsten Start prueft der Server alle
 # bekannten Dateien einmal im Hintergrund neu (server._recheck_tags_if_new()).
 # Ersetzt den frueheren Schalter "Auffaelligkeiten neu pruefen" im Scan-Dialog.
-VERSION = 3      # 3: Kommentar aus dem richtigen COMM-Feld (tags.comment_frame())
+# 3: Kommentar aus dem richtigen COMM-Feld (tags.comment_frame())
+# 4: AIFF und WAV werden geprueft (_load_id3()), vorher blieben sie immer ohne Meldung
+VERSION = 4
 
 # Dieselbe Endungs-Routing wie tags.py -- dort privat, hier dupliziert statt
 # auf die Unterstrich-Namen eines fremden Moduls zuzugreifen.
@@ -294,7 +296,14 @@ def _tidy(s: str) -> str:
     return _SEP_TIDY_RE.sub("", s)
 
 
+# Laengere Werte sind kein Titel mehr. Die Muster unten brauchen je Zeichen Zeit
+# quadratisch zur Laenge, ein praeparierter Kommentar hielte den Scan minutenlang auf.
+_MAX_CHECKED = 1000
+
+
 def _strip_web(value: str) -> str:
+    if len(value) > _MAX_CHECKED:
+        return value
     rs = _ruleset()
     v = _WEB_BRACKET_RE.sub("", value)
     v = _DOWNLOADED_FROM_RE.sub("", v)
@@ -332,6 +341,8 @@ def _artist_in_title_clean(artist: str, title: str) -> str | None:
 def _remix_clean(title: str) -> str:
     """Remix-Zusatz in die gewaehlte Schreibweise bringen. Erkannt werden alle
     drei Formen ((X Remix), [X Remix], - X Remix). Bindestrich nur am Ende."""
+    if len(title) > _MAX_CHECKED:
+        return title
     rs = _ruleset()
     v = title
     if rs.remix_style == "dash":
@@ -459,20 +470,33 @@ def _is_id3v1_only(path: str) -> bool:
         return False
 
 
-def _detect_id3(path: str, suffix: str) -> list[dict]:
+def _load_id3(path: str, suffix: str):
+    """ID3-Tags je Container, nur lesend (Gegenstueck zu tags._id3_tags()). Bei
+    AIFF und WAV steckt der ID3-Block in einem Chunk, ID3(path) findet ihn dort
+    nicht. None = MP3 ohne Tags; AIFF/WAV ohne ID3-Chunk liefern leere Tags,
+    damit fehlende Pflichtfelder wie bei MP4 und FLAC gemeldet werden."""
     from mutagen.id3 import ID3, ID3NoHeaderError
+    if suffix == ".wav":
+        from mutagen.wave import WAVE as Container
+    elif suffix in (".aiff", ".aif"):
+        from mutagen.aiff import AIFF as Container
+    else:
+        try:
+            return ID3(path)
+        except ID3NoHeaderError:
+            return None
+    found = Container(path).tags
+    return found if found is not None else ID3()
 
+
+def _detect_id3(path: str, suffix: str) -> list[dict]:
     issues: list[dict] = []
     try:
-        id3 = ID3(path)
-        has_v2 = True
-    except ID3NoHeaderError:
-        id3 = None
-        has_v2 = False
+        id3 = _load_id3(path, suffix)
     except Exception:                                  # noqa: BLE001
         return issues
 
-    if not has_v2:
+    if id3 is None:
         if _is_id3v1_only(path):
             issues.append(_issue(ID3_V1_ONLY))
         return issues
@@ -673,9 +697,7 @@ def _check_cover(data: bytes | None) -> list[dict]:
     if len(data) > _MAX_COVER_BYTES:
         issues.append(_issue(OVERSIZED_COVER, "cover", str(len(data))))
     try:
-        from PIL import Image
-        import io
-        Image.open(io.BytesIO(data)).verify()
+        tags_mod.open_image(data).verify()
     except ImportError:
         pass                                            # PIL fehlt: Check uebersprungen
     except Exception:                                    # noqa: BLE001
@@ -694,7 +716,7 @@ def _resize_cover(data: bytes) -> tuple[bytes, str] | None:
     try:
         from PIL import Image
         import io
-        img = Image.open(io.BytesIO(data))
+        img = tags_mod.open_image(data)
         img.load()
     except Exception:                                    # noqa: BLE001
         return None

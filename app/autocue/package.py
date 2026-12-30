@@ -15,6 +15,7 @@ import io
 import json
 import os
 import zipfile
+import zlib
 
 from app.autocue import _BASE_MODEL_FILES, _CHAIN_MODEL_FILES, MANIFEST, _MODEL_FILES, base_roles
 
@@ -53,7 +54,10 @@ def _read(data: bytes) -> dict[str, bytes]:
         total += info.file_size
         if total > _MAX_TOTAL:
             raise PackageError("Das Modell ist zu groß.")
-        files[name] = zf.read(info)
+        try:
+            files[name] = zf.read(info)
+        except (RuntimeError, NotImplementedError, OSError, EOFError, zipfile.BadZipFile, zlib.error):
+            raise PackageError(f"{name} lässt sich nicht entpacken.") from None
     return files
 
 
@@ -91,8 +95,7 @@ def check(data: bytes) -> tuple[dict[str, bytes], dict]:
             tmp = io.BytesIO(raw)
             try:
                 import numpy as np
-                with np.load(tmp) as z:
-                    model = {k: z[k] for k in z.files}
+                model = trees.load(tmp)
                 trees.raw_score(model, np.zeros((1, int(model["n_features"]))))
             except Exception:                      # noqa: BLE001
                 raise PackageError(f"{name} ist kein gültiges Modell.") from None

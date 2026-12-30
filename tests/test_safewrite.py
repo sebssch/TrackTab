@@ -166,7 +166,7 @@ class SafeWrite(unittest.TestCase):
         self.assertEqual((self.left_over(), safewrite._LOCKS), ([], {}))
 
     def test_without_clone_support(self):
-        with mock.patch.object(safewrite, "_clonefile", return_value=45):
+        with mock.patch.object(safewrite, "clone_file", return_value=45):
             tags.write_tags(str(self.mp3), {"title": "ohne Netz"})
         self.assertEqual(tags.read_identity(str(self.mp3))["title"], "ohne Netz")
         self.assertEqual(self.left_over(), [])

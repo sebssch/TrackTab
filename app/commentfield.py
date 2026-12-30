@@ -11,6 +11,8 @@ Regeln (Nutzervorgaben):
   kommt der Wert spaeter dazu, wird der Eintrag ergaenzt.
 - Markierungen ("---", "---MIXTAPE", cfg["comment_markers"]) und Tracks bestimmter
   Genres (cfg["comment_skip_genres"]) bleiben unberuehrt.
+- Eine Markierung setzt oder schlaegt TrackTab nie selbst vor. Lange Aufnahmen
+  (cfg["bpmkey_max_minutes"]) ohne Kommentar bleiben leer.
 - Eigener Text geht nie still verloren: {comment} setzt ihn ein. Fehlt {comment} im
   Muster, bleiben Tracks mit eigenem Text unveraendert.
 - "Energy 7" stammt von Mixed In Key und hat eine andere Skala als die Energie von
@@ -161,11 +163,6 @@ def is_marker(cfg: dict, comment: str) -> bool:
     marks = {_marker_form(m) for m in cfg.get("comment_markers") or []} - {""}
     return form in marks or any(form.startswith(m) and not form[len(m)].isalpha()
                                 for m in marks if m != "-" and len(form) > len(m))
-
-
-def _word_marker(cfg: dict) -> str:
-    """Erste Markierung mit Wort -- der Vorschlag fuer lange Mixe ohne Kommentar."""
-    return next((str(m).strip() for m in cfg.get("comment_markers") or [] if re.search(r"\w", str(m))), "")
 
 
 def skips_genre(cfg: dict, genre: str) -> bool:
@@ -397,20 +394,18 @@ def _row_last(r) -> dict | None:
 def plan_map(conn, cfg: dict, paths=None, counts: dict | None = None) -> dict[str, dict]:
     """Pfad -> {"old", "new"} fuer jeden Track, dessen Kommentar nicht zum Muster passt
     (ohne ausgeblendete; einzeln ignorierte sind dabei, die filtert die Oberflaeche).
-    "mark": lange Aufnahme ohne Kommentar -- vorgeschlagen wird die Markierung statt des
-    Eintrags, nur zur Pruefung (nie vorausgewaehlt, nie automatisch geschrieben).
+    Lange Aufnahmen (bpmkey_max_minutes) ohne Kommentar bleiben leer: weder Eintrag noch
+    Markierung wird vorgeschlagen (Nutzervorgabe).
     counts zaehlt mit, warum die uebrigen nichts brauchen (Plan.why)."""
     pat = pattern_of(cfg)
     out: dict[str, dict] = {}
     if pat is None:
         return out
-    marker, limit = _word_marker(cfg), float(cfg.get("bpmkey_max_minutes") or 10) * 60
+    limit = float(cfg.get("bpmkey_max_minutes") or 10) * 60
     for r in _rows(conn, paths):
         old = r["comment"] or ""
-        if marker and float(r["duration_s"] or 0) > limit and not old.strip() \
-                and not skips_genre(cfg, r["genre"] or ""):
-            out[r["path"]] = {"old": old, "new": marker, "mark": 1}
-            why = "mark"
+        if float(r["duration_s"] or 0) > limit and not old.strip():
+            why = "long"
         else:
             p = plan(cfg, old, _row_known(cfg, pat, r), r["genre"] or "", _row_last(r))
             why = p.why or "change"

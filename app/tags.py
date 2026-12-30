@@ -15,8 +15,11 @@ Audio-Stream nicht an, betrifft also auch verlustfreie Formate.
 from __future__ import annotations
 
 import io
+import math
 import re
+import zlib
 from pathlib import Path
+from types import SimpleNamespace
 
 # mutagen gleich ganz laden, nicht erst in den Funktionen: seine Module importieren sich
 # gegenseitig. Taten das nach dem Start mehrere Anfragen gleichzeitig fuer verschiedene
@@ -25,6 +28,7 @@ import mutagen
 import mutagen.aiff
 import mutagen.flac
 import mutagen.id3
+import mutagen.id3._frames
 import mutagen.mp3
 import mutagen.mp4
 import mutagen.wave
@@ -185,6 +189,34 @@ _MP4_SUFFIXES = (".m4a", ".mp4", ".aac")
 _FLAC_SUFFIXES = (".flac",)
 
 
+_COVER_FORMATS = ("JPEG", "PNG", "GIF", "BMP", "WEBP", "TIFF")
+_COVER_MAX_PIXELS = 100_000_000
+_FRAME_MAX = 64 << 20                 # entpackte Groesse eines komprimierten ID3-Frames
+
+
+def _bounded_decompress(data) -> bytes:
+    """Ersetzt zlib.decompress() in mutagen: wenige KB im Tag koennten sonst Gigabytes
+    entpacken. Zu grosse Frames gelten wie defekte (mutagen laesst sie aus)."""
+    unpack = zlib.decompressobj()
+    out = unpack.decompress(data, _FRAME_MAX)
+    if not unpack.eof:
+        raise zlib.error("ID3-Frame zu gross oder unvollstaendig")
+    return out
+
+
+mutagen.id3._frames.zlib = SimpleNamespace(decompress=_bounded_decompress, error=zlib.error)
+
+
+def open_image(data: bytes):
+    """Cover mit Pillow oeffnen: nur uebliche Bildformate (kein PSD, EPS, ...) und
+    keine Riesenbilder, die beim Dekodieren den Speicher fuellen."""
+    from PIL import Image
+    im = Image.open(io.BytesIO(data), formats=_COVER_FORMATS)
+    if im.width * im.height > _COVER_MAX_PIXELS:
+        raise ValueError("Bild zu gross")
+    return im
+
+
 class TagError(RuntimeError):
     """Tags oder Cover konnten nicht gelesen/geschrieben werden."""
 
@@ -196,22 +228,37 @@ def _parse_year(raw: str) -> int:
     if m:
         return int(m.group(0))
     # Ohne Trenner ("20050601"): die ersten vier Ziffern wie bisher.
-    digits = "".join(c for c in str(raw or "") if c.isdigit())
+    digits = "".join(c for c in str(raw or "") if c.isdecimal())
     return int(digits[:4]) if len(digits) >= 4 else 0
+
+
+def _number(text) -> int:
+    """Hoechstens vier Ziffern 0-9, sonst 0. isdigit() kennt auch "²" (int() wirft dann),
+    und eine Zahl ueber 64 Bit nimmt SQLite nicht an: der ganze Scan braeche ab."""
+    text = str(text or "").strip()
+    return int(text) if re.fullmatch(r"[0-9]{1,4}", text) else 0
+
+
+def parse_bpm(raw) -> float:
+    """BPM aus einem Tag. 0 bei allem, was kein Tempo ist: "inf" und "nan" sind gueltige
+    float-Texte, im JSON der Oberflaeche aber ein Syntaxfehler."""
+    try:
+        bpm = float(str(raw))
+    except (TypeError, ValueError):
+        return 0.0
+    return bpm if math.isfinite(bpm) and 0 < bpm < 1000 else 0.0
 
 
 def _parse_track_no(raw: str) -> int:
     """Fuehrende Zahl vor einem eventuellen '/Gesamtzahl' (Format '3/12' oder
     '3') -- 0, wenn keine gefunden wird."""
-    head = str(raw or "").split("/")[0].strip()
-    return int(head) if head.isdigit() else 0
+    return _number(str(raw or "").split("/")[0])
 
 
 def _parse_track_total(raw: str) -> int:
     """Gesamtzahl nach dem '/' im Format '3/12' -- 0, wenn keine da ist."""
     parts = str(raw or "").split("/")
-    tail = parts[1].strip() if len(parts) > 1 else ""
-    return int(tail) if tail.isdigit() else 0
+    return _number(parts[1]) if len(parts) > 1 else 0
 
 
 def _format_track_no(no: int, total: int) -> str:
@@ -315,10 +362,7 @@ def _read_extra_id3(path: str, suffix: str) -> dict:
         genre = str(tags.getall("TCON")[0])
     bpm = 0.0
     if tags.getall("TBPM"):
-        try:
-            bpm = float(str(tags.getall("TBPM")[0]))
-        except ValueError:
-            bpm = 0.0
+        bpm = parse_bpm(tags.getall("TBPM")[0])
     album_artist = str(tags.getall("TPE2")[0]) if tags.getall("TPE2") else ""
     composer = str(tags.getall("TCOM")[0]) if tags.getall("TCOM") else ""
     # TYER (ID3v2.3, unser eigenes Schreibformat) zuerst, TDRC (v2.4, z.B.
@@ -449,10 +493,7 @@ def _read_extra_mp4(path: str) -> dict:
     bpm = 0.0
     tmpo = tags.get("tmpo")
     if tmpo:
-        try:
-            bpm = float(tmpo[0])
-        except (TypeError, ValueError, IndexError):
-            bpm = 0.0
+        bpm = parse_bpm(tmpo[0])
     album_artist = (tags.get("aART") or [""])[0]
     composer = (tags.get("\xa9wrt") or [""])[0]
     year = _parse_year((tags.get("\xa9day") or [""])[0])
@@ -584,10 +625,7 @@ def _read_extra_flac(path: str) -> dict:
     genre = (audio.get("genre") or [""])[0]
     bpm = 0.0
     if audio.get("bpm"):
-        try:
-            bpm = float(audio["bpm"][0])
-        except (TypeError, ValueError, IndexError):
-            bpm = 0.0
+        bpm = parse_bpm(audio["bpm"][0])
     album_artist = (audio.get("albumartist") or [""])[0]
     composer = (audio.get("composer") or [""])[0]
     year = _parse_year((audio.get("date") or [""])[0])
@@ -718,17 +756,9 @@ def read_extra(path: str) -> dict:
     Werte statt den Scan abzubrechen, wie probe.py es fuer optionale Details
     bereits handhabt.
     """
-    suffix = Path(path).suffix.lower()
     try:
-        extra = None
-        if suffix in _ID3_LIKE_SUFFIXES:
-            extra = _read_extra_id3(path, suffix)
-        elif suffix in _MP4_SUFFIXES:
-            extra = _read_extra_mp4(path)
-        elif suffix in _FLAC_SUFFIXES:
-            extra = _read_extra_flac(path)
+        extra = read_extra_strict(path)
         if extra is not None:
-            extra["cover_hash"] = read_cover_hash(path) if extra.get("has_cover") else ""
             return extra
     except Exception:                                  # noqa: BLE001
         pass
@@ -736,6 +766,23 @@ def read_extra(path: str) -> dict:
             "album_artist": "", "composer": "", "year": 0, "comment": "",
             "track_no": 0, "track_total": 0, "key": "", "key_raw": "",
             "cover_hash": "", "compilation": 0, "label": "", "remixer": ""}
+
+
+def read_extra_strict(path: str) -> dict | None:
+    """Wie read_extra(), aber Lesefehler kommen beim Aufrufer an: wer die Felder in eine
+    neue Datei uebertraegt, darf "nicht lesbar" nicht fuer "leer" halten. None bei einem
+    Format ohne Tags."""
+    suffix = Path(path).suffix.lower()
+    extra = None
+    if suffix in _ID3_LIKE_SUFFIXES:
+        extra = _read_extra_id3(path, suffix)
+    elif suffix in _MP4_SUFFIXES:
+        extra = _read_extra_mp4(path)
+    elif suffix in _FLAC_SUFFIXES:
+        extra = _read_extra_flac(path)
+    if extra is not None:
+        extra["cover_hash"] = read_cover_hash(path) if extra.get("has_cover") else ""
+    return extra
 
 
 def read_id3_comment(path: str) -> str | None:
@@ -770,6 +817,78 @@ def read_label_remixer(path: str) -> tuple[str, str] | None:
         return "", ""
     except Exception:                                  # noqa: BLE001
         return None
+
+
+# Kaufvermerke der Shops im Kommentar, an echten Dateien geprueft. Bewusst nur ganze
+# Vermerke, nie der blosse Shopname ("soundcloud.com/..." ist meist Werbung des Kuenstlers).
+# Die ID3v1-Kopie ist nach 30 Zeichen abgeschnitten; bei Volumo bleibt der Vermerk ohne
+# Adresse uebrig, wenn die Auffaelligkeit "Web-Adresse" sie entfernt hat.
+_SHOP_COMMENTS = tuple((name, re.compile(pattern, re.IGNORECASE)) for name, pattern in (
+    ("Beatport", r"\bpurchased\s+at\s+beatport\b"),
+    ("Beatsource", r"\bpurchased\s+at\s+beatsource\b"),
+    ("Volumo", r"\bpurchased\s+at\s+volumo\b|\bvolumo\s*-\s*purchased\s+at\b"),
+    ("Amazon", r"\bamazon\.[a-z.]{2,6}\s+song\s+i"),
+))
+
+
+def shop_from_comment(text: str) -> str:
+    """Shop, dessen Kaufvermerk im Kommentar steht, sonst ""."""
+    return next((name for name, pattern in _SHOP_COMMENTS if pattern.search(text or "")), "")
+
+
+# "Kodiert von" (TENC) der Shops. Nur der ganze Wert: andere Seiten lassen Beatports
+# Link (WOAF) stehen und schreiben sich selbst ins TENC, der Link belegt also nichts.
+_SHOP_ENCODERS = re.compile(r"(?:encoded by )?(beatport|beatsource)", re.IGNORECASE)
+_VOLUMO_TRACK = re.compile(r"https?://(?:www\.)?volumo\.com/track/\d+", re.IGNORECASE)
+
+
+def _shop_from_frames(id3) -> str:
+    """Shop laut der Frames, die kein Programm anzeigt und Mixed In Key nicht anfasst, sonst ""."""
+    if any(f.owner.lower() == "www.amazon.com" for f in id3.getall("PRIV")):
+        return "Amazon"
+    for frame in id3.getall("TENC"):
+        for text in frame.text:
+            if hit := _SHOP_ENCODERS.fullmatch(text.strip()):
+                return hit[1].capitalize()
+    # Manche Links beginnen mit einem Steuerzeichen (Kodierungsbyte des Shops).
+    if any(_VOLUMO_TRACK.match(f.url.lstrip("\x00\x01\x02\x03")) for f in id3.getall("WOAF")):
+        return "Volumo"
+    return ""
+
+
+def read_origin(path: str) -> str | None:
+    """Herkunft, soweit die Datei sie selbst belegt, sonst "". None = nicht lesbar.
+
+    MP3/AIFF/WAV/FLAC: Kaufvermerk des Shops im Kommentar (_SHOP_COMMENTS), gelesen aus allen
+    Kommentarfeldern: Mixed In Key ueberschreibt nur das sichtbare, die ID3v1-Kopie bleibt.
+    Fehlt er dort, bei MP3/AIFF/WAV die unsichtbaren Frames (_shop_from_frames()), bei FLAC
+    nur Volumos Link: Dateien der anderen Shops lagen nicht zum Pruefen vor.
+    MP4: nur "iTunes". Ein Kaufvermerk dort stammt aus einer Umwandlung, also kein Original.
+    Apple schreibt in Dateien aus dem iTunes Store das Kaeuferkonto (apID), in manche
+    aeltere nur Kaufdatum (purd) und Katalognummer (cnID). Wer gekauft hat, ist egal
+    (Nutzervorgabe): Konto und Name werden weder gespeichert noch ausgegeben."""
+    suffix = Path(path).suffix.lower()
+    try:
+        if suffix in _MP4_SUFFIXES:
+            from mutagen.mp4 import MP4
+            tags = MP4(path).tags or {}
+            return "iTunes" if any(tags.get("apID") or ()) or ("purd" in tags and "cnID" in tags) else ""
+        if suffix in _ID3_LIKE_SUFFIXES:
+            id3 = _id3_tags(path, suffix)[0]
+            texts = [str(f) for f in id3.getall("COMM")]
+            return next(filter(None, map(shop_from_comment, texts)), "") or _shop_from_frames(id3)
+        elif suffix in _FLAC_SUFFIXES:
+            from mutagen.flac import FLAC
+            audio = FLAC(path)
+            texts = [*(audio.get("comment") or []), *(audio.get("description") or [])]
+            # Volumos Track-Link heisst hier WWWAUDIOFILE (in ID3: WOAF).
+            if any(map(_VOLUMO_TRACK.match, audio.get("wwwaudiofile") or [])):
+                texts.append("purchased at volumo")
+        else:
+            return ""
+    except Exception:                                  # noqa: BLE001
+        return None
+    return next(filter(None, map(shop_from_comment, texts)), "")
 
 
 def read_compilation(path: str) -> int:
@@ -812,9 +931,8 @@ def cover_fingerprint(data: bytes) -> str:
     Format und Vergleich siehe coverhash.py. '' bei unlesbarem Bild oder
     fehlendem Pillow."""
     try:
-        import io
         from PIL import Image
-        im = Image.open(io.BytesIO(data))
+        im = open_image(data)
         im.draft("RGB", (64, 64))        # JPEG: verkleinert schon beim Dekodieren
         return im.convert("RGB").resize((8, 8), Image.BOX).tobytes().hex()
     except Exception:                                  # noqa: BLE001

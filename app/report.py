@@ -13,6 +13,7 @@ import hashlib
 import itertools
 import json
 import marshal
+import math
 import os
 import re
 import time
@@ -84,7 +85,8 @@ def iter_payload(rows, cfg: dict, ignored: set[str] | None = None,
     ignored = ignored or set()
     corrected = corrected or set()
     rekordbox = rekordbox or set()
-    music_added = music_added or {}
+    # Kein 'or {}': eine leere MusicAdded traegt trotzdem Daten (own).
+    music_added = {} if music_added is None else music_added
     dup_dismissed = dup_dismissed or set()
     genremood = genremood or {}
     rows = list(rows)
@@ -110,9 +112,23 @@ def _row_rules(cfg: dict) -> tuple[float, frozenset]:
 
 def _row_marks(path: str, ignored, corrected, dup_dismissed, rekordbox, music_added) -> tuple:
     return (int(path in ignored), int(path in corrected), int(path in dup_dismissed),
-            int(path in rekordbox), int(path in music_added), int(music_added.get(path) or 0),
+            int(path in rekordbox), int(path in music_added),
+            int(music_added.get(path) or getattr(music_added, "own", {}).get(path) or 0),
             # Geloeschte Dateien bleiben in der Datenbank, bis aufgeraeumt wird.
             0 if os.path.isfile(path) else 1)
+
+
+_VERDICTS = frozenset(classify_mod.VERDICT_ORDER)
+
+
+def _num(value) -> float:
+    """Endliche Zahl aus einer DB-Spalte, sonst 0. SQLite prueft keine Typen, und eine
+    einzige Zeile mit inf oder Text (fremdes Backup) legte die ganze Oberflaeche lahm."""
+    try:
+        value = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return value if math.isfinite(value) else 0.0
 
 
 def _compact(r, gm: dict, marks: tuple, min_p: float, off_codes) -> dict:
@@ -145,35 +161,35 @@ def _compact(r, gm: dict, marks: tuple, min_p: float, off_codes) -> dict:
         "rx": r["remixer"] or "",
         "lb": r["label"] or "",
         "ge": r["genre"] or "",
-        "yr": int(r["year"] or 0),
-        "bp": round(r["bpm"] or 0.0, 1),
+        "yr": int(_num(r["year"])),
+        "bp": round(_num(r["bpm"]), 1),
         "ky": r["key"] or "",
         "kr": r["key_raw"] or "",
         "cm": r["comment"] or "",
-        "tn": int(r["track_no"] or 0),
-        "tt": int(r["track_total"] or 0),
-        "cv": int(r["has_cover"] or 0),
+        "tn": int(_num(r["track_no"])),
+        "tt": int(_num(r["track_total"])),
+        "cv": int(_num(r["has_cover"])),
         "ch": coverhash_mod.canonical(r["cover_hash"]),
         "cc": coverhash_mod.placeholder(r["cover_hash"]),
-        "cl": int(r["compilation"] or 0),
-        "v": r["verdict"] or classify_mod.VERDICT_UNKNOWN,
+        "cl": int(_num(r["compilation"])),
+        "v": r["verdict"] if r["verdict"] in _VERDICTS else classify_mod.VERDICT_UNKNOWN,
         "fam": r["codec_family"] or "lossy_mp3",
         "cd": r["codec"] or "",
-        "kb": r["declared_kbps"] or 0,
-        "mk": r["measured_kbps"] or 0,
-        "co": round((r["cutoff_hz"] or 0) / 1000.0, 2),
-        "st": round(r["steepness_db"] or 0.0, 1),
-        "bw": int(r["is_brickwall"] or 0),
-        "cf": round(r["confidence"] or 0.0, 2),
-        "du": int(r["duration_s"] or 0),
-        "sr": r["sample_rate"] or 44100,
+        "kb": int(_num(r["declared_kbps"])),
+        "mk": int(_num(r["measured_kbps"])),
+        "co": round(_num(r["cutoff_hz"]) / 1000.0, 2),
+        "st": round(_num(r["steepness_db"]), 1),
+        "bw": int(_num(r["is_brickwall"])),
+        "cf": round(_num(r["confidence"]), 2),
+        "du": int(_num(r["duration_s"])),
+        "sr": int(_num(r["sample_rate"])) or 44100,
         "mo": r["bitrate_mode"] or "",
         "en": r["encoder"] or "",
-        "lp": round((r["lame_lowpass_hz"] or 0) / 1000.0, 1),
-        "lu": round(r["integrated_lufs"] or 0.0, 1),
-        "tp": round(r["true_peak_dbtp"] or 0.0, 1),
-        "lra": round(r["lra_lu"] or 0.0, 1),
-        "sz": int(r["size"] or 0),
+        "lp": round(_num(r["lame_lowpass_hz"]) / 1000.0, 1),
+        "lu": round(_num(r["integrated_lufs"]), 1),
+        "tp": round(_num(r["true_peak_dbtp"]), 1),
+        "lra": round(_num(r["lra_lu"]), 1),
+        "sz": int(_num(r["size"])),
         "hs": (r["file_hash"] or "")[:16],
         # Beide Kennungen dienen dem Client nur zum Vergleich auf Gleichheit
         # (Duplikate) und sind deshalb auf 16 Hex-Zeichen = 64 Bit gekuerzt.
@@ -188,7 +204,7 @@ def _compact(r, gm: dict, marks: tuple, min_p: float, off_codes) -> dict:
         "rb": marks[3],
         "im": marks[4],
         "da": marks[5],
-        "mt": int(r["mtime"] or 0),
+        "mt": int(_num(r["mtime"])),
         # Genre-Vorschlaege [[Stil, Prozent], ...] (hoechstens 5),
         # Energie 1..10 (0 = nicht analysiert), Stimmungen {Name: 0..1}.
         "gs": [[g, round(p * 100)] for g, p in (gm.get("g") or [])[:5]
@@ -253,6 +269,13 @@ def _baked_rows(rows: list, cfg: dict, ignored, corrected, rekordbox, music_adde
     _baked, _baked_rules = fresh, rules
 
 
+def _cell(text) -> str:
+    """Text fuer die CSV. Tabellenprogramme fuehren Zellen, die mit diesen Zeichen
+    beginnen, als Formel aus -- ein Titel aus einer fremden Datei koennte das nutzen."""
+    text = str(text or "")
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
 def build_csv(rows, cfg: dict, hidden: set[str] | None = None) -> Path:
     path = cfgmod.resolve(cfg["csv_path"])
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -279,13 +302,13 @@ def build_csv(rows, cfg: dict, hidden: set[str] | None = None) -> Path:
                 f"{r['steepness_db'] or 0:.1f}".replace(".", ","),
                 "ja" if r["is_brickwall"] else "nein",
                 f"{(r['lame_lowpass_hz'] or 0)/1000:.1f}".replace(".", ",") if r["lame_lowpass_hz"] else "",
-                r["encoder"] or "",
+                _cell(r["encoder"]),
                 f"{r['integrated_lufs']:.1f}".replace(".", ",") if r["integrated_lufs"] else "",
                 f"{r['true_peak_dbtp']:.1f}".replace(".", ",") if r["integrated_lufs"] else "",
                 f"{r['lra_lu']:.1f}".replace(".", ",") if r["integrated_lufs"] else "",
                 int(r["duration_s"] or 0),
                 f"{(r['size'] or 0)/1048576:.1f}".replace(".", ","),
-                r["artist"] or "", r["title"] or "", r["album"] or "",
+                _cell(r["artist"]), _cell(r["title"]), _cell(r["album"]),
                 r["path"], reasons,
             ])
     return path
@@ -303,7 +326,10 @@ def build_m3u(rows, cfg: dict, hidden: set[str] | None = None) -> Path:
         fh.write("# Auffällige Dateien aus TrackTab — "
                  "zum Gegenhoeren, nicht zum blinden Loeschen.\n")
         for r in flagged:
+            if re.search(r"[\r\n]", r["path"]):
+                continue                 # in M3U nicht darstellbar: die Zeile zerfiele in zwei Pfade
             label = " — ".join(x for x in (r["artist"], r["title"]) if x) or Path(r["path"]).stem
+            label = re.sub(r"[\x00-\x1f\x7f\x85\u2028\u2029]+", " ", label)
             fh.write(f"#EXTINF:{int(r['duration_s'] or 0)},{label}\n{r['path']}\n")
     return path
 
@@ -383,7 +409,7 @@ def build_html(rows, cfg: dict, ignored: set[str] | None = None,
         fh.write(middle)
         fh.write(b'{"r":[')
         baked = _baked_rows(rows, cfg, ignored or set(), corrected or set(), rekordbox or set(),
-                            music_added or {}, dup_dismissed or set(), genremood_raw or {})
+                            {} if music_added is None else music_added, dup_dismissed or set(), genremood_raw or {})
         sep = ""
         for batch in itertools.batched(baked, 500):
             fh.write((sep + ",\n".join(batch)).encode("utf-8"))

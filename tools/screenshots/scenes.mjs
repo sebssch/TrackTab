@@ -32,6 +32,14 @@ const rbStats = mock('/api/stats', `async real => { const d = await real(); cons
     o.rekordbox_top_genres = ['House', 'Tech House', 'Trance'].map((g, i) => ({ genre: g, plays: 40 - i * 9 })); }
     Object.values(o).forEach(walk); } }; walk(d); return d; }`);
 
+// Zustand nach dem einfachen Start (Schnellstart Teil 1): aufgenommen, aber nichts gemessen,
+// Spalten in der Vorgabe-Reihenfolge (auch wenn die Demo aeltere gespeichert hat). Nur in der Seite, der Server bleibt unveraendert.
+const light = `DATA.forEach(r => Object.assign(r, { v: 'UNKLAR', co: 0, mk: 0, cf: 0, st: 0, lu: 0, tp: 0, lra: 0, bw: 0, sp: [] }));
+  COLUMN_VIEWS.filter(v => v.id === 'cv_std_edit').forEach(v => { v.order = [...DEFAULT_COL_ORDER]; v.hidden = ['ta', 'mt', 'pu', ...PLAY_COLUMNS]; v.widths = {}; });
+  lastColumnStoreKey = columnStoreKey(); renderHead(); state.sort = 't'; state.dir = 1; syncSortHeaders(); recomputeAllSmart(); updateCards(); render(); await wait(700);`;
+const newPlan = `${mock('/api/new-files/plan', `() => ({ ok: true, paths: Array.from({ length: 51 }, (_, i) => '/Users/Shared/TrackTabDemo/Music/' + i + '.mp3'),
+  steps: { measure: true, loudness: true, bpmkey: true, genremood: true, music: false, rekordbox: false }, workers: 8, media_root: null, outside_media: [], scan_running: false })`)}`;
+
 export default [
   { name: 'vorbereiten-spalten', prepare: true, run: `
       const show = { edit: ['v','co','kb','cv','ta','bp','ky','ge'], player: ['cv','ta','al','ge','yr','du','da'] };
@@ -67,7 +75,7 @@ export default [
   { name: '023-merklisten-feature', run: check(1) },
   { name: '026-auffaeligkeiten', run: view('tag_issues') },
   { name: '027-genre', run: view('grp:genre') },
-  { name: '028-album-clean-up-vorschlaege', run: `${view('grp:album')} [...document.querySelectorAll('button')].find(b => b.textContent.trim().startsWith('Vorschläge'))?.click(); await wait(900);` },
+  { name: '028-album-clean-up-vorschlaege', run: `${view('grp:album')} [...document.querySelectorAll('button')].find(b => b.textContent.trim().startsWith(t('genres.merge_toggle_label')))?.click(); await wait(900);` },
   { name: '030-dj-ansicht-ramp', height: 1100, run: `${dj} djSeek(DJ, DJ.dur * 0.36); djSide: $('[data-dj=mode][data-mode=grid]')?.click(); await wait(1500);` },
   { name: '031-dj-ansicht', height: 1100, run: `${dj} djSeek(DJ, DJ.dur * 0.3); $('[data-dj=mode][data-mode=phrases]')?.click(); await wait(1500);` },
   { name: '036-playlist-builder', run: `${view('gen:demo-gen')} $('.gentools button').click(); await wait(2500); window.scrollTo(0, 0);`, height: 1000 },
@@ -76,9 +84,10 @@ export default [
   // ── Fenster ──
   { name: '006-metadaten-edit', run: `${mock('/api/lookup', `() => ({ ok: true, results: [
         ['iTunes', 'Transitions', 'House', 2026], ['Deezer', 'Transitions EP', 'House', 2026], ['MusicBrainz', 'Night Drive', 'Electronic', 2025]]
-        .map(([source, album, genre, year], i) => ({ source, album, genre, year, artist: 'Sunday Voltage', title: 'Crossfade City', label: i === 1 ? 'Harbor Records' : '', bpm: 0, cover: '' })) })`)}
-      const r = ${rec(TRACK)}; r.rt = 4; openTagsPopup(r); await wait(1200);
-      [...document.querySelectorAll('#tagsOverlay button')].find(b => b.textContent.trim() === 'Suchen')?.click(); await wait(900);`, ...box('tagsOverlay'), height: 1100, wait: 1500 },
+        .map(([source, album, genre, year], i) => ({ source, album, genre, year, artist: 'Sunday Voltage', title: 'Crossfade City', label: i === 1 ? 'Harbor Records' : '', bpm: 0, cover: COVERS[i] || '' })) })`)}
+      const COVERS = DATA.filter(x => x.cv).slice(3, 5).map(x => coverUrl(x.p));
+      const r = ${rec(TRACK)}; Object.assign(r, { rt: 4, pr: 7, lh: new Date(2026, 11, 12, 12) / 1000, pt: r.pt || 3, pl: r.pl || new Date(2026, 11, 27, 12) / 1000 }); openTagsPopup(r); await wait(1200);
+      [...document.querySelectorAll('#tagsOverlay button')].find(b => b.textContent.trim() === t('lookup.search_button'))?.click(); await wait(900);`, ...box('tagsOverlay'), height: 1100, wait: 1500 },
   { name: '007-playlist-smart-regeln', run: `openRulesDialog(PLAYLISTS.find(n => n.id === 'demo-smart'));`, ...box('rulesOverlay') },
   { name: '008-scan-bibliothek', run: `openScanDialog('update'); await wait(1200);`, ...box('scanOptionsOverlay') },
   { name: '011-konverter', run: `openConvertPopup([${rec('.aiff')}]);`, ...box('convertOverlay') },
@@ -104,8 +113,21 @@ export default [
   { name: '047-settings-kommentar', run: settings('files'), ...box('settingsOverlay'), height: 1100 },
   { name: '048-settings-ersetzungsregeln', run: settings('titles'), ...box('settingsOverlay'), height: 1100 },
   { name: '049-settings-backup', run: settings('data'), ...box('settingsOverlay'), height: 1100 },
-  { name: 'quickstart/02-1-quick-start-bibliothek-ordner', run: settings('library'), ...box('settingsOverlay') },
+  // Die Demo hat die Ordner-Ueberwachung aus; der Schnellstart zeigt den Werkszustand (an).
+  { name: 'quickstart/02-1-quick-start-bibliothek-ordner', run: `${settings('library')}
+      $('#settingsOverlay [data-key="watch_library"]').checked = true;
+      document.querySelectorAll('#settingsOverlay .chg').forEach(e => e.remove()); await wait(300);`, ...box('settingsOverlay') },
   { name: 'quickstart/02-2-quick-start-externe-programme', run: settings('music'), ...box('settingsOverlay') },
+  { name: 'quickstart/03-1-quick-start-neue-dateien', run: `${mock('/api/new-files', `() => ({ ok: true, count: 51, waiting: 0, reconciling: false, paths: ['/Users/Shared/TrackTabDemo/Music/1.mp3'] })`)}
+      ${light} DATA.length = 0; recomputeAllSmart(); updateCards(); render(); await pollNewFiles(); await wait(600);
+      // Baum wie bei einer frischen Installation: keine eigenen Listen, keine Verbindungen, alles auf 0.
+      document.querySelectorAll('#tree [data-id^="node:demo-"], #tree [data-id="root:music"], #tree [data-id="root:rekordbox"], #tree .tsep').forEach(e => e.remove());
+      document.querySelectorAll('#tree .treenode > span').forEach(e => { if (/^[\\d.]+$/.test(e.textContent.trim())) e.textContent = '0'; });` },
+  { name: 'quickstart/03-2-quick-start-aufnehmen', run: `${newPlan} openScanDialog('new'); await wait(1500);
+      document.querySelectorAll('#scanBody input[data-scanopt]:not(:disabled)').forEach(i => { if (i.checked) i.click(); }); await wait(300);`, ...box('scanOptionsOverlay') },
+  { name: 'quickstart/04-quick-start-dateien', run: light },
+  { name: 'quickstart/05-1-quick-start-playlist-auswahl', run: `${light} ${check(3)}` },
+  { name: 'quickstart/05-2-quick-start-playlist', run: `${light} ${view('pl:demo-warm')}` },
   { name: 'quickstart/03-quick-start-analyse', run: settings('quality'), ...box('settingsOverlay') },
 
   // ── Einzelpruefung und Zugriff ──
@@ -130,7 +152,7 @@ export default [
       const i = l.parentElement.querySelector('input'); i.focus(); i.click(); await wait(900);`, ...box('tagsOverlay'), height: 1100 },
   { name: '038-stem-generieren', run: `openStemsDialog(${rec('Ocean Lights')}); await wait(900);`, ...box('stemsOverlay') },
   { name: '039-stem-speichern', run: `openStemsDialog(${rec('Ocean Lights')}); await wait(900);
-      [...document.querySelectorAll('#stemsOverlay button')].find(b => b.textContent.trim() === 'Stems generieren').click();
+      [...document.querySelectorAll('#stemsOverlay button')].find(b => b.textContent.trim() === t('stems.start')).click();
       for (let n = 0; n < 240 && !document.querySelector('#stemsOverlay [data-play]'); n++) await wait(1000); await wait(3000);`, ...box('stemsOverlay'), height: 1000 },
 
   // ── Abgleiche, Vormerkungen, Umbenennen, Auto-Cue-Vorschau, neue Dateien ──
@@ -174,6 +196,17 @@ export default [
       await openRbSmartDialog({ id: '12', name: 'House Favoriten' }); await wait(900);`, ...box('rulesOverlay') },
   { name: '060-backup-nachfrage', run: `fbAsk({ plan: 'demo', name: 'Externe Platte', seconds: 300,
       last_ok: Date.now() / 1000 - 7 * 86400, last_secs: 420 }); await wait(400);`, ...box('backupAskOverlay') },
+  { name: '062-backup-plaene', run: `${mock('/api/fullbackup/status', `async real => { const day = 86400, gb = 1e9, sunday = new Date();
+        sunday.setDate(sunday.getDate() - (sunday.getDay() || 7)); sunday.setHours(18, 4, 0, 0); const last = sunday / 1000;
+        const en = LANG.startsWith('en'), folder = '/Volumes/' + (en ? 'Music backup' : 'Musik-Backup');
+        const set = (age, music) => ({ name: 's' + age, created: last - age * day, complete: true, parts: { tracktab: { ok: true, size: 0.21 * gb },
+          rekordbox: { ok: true, size: 1.4 * gb }, music: { ok: true, bytes: music * gb } } });
+        const run = (age, copied, secs) => ({ ts: last - age * day, result: 'complete', copied, kept: 8412 - copied, secs, times: 1 });
+        return { ...await real(), ask: null, has_rekordbox: true, plans: [{ id: 'demo', name: en ? 'External drive' : 'Externe Platte', folder,
+          interval: 'weekly', weekday: 6, time: '18:00', keep: 3, rekordbox: true, music: true, last_ok: last, last_secs: 420,
+          last_error: null, due: false, next_due: last - 240 + 7 * day, target: { state: 'ok', folder, free: 812 * gb },
+          history: [run(0, 38, 420), run(7, 112, 660), run(14, 64, 540)], sets: [set(0, 96.4), set(7, 95.9), set(14, 94.8)] }] }; }`)}
+      ${settings('data')}`, clip: '[data-sg]:has(#fbPlans)', pad: 8, height: 1400 },
   { name: '061-settings-shops', run: `${settings('tools')} $('[data-sg=shops] .sethead').click(); await wait(500);
       $('[data-sg=shops]').scrollIntoView(); await wait(400);`, ...box('settingsOverlay'), height: 1100 },
 

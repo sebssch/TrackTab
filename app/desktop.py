@@ -12,8 +12,10 @@ Unterschiede zum Betrieb aus dem Quellbaum:
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -115,6 +117,10 @@ def _esc(text: str) -> str:
     return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+class OutdatedInstance(Exception):
+    """Auf dem Port antwortet ein TrackTab, das sich nicht ausweisen kann."""
+
+
 def _existing_instance(first: int = _FIRST_PORT) -> int | None:
     """
     Sucht eine bereits laufende Instanz und liefert deren Port.
@@ -127,23 +133,31 @@ def _existing_instance(first: int = _FIRST_PORT) -> int | None:
 
     Es zaehlt nur eine Instanz auf dem eigenen Datenordner. Laeuft dort das
     TrackTab eines anderen Benutzerkontos, bekommt dieses hier den naechsten
-    freien Port. Fassungen bis 2.4.0 nennen kein Kennzeichen und gelten weiter
-    als eigene, sonst liefen nach einem Update zwei Server auf einer Datenbank.
+    freien Port. Der Beweis zaehlt (access.ping_proof()), nicht das Kennzeichen. Fehlt er,
+    laeuft dort eine Fassung bis 2.6.0 oder ein fremdes Programm: OutdatedInstance, sonst
+    liefen nach einem Update zwei Server auf einer Datenbank.
 
     Auf 127.0.0.1 antwortet ein geschlossener Port sofort mit "refused" --
     die Schleife kostet daher praktisch keine Zeit.
     """
+    from . import access
+    nonce = secrets.token_hex(16)
+    outdated = None
     for port in range(first, first + _PORT_TRIES):
         try:
             with urllib.request.urlopen(
-                    f"http://127.0.0.1:{port}/api/ping", timeout=1.0) as res:
+                    f"http://127.0.0.1:{port}/api/ping?n={nonce}", timeout=1.0) as res:
                 data = json.loads(res.read(4096).decode("utf-8"))
         except (OSError, urllib.error.URLError, ValueError):
             continue
         if isinstance(data, dict) and data.get("ok"):
-            from . import access
-            if data.get("instance") in (None, access.instance_id()):
+            if hmac.compare_digest(str(data.get("proof") or "").encode("utf-8"),
+                                   access.ping_proof(nonce, port).encode("ascii")):
                 return port
+            if data.get("instance") in (None, access.instance_id()):
+                outdated = port
+    if outdated is not None:
+        raise OutdatedInstance(outdated)
     return None
 
 
@@ -184,7 +198,12 @@ def main() -> int:
     # (ffmpeg-Pruefung, Report anlegen, Port suchen) ueberfluessig -- dann
     # nur die vorhandene Oberflaeche wieder nach vorn holen.
     first_port = _default_first_port()
-    running = _existing_instance(first_port)
+    try:
+        running = _existing_instance(first_port)
+    except OutdatedInstance as exc:
+        dialog("TrackTab läuft schon, wahrscheinlich in einer älteren Fassung "
+               f"(127.0.0.1:{exc}).\n\nBitte beende es zuerst und starte TrackTab dann neu.")
+        return 1
     if running is not None:
         if os.environ.get("MP3QC_NO_BROWSER", "") != "1":
             url = f"http://127.0.0.1:{running}/tracktab.html"

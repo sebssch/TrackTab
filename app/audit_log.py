@@ -41,7 +41,7 @@ def log(action: str, path: str, detail: str = "", cfg: dict | None = None) -> No
         with _LOCK:
             with open(log_dir(cfg) / time.strftime(_NAME_FMT), "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except OSError:
+    except (OSError, UnicodeEncodeError):        # Pfad mit ungueltigen Bytes (lone surrogate)
         pass
 
 
@@ -85,6 +85,37 @@ def move_chain(cfg: dict | None = None) -> dict[str, str]:
             if old and new and old != new:
                 out[unicodedata.normalize("NFC", old)] = unicodedata.normalize("NFC", new)
     return out
+
+
+# Dateien, die TrackTab selbst kodiert hat: kein Original mehr, also keine Herkunft.
+NOT_ORIGINAL = ("reencode", "convert", "stems")
+
+
+def reencoded_paths(cfg: dict | None = None, actions: tuple[str, ...] = ("reencode",)) -> set[str]:
+    """Heutige Pfade (NFC) aller Dateien, deren Bitrate TrackTab je korrigiert hat.
+    Mit actions=NOT_ORIGINAL auch die Ergebnisse von "Format konvertieren" und Stems."""
+    import unicodedata
+    found: set[str] = set()
+    try:
+        files = sorted(log_dir(cfg).glob("*.json"))
+    except OSError:
+        return found
+    for f in files:
+        try:
+            lines = f.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if not any(f'"{a}"' in line for a in actions):
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if entry.get("action") in actions and entry.get("path"):
+                found.add(unicodedata.normalize("NFC", str(entry["path"])))
+    chain = move_chain(cfg) if found else {}
+    return found | {resolve_move(chain, p) for p in found}
 
 
 def resolve_move(chain: dict[str, str], path: str) -> str:

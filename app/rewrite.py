@@ -25,6 +25,7 @@ from mutagen.mp4 import MP4
 from . import analyzer
 from . import media
 from . import probe as probe_mod
+from . import safewrite
 from . import tags as tags_mod
 
 _ENCODE_TIMEOUT_S = 600
@@ -64,6 +65,7 @@ def rewrite_bitrate(path: str, target_kbps: int, cfg: dict) -> dict:
 
     original_tags = _load_tags(src)
     _strip_junk_comment(original_tags)
+    _strip_store_data(original_tags)
 
     tmp = src.with_name(f".{src.stem}.aqc-{uuid.uuid4().hex[:8]}{src.suffix}")
     try:
@@ -82,12 +84,18 @@ def rewrite_bitrate(path: str, target_kbps: int, cfg: dict) -> dict:
 
         # Ab hier ist die neue Datei geprueft — erst jetzt wird das Original beruehrt.
         media.move_to_trash(str(src))
-        os.replace(str(tmp), str(src))
+        try:
+            safewrite.move_new(tmp, src)
+        except OSError as exc:
+            from .convert import _rescued
+            raise RewriteError(_rescued(tmp, src, exc)) from exc
     finally:
         _cleanup(tmp)
 
     st = os.stat(src)
-    return analyzer.analyse_file((str(src), st.st_size, st.st_mtime, cfg))
+    row = analyzer.analyse_file((str(src), st.st_size, st.st_mtime, cfg))
+    row["file_origin"] = ""          # der Kaufvermerk im Kommentar gilt nur fuers Original
+    return row
 
 
 def _load_tags(src: Path):
@@ -128,6 +136,24 @@ def _strip_junk_comment(tags_obj) -> None:
                 del tags_obj.tags["\xa9cmt"]
     except Exception:                                  # noqa: BLE001
         pass
+
+
+# Kaeuferkonto, Name und Kaufdatum aus dem iTunes Store (tags.read_origin()).
+_STORE_ATOMS = ("apID", "ownr", "purd")
+# Amazons Kennung (PRIV). Andere PRIV-Frames (Cue-Punkte) bleiben.
+_AMAZON_OWNER = "www.amazon.com"
+
+
+def _strip_store_data(tags_obj) -> None:
+    """Kaufdaten nicht auf die neu kodierte Datei uebernehmen: sie ist kein Original
+    mehr und soll nicht als solches erkannt werden (Nutzervorgabe)."""
+    if isinstance(tags_obj, MP4) and tags_obj.tags is not None:
+        for atom in _STORE_ATOMS:
+            tags_obj.tags.pop(atom, None)
+    elif isinstance(tags_obj, ID3):
+        for frame in tags_obj.getall("PRIV"):
+            if frame.owner.lower() == _AMAZON_OWNER:
+                del tags_obj[frame.HashKey]
 
 
 def _encode(src: Path, dst: Path, kbps: int, codec: str = "libmp3lame") -> None:

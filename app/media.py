@@ -313,7 +313,7 @@ _WAVE_RATE = 8000
 
 
 # Reservierter Adressraum je Dekodierung; belegt wird nur, was ffmpeg liefert.
-_PCM_RESERVE = 8 << 30                 # 8 GB = 27 Stunden bei 22050 Hz
+_PCM_RESERVE = 4 << 30                 # 4 GB = 13 Stunden bei 22050 Hz
 
 
 def pipe_pcm(cmd: list, timeout: float) -> np.ndarray:
@@ -738,7 +738,7 @@ def choose_audio_files_or_folders(prompt: str = "Tracks oder Ordner wählen",
     """
     types = [e.lstrip(".") for e in (extensions or []) if e.lstrip(".")]
     result = subprocess.run(["osascript", "-l", "JavaScript", "-e", _OPEN_PANEL_JS,
-                             prompt, *types], capture_output=True, timeout=300)
+                             "--", prompt, *types], capture_output=True, timeout=300)
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", "replace")
         raise RuntimeError(stderr.strip()[:200] or "Dateiauswahl fehlgeschlagen")
@@ -764,7 +764,7 @@ def choose_folders(prompt: str = "Ordner wählen") -> list[str] | None:
         '  return thePaths as text\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, prompt],
+    result = subprocess.run(["osascript", "-e", script, "--", prompt],
                             capture_output=True, timeout=300)
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", "replace")
@@ -793,7 +793,7 @@ def choose_single_file(prompt: str, default_dir: str | None = None) -> str | Non
         '  return POSIX path of theFile\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, prompt, default_dir or ""],
+    result = subprocess.run(["osascript", "-e", script, "--", prompt, default_dir or ""],
                             capture_output=True, timeout=300)
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", "replace")
@@ -822,7 +822,7 @@ def choose_save_path(prompt: str, default_name: str, default_dir: str | None = N
         '  return POSIX path of theFile\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, prompt, default_name, default_dir or ""],
+    result = subprocess.run(["osascript", "-e", script, "--", prompt, default_name, default_dir or ""],
                             capture_output=True, timeout=300)
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", "replace")
@@ -953,7 +953,7 @@ def move_to_trash(path: str) -> None:
         '  tell application "Finder" to delete p\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, str(path)],
+    result = subprocess.run(["osascript", "-e", script, "--", str(path)],
                             capture_output=True, timeout=60)
     if result.returncode != 0:
         raise RuntimeError(
@@ -1071,7 +1071,7 @@ def open_in_music(path: str) -> str:
         '  end tell\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, str(path)],
+    result = subprocess.run(["osascript", "-e", script, "--", str(path)],
                             capture_output=True, timeout=30)
     if result.returncode != 0:
         raise MediaToolMissing(
@@ -1081,26 +1081,38 @@ def open_in_music(path: str) -> str:
 
 
 def add_to_music_library(paths: list[str]) -> list[str]:
+    """Wie music_add(), fuer Aufrufer mit einer einzelnen Datei: liefert nur die Orte
+    und wirft MediaToolMissing, wenn Music.app eine Datei nicht angenommen hat."""
+    results = music_add(paths)
+    for _, error in results:
+        if error:
+            raise MediaToolMissing(error)
+    return [location for location, _ in results]
+
+
+def music_add(paths: list[str]) -> list[tuple[str, str]]:
     """
     Importiert Dateien richtig in die Music.app-Bibliothek (AppleScript
     'add', nicht 'open' -- 'open' spielt nur ab/reveal't wie open_in_music()
-    oben, importiert aber nicht dauerhaft). Liefert je Datei den POSIX-Pfad,
-    den Music.app dem importierten Track zuweist ('location'-Eigenschaft).
+    oben, importiert aber nicht dauerhaft). Liefert je Datei, positionsgleich,
+    (POSIX-Pfad laut 'location', Fehlertext). Jede Datei ist fuer sich
+    abgesichert: lehnt Music.app eine ab, kommen die uebrigen trotzdem an.
 
     Steht in Music.app unter Einstellungen -> Dateien 'Dateien beim
     Hinzufuegen zur Mediathek in den Musik-Media-Ordner kopieren' auf AN (der
     Normalfall, und vom Code nicht setzbar), legt Music.app eine Kopie in
     seinem Medienordner an und benennt sie nach den Tags -- der Track der
     Bibliothek ist ab dann diese Kopie, nicht mehr die uebergebene Datei.
-    'location' ist genau dieser neue Ort; server._post_add_to_library()
-    schreibt die DB-Zeile darauf um. Das Original bleibt liegen (kopiert,
-    nicht verschoben).
+    Liegt die Datei schon lose im Medienordner, wird sie verschoben statt
+    kopiert. Was davon eingetreten ist, sagt placement.outcome().
 
-    Liefert je Datei den 'location'-Pfad, oder einen leeren String, wenn
-    Music.app dafuer keinen lokalen Pfad hat ('location' ist 'missing value',
-    z.B. bei einem nur ueber Apple-Music-Abgleich verknuepften Track). Der
-    Import selbst (der 'add'-Befehl) gelingt in dem Fall trotzdem.
+    Der Pfad ist leer ohne Fehler, wenn Music.app dafuer keinen lokalen Pfad
+    hat ('location' ist 'missing value', z.B. bei einem nur ueber
+    Apple-Music-Abgleich verknuepften Track). Der Import selbst (der
+    'add'-Befehl) ist in dem Fall trotzdem gelungen.
     """
+    if not paths:
+        return []
     # ZWEI Koerzierungen muessen ausserhalb von 'tell application "Music"'
     # stehen, beide aus demselben Grund: innerhalb des tell-Blocks wird eine
     # Koerzierung als Apple-Event an Music.app geschickt, und Music.app kann
@@ -1109,74 +1121,87 @@ def add_to_music_library(paths: list[str]) -> list[str]:
     #   2. 'POSIX path of <location>' -> sonst Fehler -1728, an echtem
     #      Material bestaetigt: "POSIX path of location of file track id ...
     #      kann nicht gelesen werden". Das traf JEDEN Track, nicht nur
-    #      Cloud-Tracks ohne lokale Datei -- der frueher hier vermutete
-    #      Zusammenhang mit Apple-Music-Abgleich war falsch. Weil der Fehler
-    #      im 'try' verschwand und als leerer Pfad zurueckkam, blieb die
-    #      Pfadkorrektur in _post_add_to_library() wirkungslos und die
-    #      DB-Zeile zeigte weiter auf die Quelldatei.
+    #      Cloud-Tracks ohne lokale Datei.
     # Deshalb holt der tell-Block nur noch die 'location' selbst (ein
     # Datei-Objekt) und die Umwandlung in einen POSIX-Pfad passiert draussen.
     #
     # Ausserdem in zwei Durchgaengen: erst alle Dateien hinzufuegen, dann die
     # Orte lesen. Music.app kopiert beim Import in seinen Medienordner, und
     # gelesen werden soll der Ort NACH dem Kopieren.
+    #
+    # Trenner sind Steuerzeichen (31 zwischen Pfad und Fehler, 30 zwischen den
+    # Dateien): Fehlertexte koennen Zeilenumbrueche enthalten, und die
+    # Zuordnung zu den Pfaden laeuft allein ueber die Position.
     script = (
         'on run argv\n'
-        '  set theAliases to {}\n'
-        '  repeat with p in argv\n'
-        '    set end of theAliases to (POSIX file p) as alias\n'
-        '  end repeat\n'
+        '  set us to character id 31\n'
         '  set theTracks to {}\n'
-        '  tell application "Music"\n'
-        '    repeat with a in theAliases\n'
-        '      set end of theTracks to (add a)\n'
-        '    end repeat\n'
-        '  end tell\n'
-        '  set theLocations to {}\n'
-        '  repeat with t in theTracks\n'
-        '    set theLoc to missing value\n'
-        '    tell application "Music"\n'
-        '      try\n'
-        '        set theLoc to location of t\n'
-        '      on error\n'
-        '        set theLoc to missing value\n'
-        '      end try\n'
-        '    end tell\n'
-        '    if theLoc is missing value then\n'
-        '      set end of theLocations to ""\n'
-        '    else\n'
-        '      try\n'
-        '        set end of theLocations to POSIX path of theLoc\n'
-        '      on error\n'
-        '        set end of theLocations to ""\n'
-        '      end try\n'
-        '    end if\n'
+        '  set theErrors to {}\n'
+        '  repeat with p in argv\n'
+        '    set theTrack to missing value\n'
+        '    set theError to ""\n'
+        '    try\n'
+        '      set a to (POSIX file p) as alias\n'
+        '      tell application "Music" to set theTrack to (add a)\n'
+        '    on error msg number n\n'
+        '      if n is -1712 then return "timeout"\n'
+        '      set theError to msg\n'
+        '      if theError is "" then set theError to "?"\n'
+        '    end try\n'
+        '    if theTrack is missing value and theError is "" then set theError to "?"\n'
+        '    set end of theTracks to theTrack\n'
+        '    set end of theErrors to theError\n'
         '  end repeat\n'
-        '  set AppleScript\'s text item delimiters to linefeed\n'
-        '  return theLocations as text\n'
+        '  set out to {}\n'
+        '  repeat with i from 1 to count of theErrors\n'
+        '    set thePath to ""\n'
+        '    if item i of theErrors is "" then\n'
+        '      set t to item i of theTracks\n'
+        '      set theLoc to missing value\n'
+        '      try\n'
+        '        tell application "Music" to set theLoc to location of t\n'
+        '      on error number n\n'
+        '        if n is -1712 then return "timeout"\n'
+        '      end try\n'
+        '      if theLoc is not missing value then\n'
+        '        try\n'
+        '          set thePath to POSIX path of theLoc\n'
+        '        end try\n'
+        '      end if\n'
+        '    end if\n'
+        '    set end of out to thePath & us & (item i of theErrors)\n'
+        '  end repeat\n'
+        '  set AppleScript\'s text item delimiters to character id 30\n'
+        '  return out as text\n'
         'end run'
     )
     # Zeitlimit mit der Menge wachsen lassen: Music.app kopiert jede Datei in
     # seinen Medienordner, ein fester Wert brach grosse Importe mittendrin ab
     # (Tracks schon in Music.app, aber ohne DB-Zeile in TrackTab).
-    result = subprocess.run(["osascript", "-e", script, *[str(p) for p in paths]],
+    result = subprocess.run(["osascript", "-e", script, "--", *[str(p) for p in paths]],
                             capture_output=True, timeout=120 + 5 * len(paths))
     if result.returncode != 0:
         raise MediaToolMissing(
             result.stderr.decode("utf-8", "replace").strip()[:300]
             or "Music.app konnte die Dateien nicht importieren")
-    # Leerzeilen NICHT herausfiltern: das Ergebnis wird Position fuer Position
-    # den uebergebenen Pfaden zugeordnet (siehe _post_add_to_library, das
-    # daraus den neuen Pfad je Datei ableitet). Eine Datei ohne lesbare
-    # 'location' muss deshalb als leerer Eintrag an ihrer Stelle stehen
-    # bleiben, sonst rutschen alle folgenden Pfade um eins nach vorn und die
-    # Datenbank bekaeme den Pfad einer fremden Datei.
-    lines = result.stdout.decode("utf-8", "replace").split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()                  # abschliessender Zeilenumbruch von osascript
-    locations = [line.strip() for line in lines]
-    locations += [""] * (len(paths) - len(locations))
-    return locations[:len(paths)]
+    text = result.stdout.decode("utf-8", "replace")
+    if text.strip() == "timeout":
+        # Music.app hat 2 Minuten nicht geantwortet (AppleScripts eigene Grenze). Das ist
+        # keine Ablehnung: die Dateien koennen noch ankommen, wie beim Zeitlimit oben.
+        raise subprocess.TimeoutExpired(["osascript"], 120)
+    return parse_music_add(text, len(paths))
+
+
+def parse_music_add(text: str, count: int) -> list[tuple[str, str]]:
+    """Ausgabe des Skripts in music_add(). Fehlende Eintraege zaehlen als Fehler:
+    ohne Antwort ist nicht bekannt, ob die Datei angekommen ist."""
+    refused = "Music.app hat die Datei nicht angenommen"
+    out = []
+    for part in text.rstrip("\n").split("\x1e")[:count]:
+        location, sep, error = part.partition("\x1f")
+        error = " ".join(error.split())[:300]
+        out.append((location, (refused if error == "?" else error) if sep else refused))
+    return out + [("", refused)] * (count - len(out))
 
 
 # cloud status-Werte (Music.app-Dictionary, eClS), bei denen der Track auch
@@ -1185,7 +1210,7 @@ def add_to_music_library(paths: list[str]) -> list[str]:
 # mit einer manuellen Loeschung in Music.app, keine gesonderte "nur lokal"-
 # Variante), ob die Loeschung dauerhaft aus der iCloud-Mediathek verschwindet,
 # entscheidet Apples eigener Abgleich -- das laesst sich von hier aus weder
-# erzwingen noch pruefen. remove_from_music_library() gibt deshalb nur einen
+# erzwingen noch pruefen. music_delete_tracks() gibt deshalb nur einen
 # Hinweis zurueck, keine Garantie.
 _CLOUD_LIBRARY_STATUSES = {"matched", "uploaded", "purchased", "subscription", "prerelease"}
 
@@ -1195,7 +1220,7 @@ def music_track_ids(path: str, title: str | None) -> list[str]:
     Persistente IDs der Music.app-Tracks, deren 'location' genau 'path' ist --
     Vorstufe zu music_set_location(): nach dem Umbenennen der Datei ist der
     alte Ort nicht mehr lesbar (der Track gilt als fehlend), die ID dagegen
-    bleibt gueltig. Matching und Fallstricke wie in remove_from_music_library()
+    bleibt gueltig. Matching und Fallstricke wie in music_find_tracks()
     (Titel-Vorfilter, 'location' je Kandidat einzeln, Koerzierung ausserhalb
     des tell-Blocks). Ohne Titel (0 Treffer) statt einer Vollsuche.
     """
@@ -1233,7 +1258,7 @@ def music_track_ids(path: str, title: str | None) -> list[str]:
         '  return outText\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, str(path), str(title)],
+    result = subprocess.run(["osascript", "-e", script, "--", str(path), str(title)],
                             capture_output=True, timeout=30)
     if result.returncode != 0:
         raise MediaToolMissing(
@@ -1241,89 +1266,6 @@ def music_track_ids(path: str, title: str | None) -> list[str]:
             or "Music.app konnte den Track nicht suchen")
     out = result.stdout.decode("utf-8", "replace").strip()
     return [i for i in out.split(",") if i]
-
-
-def remove_from_music_library(path: str, title: str | list[str] | None = None) -> tuple[int, bool]:
-    """
-    'title' darf eine Liste sein (aktueller Titel, Dateiname, zuletzt an Music.app
-    gegebener Titel): Music.app kennt den Track unter dem Titel, den es zuletzt
-    gesehen hat -- hat TrackTab ihn danach geaendert und Music.app das nie
-    erfahren, findet der aktuelle Titel nichts (so entstanden 14 Karteileichen,
-    siehe server._post_trash(), Rueckfall dort ueber music_file_tracks()).
-
-    Entfernt den Track mit dieser 'location' aus der Music.app-Bibliothek --
-    Gegenstueck zu add_to_music_library(), aufgerufen wenn eine Datei in den
-    Papierkorb wandert und eine Music App eingestellt ist (server._post_trash(),
-    unabhaengig davon, ob der Pfad in music_added steht).
-    Ohne das bliebe in Music.app eine Karteileiche zurueck, die auf die
-    geloeschte Datei zeigt.
-
-    Matching wie in track_artwork()/add_to_music_library() dokumentiert: ein
-    Bulk-/whose-Filter auf 'location' bricht mit Fehler -1728 fuer die
-    GESAMTE Abfrage ab, sobald irgendein Track der Bibliothek keine lokale
-    'location' hat (Cloud-/Streaming-Tracks, an echter Mediathek bestaetigt)
-    -- die urspruengliche Fassung ('every track whose location is theAlias')
-    lief deshalb bei JEDEM Aufruf auf diesen Fehler, nicht nur nach dem
-    Papierkorb. Deshalb zuerst per Titel vorfiltern ('name' ist immer
-    lesbar, ein Filter darauf unproblematisch), dann je Kandidat 'location'
-    einzeln mit 'try' lesen und AUSSERHALB von 'tell application "Music"' zu
-    einem POSIX-Pfad koerzieren (sonst -1728 "POSIX path of location ...
-    kann nicht gelesen werden" fuer jeden Track, nicht koerzierbar als
-    Apple-Event) -- erst der exakte Pfadvergleich entscheidet, welcher der
-    (moeglicherweise mehreren gleichnamigen) Titel-Treffer gemeint ist.
-
-    Ohne Titel (leerer/unbekannter Tag) muesste die GESAMTE Bibliothek
-    einzeln durchsucht werden -- fuer einen einzelnen Papierkorb-Klick zu
-    langsam, remove_from_music_library() gibt dann (0, False) zurueck statt
-    zu haengen. server._post_trash() reicht dafuer row["title"] (mit dem
-    Dateinamen als Rueckfallebene, Music.apps eigener Vorgabe fuer taglose
-    Importe) durch.
-
-    Liefert (Anzahl geloeschter Tracks, cloud_flag). cloud_flag ist True,
-    wenn mindestens einer der geloeschten Tracks laut 'cloud status' in
-    Apples iCloud-Mediathek/Katalog gefuehrt wurde (siehe
-    _CLOUD_LIBRARY_STATUSES) -- server._post_trash() gibt das als Hinweis an
-    die Oberflaeche weiter, NICHT als Fehler.
-    """
-    titles = [title] if isinstance(title, str) else list(title or [])
-    titles = list(dict.fromkeys(t for t in titles if t))
-    if not titles:
-        return 0, False
-    # Suche ueber music_find_tracks(): erkennt auch einen Track, den Music.app
-    # beim Lesen seines Orts gerade umsortiert hat (Tags kurz vorher geaendert).
-    hits = music_find_tracks([{"path": path, "titles": titles}])[0]
-    if not hits:
-        return 0, False
-    script = (
-        'on run argv\n'
-        '  set out to {}\n'
-        '  repeat with pid in argv\n'
-        '    tell application "Music"\n'
-        '      try\n'
-        '        set m to (first track of library playlist 1 whose persistent ID is (pid as text))\n'
-        '        set theStatus to "unknown"\n'
-        '        try\n'
-        '          set theStatus to (cloud status of m) as string\n'
-        '        end try\n'
-        '        delete m\n'
-        '        set end of out to theStatus\n'
-        '      end try\n'
-        '    end tell\n'
-        '  end repeat\n'
-        '  set AppleScript\'s text item delimiters to ","\n'
-        '  return out as text\n'
-        'end run'
-    )
-    result = subprocess.run(["osascript", "-e", script, *[pid for pid, _ in hits]],
-                            capture_output=True, timeout=30)
-    if result.returncode != 0:
-        raise MediaToolMissing(
-            result.stderr.decode("utf-8", "replace").strip()[:250]
-            or "Music.app konnte den Track nicht entfernen")
-    statuses = [s.strip().lower() for s in result.stdout.decode("utf-8", "replace").split(",")
-                if s.strip()]
-    cloud_flag = bool(set(statuses) & _CLOUD_LIBRARY_STATUSES)
-    return len(statuses), cloud_flag
 
 
 def music_file_tracks() -> list[dict]:
@@ -1441,7 +1383,7 @@ def music_playlists_of(pids: list[str]) -> dict[str, list[str]]:
         '  return out as text\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, *pids], capture_output=True, timeout=300)
+    result = subprocess.run(["osascript", "-e", script, "--", *pids], capture_output=True, timeout=300)
     if result.returncode != 0:
         raise MediaToolMissing(
             result.stderr.decode("utf-8", "replace").strip()[:300]
@@ -1454,39 +1396,79 @@ def music_playlists_of(pids: list[str]) -> dict[str, list[str]]:
     return found
 
 
-def music_delete_tracks(pids: list[str]) -> list[str]:
-    """Entfernt Bibliothekseintraege ueber ihre persistent ID und liefert die
-    tatsaechlich entfernten IDs. Achtung: liegt die Datei im Medienordner von
-    Music.app, legt Music.app sie dabei SELBST in den Papierkorb und raeumt den
-    leeren Ordner weg (an einer Testdatei bestaetigt) -- wer nur einen von zwei
-    Eintraegen derselben Datei entfernen will, muss die Datei vorher sichern
-    (siehe server._post_music_cleanup())."""
+# Laenger als jedes Loeschen ohne Rueckfrage (gemessen unter 2 s).
+DELETE_TIMEOUT_S = 25
+
+
+class MusicNotAnswering(RuntimeError):
+    """Music.app beantwortet das Loeschen nicht -- meist wartet dort ein Dialog.
+    Bestaetigt ihn der Nutzer spaeter, loescht Music.app doch noch. removed = was
+    vorher schon entfernt war."""
+
+    def __init__(self, removed: list[str] = ()):
+        super().__init__("Music.app antwortet nicht. Vielleicht wartet dort eine Rückfrage auf eine Antwort.")
+        self.removed = list(removed)
+
+
+def music_delete_tracks(pids: list[str]) -> tuple[list[str], bool]:
+    """
+    Entfernt Bibliothekseintraege ueber ihre persistent ID. Liefert (tatsaechlich
+    entfernte IDs, cloud_flag). cloud_flag: mindestens einer stand laut 'cloud status'
+    in Apples iCloud-Mediathek (siehe _CLOUD_LIBRARY_STATUSES), nur ein Hinweis.
+
+    NIE auf einen Eintrag loslassen, dessen Datei noch im Medienordner liegt (am echten
+    Music.app bestaetigt, 12/2026): Music.app fragt dann per Dialog, ob die Datei in den
+    Papierkorb soll, und beantwortet so lange KEINEN Befehl mehr. Deshalb vorher die
+    Datei weglegen (server._post_trash()) oder den Eintrag auf eine Kopie ausserhalb des
+    Medienordners zeigen lassen (server._music_delete_keeping()), dann loescht es sofort
+    und ohne die Datei anzufassen.
+
+    Kommt trotzdem keine Antwort, wird nach DELETE_TIMEOUT_S abgebrochen
+    (MusicNotAnswering), auch fuer die uebrigen: solange der Dialog offen ist, haengt
+    jeder weitere Aufruf.
+    """
     if not pids:
-        return []
+        return [], False
     script = (
         'on run argv\n'
         '  set out to {}\n'
         '  repeat with pid in argv\n'
-        '    tell application "Music"\n'
-        '      try\n'
-        '        set ts to (every track of library playlist 1 whose persistent ID is (pid as text))\n'
-        '        if (count of ts) > 0 then\n'
-        '          delete item 1 of ts\n'
-        '          set end of out to (pid as text)\n'
-        '        end if\n'
-        '      end try\n'
-        '    end tell\n'
+        '    set theStatus to "unknown"\n'
+        '    try\n'
+        f'      with timeout of {DELETE_TIMEOUT_S} seconds\n'
+        '        tell application "Music"\n'
+        '          set ts to (every track of library playlist 1 whose persistent ID is (pid as text))\n'
+        '          if (count of ts) > 0 then\n'
+        '            try\n'
+        '              set theStatus to (cloud status of item 1 of ts) as string\n'
+        '            end try\n'
+        '            delete item 1 of ts\n'
+        '            set end of out to (pid as text) & " " & theStatus\n'
+        '          end if\n'
+        '        end tell\n'
+        '      end timeout\n'
+        '    on error number n\n'
+        '      if n is -1712 then\n'
+        '        set end of out to "timeout"\n'
+        '        exit repeat\n'
+        '      end if\n'
+        '    end try\n'
         '  end repeat\n'
         '  set AppleScript\'s text item delimiters to linefeed\n'
         '  return out as text\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, *pids], capture_output=True, timeout=600)
+    result = subprocess.run(["osascript", "-e", script, "--", *pids], capture_output=True,
+                            timeout=600 + DELETE_TIMEOUT_S)
     if result.returncode != 0:
         raise MediaToolMissing(
             result.stderr.decode("utf-8", "replace").strip()[:300]
             or "Music.app konnte die Einträge nicht entfernen")
-    return [p for p in result.stdout.decode("utf-8", "replace").split("\n") if p]
+    lines = [ln.split(" ", 1) for ln in result.stdout.decode("utf-8", "replace").splitlines() if ln]
+    removed = [ln[0] for ln in lines if ln[0] != "timeout"]
+    if len(removed) < len(lines):
+        raise MusicNotAnswering(removed)
+    return removed, any(ln[-1].strip().lower() in _CLOUD_LIBRARY_STATUSES for ln in lines)
 
 
 def music_track_location(pid: str) -> str | None:
@@ -1506,7 +1488,7 @@ def music_track_location(pid: str) -> str | None:
         '  return "/" & (POSIX path of x)\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, pid], capture_output=True, timeout=60)
+    result = subprocess.run(["osascript", "-e", script, "--", pid], capture_output=True, timeout=60)
     if result.returncode != 0:
         raise MediaToolMissing(result.stderr.decode("utf-8", "replace").strip()[:300])
     out = result.stdout.decode("utf-8", "replace").strip()
@@ -1521,7 +1503,8 @@ def music_set_location(pid: str, path: str) -> None:
     'path' schon existieren. Aufgerufen nach dem Umbenennen einer
     Bibliotheksdatei (server._post_rename_library(), Vorstufe
     music_track_ids()) und nach dem Entfernen eines Duplikats
-    (server._music_drop_duplicates()). Die alias-Koerzierung steht ausserhalb
+    (server._music_drop_duplicates()), davor um einen Eintrag von seiner Datei zu loesen
+    (server._music_delete_keeping()). Die alias-Koerzierung steht ausserhalb
     des tell-Blocks (sonst -1700, siehe add_to_music_library()). Wirft
     MediaToolMissing, wenn Music.app die Aenderung ablehnt.
 
@@ -1536,7 +1519,7 @@ def music_set_location(pid: str, path: str) -> None:
         '  end tell\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, pid, path], capture_output=True, timeout=60)
+    result = subprocess.run(["osascript", "-e", script, "--", pid, path], capture_output=True, timeout=60)
     if result.returncode != 0:
         raise MediaToolMissing(result.stderr.decode("utf-8", "replace").strip()[:300]
                                or "Ort in Music.app konnte nicht gesetzt werden")
@@ -1613,7 +1596,7 @@ def music_added_dates_for(items: list[tuple[str, list[str]]]) -> dict[str, float
         '  return out as text\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, *titles],
+    result = subprocess.run(["osascript", "-e", script, "--", *titles],
                             capture_output=True, timeout=120)
     if result.returncode != 0:
         raise MediaToolMissing(
@@ -1732,7 +1715,7 @@ def music_playlists() -> list[dict]:
 
 def _run_music_script(script: str, args: list[str], what: str, timeout: int = 120) -> str:
     """osascript mit Argumenten; Fehler als MediaToolMissing mit Music.apps Meldung."""
-    result = subprocess.run(["osascript", "-e", script, *[str(a) for a in args]],
+    result = subprocess.run(["osascript", "-e", script, "--", *[str(a) for a in args]],
                             capture_output=True, timeout=timeout)
     if result.returncode != 0:
         raise MediaToolMissing(
@@ -2072,7 +2055,7 @@ def music_playlist_tracks(persistent_id: str) -> list[dict]:
         '  end tell\n'
         'end run\n'
     )
-    result = subprocess.run(["osascript", "-e", script, persistent_id],
+    result = subprocess.run(["osascript", "-e", script, "--", persistent_id],
                             capture_output=True, timeout=300)
     if result.returncode != 0:
         raise MediaToolMissing(
@@ -2218,7 +2201,7 @@ def track_artwork(items: list[tuple[str, str]]) -> dict[str, tuple[bytes, str] |
         argv = [out_dir]
         for path, title in items:
             argv += [str(path), str(title)]
-        result = subprocess.run(["osascript", "-e", script, *argv],
+        result = subprocess.run(["osascript", "-e", script, "--", *argv],
                                 capture_output=True, timeout=30 + 5 * len(items))
         if result.returncode != 0:
             raise MediaToolMissing(
@@ -2321,7 +2304,7 @@ def _set_tracks_field_by_old(items: list[tuple[str, str]], value: str, prop: str
         'end run'
     )
     result = subprocess.run(
-        ["osascript", "-e", script, str(value), str(old_value), paths_text],
+        ["osascript", "-e", script, "--", str(value), str(old_value), paths_text],
         capture_output=True, timeout=120)
     if result.returncode != 0:
         return 0
@@ -2422,7 +2405,7 @@ def _set_tracks_field(items: list[tuple[str, str]], value: str, prop: str,
         'end run'
     )
     result = subprocess.run(
-        ["osascript", "-e", script, str(value), paths_text, titles_text],
+        ["osascript", "-e", script, "--", str(value), paths_text, titles_text],
         capture_output=True, timeout=120)
     if result.returncode != 0:
         raise MediaToolMissing(
@@ -2552,7 +2535,7 @@ def music_find_tracks(items: list[dict], fallback=None) -> list[list[tuple[str, 
         '  return out as text\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, *argv],
+    result = subprocess.run(["osascript", "-e", script, "--", *argv],
                             capture_output=True, timeout=60 + 3 * len(items))
     if result.returncode != 0:
         raise MediaToolMissing(
@@ -2746,7 +2729,7 @@ def _music_update_tracks(items: list[dict], images: dict[int, str],
         '  return out\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, *argv],
+    result = subprocess.run(["osascript", "-e", script, "--", *argv],
                             capture_output=True, timeout=60 + 3 * len(items))
     if result.returncode != 0:
         raise MediaToolMissing(
@@ -2797,7 +2780,7 @@ def music_locations(pids: list[str]) -> dict[str, str]:
         '  return out as text\n'
         'end run'
     )
-    result = subprocess.run(["osascript", "-e", script, *pids],
+    result = subprocess.run(["osascript", "-e", script, "--", *pids],
                             capture_output=True, timeout=30 + 2 * len(pids))
     if result.returncode != 0:
         raise MediaToolMissing(
@@ -2914,7 +2897,8 @@ def itunes_lookup(query: str, country: str = "DE", limit: int = 8) -> dict | Non
         headers={"User-Agent": "MP3-Quality-Check/2.0"})
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
-            data = _json.loads(resp.read().decode("utf-8"))
+            from .lookup import read_capped
+            data = _json.loads((read_capped(resp, 2 * 1024 * 1024) or b"{}").decode("utf-8"))
     except Exception as exc:                                # noqa: BLE001
         errlog.quiet("media.itunes_lookup", exc)
         return None
@@ -2940,7 +2924,11 @@ def open_itunes_store(query: str) -> dict:
     damit die Oberflaeche Titel und Preis anzeigen kann.
     """
     hit = itunes_lookup(query)
-    if hit and hit.get("trackViewUrl"):
+    from urllib.parse import urlsplit
+    address = urlsplit(str((hit or {}).get("trackViewUrl") or ""))
+    if address.scheme != "https" or not (address.hostname or "").endswith(".apple.com"):
+        hit = None                                  # nur Apples eigene Adressen oeffnen
+    if hit:
         # Ohne app=itunes landet der Aufruf auf der Apple-Music-Seite des
         # Titels, von wo aus erst ein Knopf in den Store fuehrt. Der
         # Parameter ueberspringt diesen Zwischenschritt.

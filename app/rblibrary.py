@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import plistlib
 import re
+import xml.parsers.expat
 from collections import Counter
 from pathlib import Path
 
@@ -43,7 +44,7 @@ def app_version(cfg: dict | None = None) -> str:
         with open(Path(app) / "Contents" / "Info.plist", "rb") as fh:
             info = plistlib.load(fh)
         return str(info.get("CFBundleShortVersionString") or info.get("CFBundleVersion") or "")
-    except (OSError, plistlib.InvalidFileException, ValueError):
+    except (OSError, plistlib.InvalidFileException, ValueError, AttributeError, xml.parsers.expat.ExpatError):
         return ""
 
 

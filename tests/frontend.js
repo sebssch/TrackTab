@@ -821,6 +821,22 @@ const tests = {
     assert.equal(go(bpm, ["bpm_grid"]).open, true);
   },
 
+  "Kommentar-Muster: Vorschlag im Tags-Dialog"() {
+    const go = (r, value, ignored) => load({META: {}, DATA: [], albumCoverIssueOf: () => null, USER_TAGS: new Map(), t: k => k,
+      r: {p: "/a.mp3", t: "Titel", ti: [], cm: "", cmPlan: {old: "", new: "8A - 128"}, ...r}, value, ignored},
+      `() => {
+        if (ignored) IGN_ISSUES.set(r.p, new Set(ignored));
+        return tagsCommentPlan(r, value);
+      }`);
+    assert.equal(go({}, ""), "8A - 128");
+    assert.equal(go({}, "von Hand"), "", "Getipptes nie ueberschreiben");
+    assert.equal(go({}, "", ["comment_pattern"]), "", "vom Muster ausgenommen");
+    assert.equal(go({cmPlan: null}, ""), "");
+    assert.equal(go({_id: 1}, ""), "", "Einzelpruefung");
+    const two = "Zeile 1\r\nZeile 2";
+    assert.equal(go({cm: two, cmPlan: {old: two, new: "8A - " + two}}, "Zeile 1\nZeile 2"), "8A - " + two);
+  },
+
   "Konverter: angebotene Ziele rechnen nie hoch"() {
     const go = (fam, kb, p) => load({r: {fam, kb, p}},
       "() => CONVERT_TARGETS.filter(x => convertDecision(r, x.id) === 'allow').map(x => x.id)");
@@ -848,12 +864,12 @@ const tests = {
     assert.ok(hit("/no /genre techno"));
     assert.ok(!hit("/no /genre house"));
     // Label, Remixer, Bewertung und Plays; 0 ist bei Sternen und Plays ein Wert.
-    const own = {lb: "Toolroom", rx: "Kink", rt: 4, pr: 0, pt: 3, lh: new Date(2025, 5, 30, 12).getTime() / 1000};
+    const own = {lb: "Toolroom", rx: "Kink", pu: "Beatport", rt: 4, pr: 0, pt: 3, lh: new Date(2025, 5, 30, 12).getTime() / 1000};
     for (const q of ["/label toolroom", "/remixer kink", "/bewertung >=4", "/sterne 4", "/rating 3-5", "/plays 0",
-      "/playstracktab >2", "/gespielt 2025", "/gespielt >2024", "/played 30.06.2025"]) assert.ok(hit(q, own), q);
-    for (const q of ["/label =tool", "/bewertung 5", "/bewertung 0", "/plays >0", "/playstracktab 0", "/gespielt <2025"])
+      "/playstracktab >2", "/herkunft beatport", "/origin =beatport", "/no /herkunft itunes", "/gespielt 2025", "/gespielt >2024", "/played 30.06.2025"]) assert.ok(hit(q, own), q);
+    for (const q of ["/label =tool", "/herkunft =beat", "/herkunft =\"\"", "/bewertung 5", "/bewertung 0", "/plays >0", "/playstracktab 0", "/gespielt <2025"])
       assert.ok(!hit(q, own), q);
-    assert.ok(hit("/bewertung 0", {rt: 0}) && hit("/no /label toolroom", {lb: ""}) && !hit("/gespielt 2025", {lh: 0}));
+    assert.ok(hit("/herkunft =\"\"", {pu: ""}) && hit("/bewertung 0", {rt: 0}) && hit("/no /label toolroom", {lb: ""}) && !hit("/gespielt 2025", {lh: 0}));
   },
 
   "Smart-Regeln: Bewertung, Plays, Label"() {
@@ -864,27 +880,50 @@ const tests = {
     assert.ok(hit("rt", "is", "0", stars(0)) && !hit("rt", "is", "0", stars(2)) && !hit("rt", "is_not", "0", stars(0)));
     assert.ok(hit("rt", "is_not", "3", stars(0)) && !hit("rt", "at_most", "2", stars(0)), "hoechstens 2 meint bewertete Tracks");
     assert.ok(hit("pr", "is", "0", {pr: 0}) && hit("pr", "more", "4", {pr: 5}) && hit("pt", "exactly", "1", {pt: 1}));
-    assert.ok(hit("lb", "is", "toolroom", {lb: "Toolroom"}) && hit("rx", "contains", "kink", {rx: "KiNK"}));
+    assert.ok(hit("lb", "is", "toolroom", {lb: "Toolroom"}) && hit("rx", "contains", "kink", {rx: "KiNK"}) && hit("pu", "is", "itunes", {pu: "iTunes"}));
     const now = Date.now() / 1000;
     assert.ok(hit("lh", "in_last_days", "30", {lh: now - 86400}) && !hit("lh", "before_days", "30", {lh: 0}), "nie gespielt ist kein Datum");
     // Energie bleibt: 0 heisst nicht analysiert.
     assert.ok(!hit("eg", "is", "0", {eg: 0}) && hit("eg", "is_not", "5", {eg: 0}));
   },
 
+  async "Nachgetragene Herkunft und Label sind ohne Neuladen zu finden"() {
+    const rows = [{p: "/a", a: "", t: "", pu: ""}, {p: "/b", a: "", t: "", lb: "Von Hand"}];
+    const urls = [];
+    const run = load({rows, META: {}, state: {}, navigator: {language: "de"}, recomputeAllSmart() {}, renderTree() {}, updateCards() {}, render() {},
+      fetch: async url => { urls.push(url); return {json: async () => ({ok: true, sources: {"/a": "Amazon"}, labels: {"/a": ["Toolroom", "KiNK"], "/b": ["Alt", ""]}})}; }},
+      // Einmal sofort suchen: nachgeladen wird nur, was vor dem ersten await fehlt.
+      `() => { DATA = rows; [adoptFilledTags, applyTrackStats, ratingMark, invalidateFieldValueCache, RATING_REV, RATING_SAVED, SOURCE_SAVED, TAGS_FILLED];
+        const find = () => { _cacheQ = null; return rows.filter(r => matchesParsedQuery(r, parseSearchQuery("/herkunft amazon"))).map(r => r.p); };
+        const before = find(); return async () => { await adoptFilledTags(1); return [before, find(), TAGS_FILLED]; }; }`);
+    same(await run(), [[], ["/a"], 1]);
+    same([urls, rows[0].lb, rows[0].rx, rows[1].lb], [["/api/track-stats?labels=1"], "Toolroom", "KiNK", "Von Hand"]);
+  },
+
   async "Bewertung: Werte uebernehmen, Sterne und Rueckfragen"() {
     const rows = [{p: "/a", rt: 5, pr: 9, pt: 9, lh: 9}, {p: "/b"}];
-    load({rows, META: {}}, "() => { DATA = rows; applyTrackStats({ratings: {'/b': 3}, rb_plays: {'/b': [7, 1000]}, plays: {'/b': 2}}); }");
-    same(rows, [{p: "/a", rt: 0, pr: 0, pt: 0, lh: 0}, {p: "/b", rt: 3, pr: 7, pt: 2, lh: 1000}]);
+    load({rows, META: {}}, "() => { DATA = rows; applyTrackStats({ratings: {'/b': 3}, rb_plays: {'/b': [7, 1000]}, plays: {'/b': 2}, plays_last: {'/b': 3000}, sources: {'/b': 'Beatport'}}); }");
+    same(rows, [{p: "/a", rt: 0, pr: 0, pt: 0, lh: 0, pl: 0, pu: ""}, {p: "/b", rt: 3, pr: 7, pt: 2, lh: 1000, pl: 3000, pu: "Beatport"}]);
     // Antwort von vor dem Speichern: die eben gesetzten Sterne bleiben, alles andere gilt.
     const live = [{p: "/a", rt: 0}, {p: "/b", rt: 0}];
     const save = load({live, META: {}, ROW_BY_PATH: new Map(live.map(r => [r.p, r])), invalidateFieldValueCache() {},
       recomputeAllSmart() {}, refreshRbDiffSoon() {}, fetch: async () => ({json: async () => ({ok: true, rating: 4})})},
-      `() => { DATA = live; [saveRating, applyTrackStats, ratingMark, ratingGroups, RATING_REV, RATING_SAVED, RATING_GROUPS];
+      `() => { DATA = live; [saveRating, applyTrackStats, ratingMark, ratingGroups, RATING_REV, RATING_SAVED, SOURCE_SAVED, RATING_GROUPS];
         return async stats => { const before = ratingMark(); await saveRating(["/a"], 4); applyTrackStats(stats, before); return () => applyTrackStats(stats, ratingMark()); }; }`);
     const later = await save({ratings: {"/a": 1, "/b": 2}, plays: {"/a": 1}});
     same(live.map(r => [r.rt, r.pt]), [[4, 1], [2, 0]]);
     later();
     same(live.map(r => r.rt), [1, 2], "eine Abfrage nach dem Speichern gilt");
+    const bought = [{p: "/a", pu: ""}], drops = [{p: "/drop", nativePath: true, pu: ""}, {p: "/kopie", pu: ""}];
+    const saveBuy = load({bought, drops, META: {}, ROW_BY_PATH: new Map(bought.map(r => [r.p, r])), invalidateFieldValueCache() {},
+      recomputeAllSmart() {}, fetch: async () => ({json: async () => ({ok: true, source: "iTunes"})})},
+      `() => { DATA = bought; [saveSource, applyTrackStats, ratingMark, RATING_REV, RATING_SAVED, SOURCE_SAVED];
+        return async () => { const before = ratingMark(); await saveSource(["/a", "/drop"], "iTunes"); applyTrackStats({}, before); }; }`);
+    await saveBuy();
+    same([bought[0].pu, ...drops.map(d => d.pu)], ["iTunes", "iTunes", ""]);
+    // Herkunft haben auch Einzelpruefungen an ihrem Ort, abgelegte Kopien nicht; Sterne nur die Bibliothek.
+    const sourceRow = load({bought, META: {}, ROW_BY_PATH: new Map([["/a", bought[0]]])}, "() => { [ratingRow]; return sourceRow; }");
+    same([{p: "/a"}, ...drops].map(r => sourceRow(r)), [bought[0], drops[0], null]);
     const html = load({t: k => k, META: {}, ICONS: {}, esc: x => String(x)}, "() => ratingStarsHtml(3, 'data-ratedraft')");
     same([html.match(/class="star on"/g).length, html.match(/class="star"/g).length, html.match(/rating\.clear/g).length], [3, 2, 1]);
     const text = g => load({g, META: {}, t: (k, v) => `${k} ${(v && v.mine) || ""}|${(v && v.rb) || ""}`}, "() => ratingGroupText(g)");
@@ -1293,32 +1332,36 @@ const tests = {
   "Rekordbox-Regeln: jedes TrackTab-Feld steht zur Wahl, Unbekanntes gesperrt"() {
     const python = path.join(UI, "..", "..", ".venv", "bin", "python");
     const server = JSON.parse(require("child_process").execFileSync(fs.existsSync(python) ? python : "python3", ["-c",
-      "import json; from app import rbsmart as r; print(json.dumps([{k: v[1] for k, v in r.FIELDS.items()}, r.UNCONFIRMED, r.UNITS]))"],
+      "import json; from app import rbsmart as r; print(json.dumps([{k: v[1] for k, v in r.FIELDS.items()}, r.UNITS]))"],
       {cwd: path.join(UI, "..", "..")}));
     const out = load({t: k => k, META: {}}, `() => {
-      const groups = rbSmartFieldGroups(), row = r => rbSmartRowHtml(r, 0, {keys: ["8A", "9A"], mytags: [{id: "7", name: "Peak", group: "Situation"}], colors: [{id: "2", name: "Rot"}]});
+      const list = rbSmartFieldList(), labels = list.map(o => o.label), row = r => rbSmartRowHtml(r, 0, {keys: ["8A", "9A"], mytags: [{id: "7", name: "Peak", group: "Situation"}], colors: [{id: "2", name: "Rot"}]});
       const c = (prop, op, left = "", unit = "", right = "") => ({prop, op, unit, left, right});
       const setOp = (rule, op) => { rbSmartSetOp(rule, op); return rule; };
-      return {groups, all: smartFields().map(f => f.key), fields: RB_SMART_FIELDS,
-        ops: Object.fromEntries(RB_SMART_FIELDS.filter(f => !f.open).map(f => [f.prop, RB_SMART_OPS[f.kind].map(o => o[0]).sort((a, b) => a - b)])),
+      return {list, labels, sorted: [...labels].sort(cmpText), all: smartFields().map(f => f.key), fields: RB_SMART_FIELDS,
+        ops: Object.fromEntries(RB_SMART_FIELDS.map(f => [f.prop, RB_SMART_OPS[f.kind].map(o => o[0]).sort((a, b) => a - b)])),
         units: RB_SMART_UNITS, genre: row(c("genre", 8, 'a"<b')), range: row(c("stockDate", 5, "2024-01-01", "", "2024-01-31")),
-        tag: row(c("myTag", 8, "9")), mix: row(c("mixName", 8, "1")), bpm: row(c("bpm", 1, "12811", "0", "0")),
+        tag: row(c("myTag", 8, "9")), mix: row(c("mixName", 8, "Edit")), created: row(c("dateCreated", 5, "2026-12-21", "", "2026-12-27")), foreign: row(c("discNo", 1, "1")), bpm: row(c("bpm", 1, "12811", "0", "0")),
         stars: row(c("rating", 5, "3", "", "5")), color: row(c("grouping", 1, "2")), bpmRange: setOp(c("bpm", 1, "12811", "0", "0"), 5), week: row(c("stockDate", 6, "2", "week")),
         toRange: setOp(c("stockDate", 6, "30", "day"), 5), keep: setOp(c("year", 5, "1990", "", "1999"), 3)};
     }`);
-    const [known, unknown, open] = out.groups;
-    same([known.locked, unknown.locked, open.locked], [false, true, true]);
+    // Nutzervorgabe: eine alphabetische Liste, nicht nach bekannt/unbekannt getrennt.
+    same(out.labels, [...out.sorted]);
+    const lockedBy = why => out.list.filter(o => o.locked === why).map(o => o.value);
+    const unknown = lockedBy("rbsmart.lock_unknown");
     const mapped = out.fields.map(f => f.key).filter(Boolean);
-    same([...mapped, ...unknown.items.map(i => i.value.slice(2))].sort(), [...out.all].sort(), "kein TrackTab-Feld fehlt");
+    same([...mapped, ...unknown.map(v => v.slice(2))].sort(), [...out.all].sort(), "kein TrackTab-Feld fehlt");
     // Dieselben Felder, Operatoren und Einheiten wie der Server (rbsmart.py).
     const sorted = Object.fromEntries(Object.entries(server[0]).map(([k, v]) => [k, [...v].sort((a, b) => a - b)]));
     assert.deepStrictEqual(JSON.parse(JSON.stringify(out.ops)), sorted);
-    same([open.items.map(i => i.value).sort(), out.units], [[...server[1]].sort(), server[2]]);
-    assert.ok(/<option value="x-co" disabled>/.test(out.genre) && /<option value="genre" selected>/.test(out.genre));
+    same(out.units, server[1]);
+    assert.ok(/<option value="x-co" disabled>[^<]*\(rbsmart\.lock_unknown\)</.test(out.genre) && !out.genre.includes("<optgroup") && /<option value="genre" selected>/.test(out.genre));
     assert.ok(out.genre.includes("a&quot;&lt;b"));
     same([(out.range.match(/type="date"/g) || []).length, out.tag.includes("rbsmart.value_missing")], [2, true]);
     // Nicht bearbeitbar: ohne Eingabefeld, bleibt aber sichtbar.
-    for (const html of [out.mix, out.week]) assert.ok(html.includes("rulekept") && !/<input|<select/.test(html));
+    assert.ok(/<input[^>]*value="Edit"/.test(out.mix));
+    same((out.created.match(/type="date"/g) || []).length, 2);
+    for (const html of [out.foreign, out.week]) assert.ok(html.includes("rulekept") && !/<input|<select/.test(html));
     assert.ok(/step="0.01"[^>]*value="128.11"/.test(out.bpm), "BPM mal 100 gespeichert, mit Komma gezeigt");
     same([out.bpmRange.right, (out.stars.match(/ selected>★+/g) || []).length], ["", 2]);
     assert.ok(/<option value="2" selected>Rot</.test(out.color));
@@ -1507,6 +1550,7 @@ const tests = {
       'fb.dur_hours["1"]', 'fb.dur_hours_minutes["1",20]', 'fb.dur_hours["2"]']);
     same(api.sub({kind: "backup", plan: "a", files: [2310, 5840], rest: 860}), 'fb.files["2.310","5.840"] · fb.rest["fb.dur_minutes[15]"]');
     same(api.sub({kind: "backup", plan: "a", files: [1, 2], rest: null}), 'fb.files["1","2"]');
+    same(api.sub({kind: "backup", plan: "a", files: [0, 4, 13510], rest: null}), 'fb.files["0","4"] · fb.kept["13.510"]');
     same([api.sub({kind: "backup", plan: "a", files: null, rest: null}), api.sub({kind: "once", plan: ""})], ['fb.last_took["fb.dur_minutes[6]"]', ""]);
     assert.ok(api.text({phase: "tracktab", done: 7e8, total: 8e8}).includes("700 MB"));
     same([{interval: "biweekly", weekday: 6, time: "20:00"}, {interval: "daily", weekday: -1, time: ""}].map(api.rhythm),
@@ -1709,6 +1753,30 @@ const tests = {
     const result = r => load({LANG: "de", r, esc: x => String(x), t: k => k},
       "function () { return fbResultHtml({kind: 'once', plan: '', result: r}); }");
     same(result({complete: true, parts: {tracktab: part}}), ["fb.once_done", false]);
+    // Ergebnisse bleiben bis OK stehen, der Verlauf nennt jeden Lauf.
+    status.job = {running: false};
+    status.plans[0].history = [{ts: 1, result: "cancelled"}, {ts: 1, result: "failed", code: "", message: "GRUND", times: 3}, {ts: 1, result: "complete", copied: 4, kept: 9}];
+    status.plans[0].last_error = {code: "", message: "ALT", ts: 1};
+    const held = steps => load({LANG: "de", boxes, status, steps, esc: x => String(x), document: {getElementById: id => boxes[id]}, t: k => k, SVG: x => x,
+      LUCIDE_ICONS: {}, STRINGS: {}, fbApi: async () => ({})},
+      "function () { FB_STATUS = status; FB_NOTICE = ['ERGEBNIS', true, 'a']; fbDraw(); fbDraw(); const kept = boxes.fbPlans.innerHTML; fbAction('ok'); return [kept, boxes.fbPlans.innerHTML]; }");
+    const [before, after] = held();
+    assert.ok(before.includes("ERGEBNIS") && before.includes('data-fb="ok"') && !after.includes("ERGEBNIS"), "bleibt bis OK");
+    assert.ok(!before.includes("fb.last_error") && after.includes("fb.last_error") && after.includes('data-fb="seen"'), "alter Fehler, sobald das Ergebnis bestaetigt ist");
+    for (const text of ["fb.result_cancelled", "fb.result_failed", "GRUND", "fb.times", "fb.result_complete", "fb.copied_kept"]) assert.ok(after.includes(text), text);
+    status.plans[0].last_error.seen = true;
+    assert.ok(!held()[1].includes("fb.last_error"), "bestaetigt");
+    // Ist das Ergebnis der letzte Fehler des Plans, reicht ein OK fuer beide.
+    status.plans[0].last_error = {code: "", message: "NEU", ts: 1};
+    const sent = [];
+    const once = load({LANG: "de", boxes, status, sent, esc: x => String(x), document: {getElementById: id => boxes[id]}, t: k => k, SVG: x => x,
+      LUCIDE_ICONS: {}, STRINGS: {}, fbApi: async (url, body) => { sent.push([url, body]); return {}; }},
+      "function () { FB_STATUS = status; FB_NOTICE = ['ERGEBNIS', true, 'a', 'a']; fbDraw(); fbAction('ok'); return boxes.fbPlans.innerHTML; }");
+    assert.ok(!once.includes("ERGEBNIS") && !once.includes("fb.last_error"), "ein OK genuegt");
+    same(sent, [["/api/fullbackup/seen", {plan: "a"}]]);
+    const tell = job => load({job}, "() => fbMustTell(job)");
+    same([tell({scheduled: true, error: {}, noted: "new"}), tell({scheduled: true, error: {}, noted: "known"}), tell({scheduled: true, error: {}}), tell({error: {}, noted: "new"})],
+      [true, false, true, false], "Bestaetigtes meldet der Zeitplan nicht noch einmal");
     const [html, bad] = result({complete: false, parts: {music: {ok: false, code: "files", error: "x", failed: [{path: "/Users/x/kaputt.mp3", error: "e"}]}}});
     assert.ok(bad && html.includes("~/kaputt.mp3") && html.includes("fb.once_partial"));
   },
@@ -1726,6 +1794,73 @@ const tests = {
     const used = [...SOURCE.matchAll(/(?<![\w.])ICONS\.(\w+)/g)].map(m => m[1]);
     assert.ok(known.size > 50 && used.length > 50);
     same([...new Set(used)].filter(k => !known.has(k)), []);
+  },
+  "Aufnehmen: Hinweis unterscheidet neue Tracks von bekannten"() {
+    const notes = results => { const out = []; load({results, esc: x => String(x), failureItem: p => p,
+      t: (k, v) => v && v.count ? `${k}:${v.count}` : k, note: text => out.push(text)}, "() => noteAddedToLibrary({results})"); return out; };
+    const r = (known, music, more = {}) => ({path: "/a", final: "/b", status: "imported", known, music, error: "", ...more});
+    same(notes([r(true, "failed")]), ["library.music_refused:1"]);
+    same(notes([r(true, "added"), r(false, "added"), r(false, "unsupported")]),
+      ["library.added:2library.added_in_folder:1", "library.to_music:1"]);
+  },
+  async "Verknuepfte Playlist: von Music.app Abgelehntes wird nur einmal angeboten"() {
+    let asked = 0;
+    const skipped = [];
+    const fakes = {PLAYLISTS: [{id: "1", name: "P", kind: "list"}], LINK_RUNNING: new Set(), LINK_IMPORT_DECLINED: new Map(),
+      DATA: [{p: "/x.mp3"}], PLAYLIST_LINKS: [], linksFor: () => ({music: {ext_id: "9"}}), t: k => k, esc: x => x, note() {},
+      renderPlaylistHeader() {}, rbSessionToken: () => "", withExtBusy: (s, id, fn) => fn(), adoptLibraryRows() {}, loadPlaylistLinks: async () => {},
+      askConfirmSimple: async () => { asked++; return true; },
+      addToLibrary: async () => ({rows: [], results: [{path: "/x.mp3", final: "/x.mp3", music: "failed"}]}),
+      linkPost: async b => { if (b.apply) skipped.push(b.skip_import); return {needs_import: ["/x.mp3"], guard: [], summary: {music: {add: 1, remove: 0}}}; }};
+    const sync = load(fakes, "() => syncLinkedPlaylist");
+    await sync("1", false); await sync("1", false);
+    same([asked, skipped], [1, [["/x.mp3"], ["/x.mp3"]]]);
+  },
+  "Aufgenommene Tracks zaehlen sofort in Listen und Playlisten"() {
+    const rows = [{p: "/alt.mp3", v: "OK"}];
+    const run = load({DATA: rows, ROW_BY_PATH: new Map([["/alt.mp3", rows[0]]]), SMART_CACHE: new Map([["s", new Set(["/neu.mp3"])]]),
+      PLAYLISTS: [{id: "s", kind: "smart"}, {id: "p", kind: "playlist"}], PLAYLIST_SETS: {p: new Set(["/alt.mp3", "/neu.mp3"])}, PLAYLIST_ITEMS: {},
+      dupGroupsDirty: false, invalidateFieldValueCache() {}, applyRowUpdate() {}},
+      "() => { adoptLibraryRows([{p: '/neu.mp3', v: 'UNKLAR'}]); return [playlistCount('s'), playlistCount('p')]; }");
+    same(run, [1, 2]);
+  },
+  async "Spaltenansicht: Wurzel und feste Liste (ohne Knoten) speichern die Auswahl"() {
+    const els = {}, el = id => els[id] || (els[id] = {id, style: {}, classList: {toggle() {}}, value: "", focus() {}, select() {}});
+    const saved = [];
+    const edit = load({document: {getElementById: el, querySelectorAll: () => []}, t: k => k, attachAutocomplete() {}, columnViewOptionsHTML: () => "", COLUMN_ASSIGN: {},
+      setColumnAssign: (key, id) => saved.push([key, id]), syncColumnsForView: () => false, renderColsMenu() {}, render() {}, parseIcon: () => null},
+      "() => { askPlaylistProps; isCustomColor; return editColumnAssign; }");
+    for (const key of ["root:tracktab", "all"]) {
+      const done = edit(key, "Alle");
+      els.nameColsSelect.value = "cv_std_check";
+      els.nameYes.onclick();
+      await done;
+    }
+    const off = edit("all", "Alle"); els.nameNo.onclick(); await off;
+    same(saved, [["root:tracktab", "cv_std_check"], ["all", "cv_std_check"]], "Abbrechen speichert nichts");
+  },
+  "Tonart-Tag mit dem Namen einer eingebauten Eigenschaft"() {
+    const out = load({META: {keyTable: {"8A": ["8A", "1m", "Am"]}, keyAliases: {am: "8A"}, keyNotation: "camelot"}, t: k => k}, `() =>
+      ["toString", "constructor", "__proto__", "Am", "8A"].map(k => [keyCanon(k), keyLabel(keyCanon(k)), keyNotationOf(k), keyBubble(keyCanon(k), k).slice(0, 15)])`);
+    same(out, [["toString", "toString", -1, "toString"], ["constructor", "constructor", -1, "constructor"], ["__proto__", "__proto__", -1, "__proto__"],
+      ["8A", "8A", 2, "<span class=\"ke"], ["8A", "8A", 0, "<span class=\"ke"]]);
+  },
+  "Ein Titel aus Leerzeichen haelt nichts an"() {
+    const start = Date.now();
+    load({baseName: p => p}, `() => {
+      for (const gap of [" ", ". ", "\\t ", "- ", "128 "]) {
+        const x = "a feat. b" + gap.repeat(60000) + "c 100 - 128", r = {t: x, a: x, p: x};
+        dupTitleKey(x); dupArtistSet(x, x); dupMainArtistKey(x); searchQuery(r); stripTitleTempo(x); titleTempoInfo(r);
+      }
+    }`);
+    assert.ok(Date.now() - start < 3000, `${Date.now() - start} ms`);
+    same(load({baseName: p => p}, `() => [stripTitleTempo("A (100 - 128 BPM)"), titleTempoInfo({t: "A 100-128 Transition", p: "/a.mp3"}).seq, dupTitleKey("Latch  [feat. Sam Smith]")]`),
+      [{text: "A", seqs: [[100, 128]]}, [100, 128], "latch"]);
+  },
+  "Farben und Breiten aus einem fremden Backup bleiben Werte"() {
+    same(load({DEFAULT_COL_WIDTHS: {t: 200}}, `() => [plColor("red;}</style>"), plColorBg("fl2"), plOnColor('x"'), plColor("#12ab34"), rgbCss([1, "2);x", 3]),
+      widthOf({t: "9px\\"><b>"}, "t"), widthOf({t: 120}, "t"), widthOf({t: NaN}, "t")]`),
+    ["var(--fl1)", "var(--fl2-bg)", "var(--fl1-on, #fff)", "#12ab34", "rgb(1,0,3)", 200, 120, 200]);
   },
   "Keine Inline-Handler im Markup (report._script_policy)"() {
     for (const f of ["index.html", "app.js", "dj.js", "generator.js", "replace.js", "backup.js", "rbsmart.js", "rating.js"]) {

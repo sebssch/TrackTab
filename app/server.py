@@ -29,6 +29,7 @@ import mimetypes
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -78,6 +79,7 @@ from . import jobs
 from . import newfiles as newfiles_mod
 from . import lookup as lookup_mod
 from . import media
+from . import placement
 from . import pwa as pwa_mod
 from . import ratings as ratings_mod
 from . import rbjobs as rbjobs_mod
@@ -120,6 +122,10 @@ def _recover_tag_writes() -> None:
         safewrite.recover()
     except Exception as exc:                           # noqa: BLE001
         errlog.log("Abgebrochenes Tag-Schreiben pruefen", exc)
+    try:
+        placement.cleanup(cfgmod.load())
+    except Exception as exc:                           # noqa: BLE001
+        errlog.log("Reste im Ordner TrackTab entfernen", exc)
 
 
 def _pack_old_grids(cfg: dict, delay: float = 20.0) -> None:
@@ -135,20 +141,27 @@ def _pack_old_grids(cfg: dict, delay: float = 20.0) -> None:
         errlog.log("Beatgrids packen", exc)
 
 
+# Zaehlt jeden Nachtrag von _fill_labels(). Geht mit /api/new-files an die Oberflaeche: eine
+# schon geladene Seite holt die Werte dann nach (adoptFilledTags() in app.js).
+_TAGS_FILLED = 0
+
+
 def _fill_labels(cfg: dict, delay: float = 10.0) -> None:
-    """Einmalig nach dem Update: Label und Remixer aller bekannten Dateien lesen
-    (jobs.backfill_labels(), nur Tags). Danach findet der Aufruf nichts mehr."""
+    """Einmalig nach dem Update: Label, Remixer und Herkunft aller bekannten Dateien lesen
+    (jobs.backfill_labels(), jobs.backfill_origins(), nur Tags). Danach findet der Aufruf nichts mehr."""
+    global _TAGS_FILLED
     time.sleep(delay)                       # der Seitenstart geht vor
     try:
         conn = db_mod.connect(cfg)
         try:
-            found = jobs.backfill_labels(conn)
+            found = jobs.backfill_labels(conn) + jobs.backfill_origins(conn)
         finally:
             conn.close()
         if found:
+            _TAGS_FILLED += 1
             REPORT.mark_dirty(cfg)
     except Exception as exc:                           # noqa: BLE001
-        errlog.log("Label und Remixer nachtragen", exc)
+        errlog.log("Label, Remixer und Herkunft nachtragen", exc)
 
 
 def _recheck_tags_if_new(cfg: dict, delay: float = 20) -> None:
@@ -262,7 +275,10 @@ _CSP = ("default-src 'none'; "
         "script-src 'self' 'unsafe-inline'; "
         "connect-src 'self'; "
         "manifest-src 'self'; worker-src 'self'; "
-        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        # 'self': der ZIP-Export ist ein Formular-POST (_post_download_zip()).
+        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+_DRAIN_MAX = 1_000_000            # so viel ungelesener Anfragekoerper wird noch verworfen
+_SOCKET_TIMEOUT_S = 120
 
 # Erlaubte Cover-Bildtypen. Der MIME-Typ eines eingebetteten Covers ist freier
 # Text in der Datei (ID3-APIC, FLAC-Picture) -- ungeprueft ginge er als
@@ -302,6 +318,7 @@ def _sniff_image_mime(data: bytes) -> str:
 
 MAX_UPLOAD = 400 * 1024 * 1024      # Obergrenze fuer per Drag & Drop gepruefte Dateien
 _CHUNK = 256 * 1024
+_SOURCE_MAX = 200                 # Zeichen im Feld "Herkunft"
 
 
 class _ZipStream:
@@ -1230,14 +1247,21 @@ def _music_dates_checked(rows: list[dict], marked: set[str]) -> dict[str, float 
     Track nicht, entscheidet der Pfad im Bibliotheks-Index (MUSIC_INDEX, liest
     beim ersten Mal die ganze Bibliothek, ~22 s, danach 10 min Zwischenspeicher)
     -- nur dort fehlend wird geloescht; (3) unmarkierte ohne Treffer bleiben
-    unmarkiert (nichts zu loeschen, kein Index-Lesen)."""
+    unmarkiert (nichts zu loeschen, kein Index-Lesen). (4) Formate, die Music.app
+    nicht aufnimmt (FLAC), werden nie gesucht: die Titelsuche faende sonst dieselbe
+    Aufnahme als MP3, und der Tag-Abgleich haengte die Zeile auf sie um."""
+    never = {r["path"]: None for r in rows
+             if r["path"] in marked and not media.music_supports(r["path"])}
+    rows = [r for r in rows if media.music_supports(r["path"])]
+    if not rows:
+        return never
     try:
         hits = media.music_added_dates_for(
             [(r["path"], _music_titles(r["path"], r["title"])) for r in rows])
     except Exception as exc:                             # noqa: BLE001
         errlog.log("reanalyse-music", exc)
-        return {}
-    out: dict[str, float | None] = dict(hits)
+        return never
+    out: dict[str, float | None] = {**hits, **never}
     missing = [r["path"] for r in rows if r["path"] not in hits and r["path"] in marked]
     if not missing:
         return out
@@ -1259,53 +1283,159 @@ def _music_dates_checked(rows: list[dict], marked: set[str]) -> dict[str, float 
     return out
 
 
-def _music_remove_path(path: str, titles: list[str], in_music: bool = True) -> tuple[int, bool]:
-    """Bibliothekseintrag(e) einer Datei aus Music.app entfernen -- erst ueber die
-    Titel (schnell), dann, wenn das nichts findet, ueber den Pfad im Index.
-    Music.app kennt einen Track unter dem Titel, den es zuletzt gesehen hat; hat
-    TrackTab ihn danach geaendert, ohne dass Music.app das erfuhr, lief die
-    Titelsuche ins Leere und es blieb eine Karteileiche (an echter Bibliothek
-    14 Stueck). Den Pfad-Rueckfall nur, wenn TrackTab den Track in Music.app
-    weiss ('in_music', Tabelle music_added) -- sonst kostete jede Datei ausserhalb
-    der Music-Bibliothek ein Lesen des Index. Liefert (Anzahl entfernt, Cloud-Hinweis)."""
-    count, cloud = media.remove_from_music_library(path, titles)
-    if count > 0 or not in_music:
-        return count, cloud
+def _music_find_entries(path: str, titles: list[str], by_path: bool = True) -> list[tuple[str, str]]:
+    """[(persistent ID, Ort)] der Music.app-Eintraege einer noch vorhandenen Datei --
+    erst ueber die Titel (schnell), dann, wenn das nichts findet, ueber den Pfad im
+    Index. Music.app kennt einen Track unter dem Titel, den es zuletzt gesehen hat; hat
+    TrackTab ihn danach geaendert, ohne dass Music.app das erfuhr, lief die Titelsuche
+    ins Leere und es blieb eine Karteileiche (an echter Bibliothek 14 Stueck). by_path
+    nur fuer Tracks, die TrackTab in Music.app weiss (Tabelle music_added) -- sonst
+    kostete jede Datei ausserhalb der Music-Bibliothek ein Lesen des Index."""
+    hits = media.music_find_tracks([{"path": path, "titles": titles}])[0]
+    if hits or not by_path:
+        return hits
     key = db_mod.path_norm_key(path)
-    pids = [t["pid"] for t in MUSIC_INDEX.get() if t["path"] and db_mod.path_norm_key(t["path"]) == key]
-    removed = media.music_delete_tracks(pids)
-    MUSIC_INDEX.drop(removed)
-    return len(removed), False
+    return [(t["pid"], t["path"]) for t in MUSIC_INDEX.get()
+            if t["path"] and db_mod.path_norm_key(t["path"]) == key]
 
 
 def _music_find_pids(path: str, titles: list[str]) -> list[str]:
-    """Persistent IDs der Music.app-Eintraege einer noch vorhandenen Datei: ueber
-    die Titel, sonst ueber den Pfad im Index (wie _music_remove_path())."""
-    pids = [pid for pid, _ in media.music_find_tracks([{"path": path, "titles": titles}])[0]]
-    if pids:
-        return pids
-    key = db_mod.path_norm_key(path)
-    return [t["pid"] for t in MUSIC_INDEX.get() if t["path"] and db_mod.path_norm_key(t["path"]) == key]
+    return [pid for pid, _ in _music_find_entries(path, titles)]
 
 
-def _music_delete_keeping(pids: list[str], keep: str) -> None:
-    """Eintraege entfernen, ohne die Datei 'keep' zu verlieren: traegt sie den Namen
-    der alten Datei, kann Music.app den Eintrag auf sie beziehen und sie beim
-    Loeschen in den Papierkorb legen (wie _music_drop_duplicates())."""
-    safe = Path(keep).with_name(f".{Path(keep).name}.aqc-keep")
-    safe.unlink(missing_ok=True)
+def _music_follow(path: str, ino: tuple | None, entries: list[tuple[str, str]]) -> str:
+    """Wo die Datei jetzt liegt: schon das Lesen des Orts kann Music.app eine Datei mit
+    geaenderten Tags umsortieren lassen (siehe media.music_find_tracks()). Nur dieselbe
+    Datei (ino = (Geraet, Inode) von vorher), sonst bleibt es bei path."""
+    if ino is None or os.path.lexists(path):
+        return path
+    places = [p for _, p in entries]
     try:
-        os.link(keep, safe)
-    except OSError:
-        shutil.copy2(keep, safe)
+        places += media.music_locations([pid for pid, _ in entries]).values()
+    except Exception as exc:                             # noqa: BLE001
+        errlog.quiet("server.music_follow", exc)
+    for place in places:
+        try:
+            st = os.stat(place)
+        except OSError:
+            continue
+        if (st.st_dev, st.st_ino) == ino:
+            return place
+    return path
+
+
+def _music_dup_folder() -> Path:
+    return Path(cfgmod.resolve("backup")) / "music-dup"
+
+
+def _music_on_dup_copy(path: str) -> bool:
+    """Zeigt ein Music-Eintrag noch auf eine Kopie aus _music_delete_keeping()? Dann blieb
+    ein Entfernen stecken; die Kopie liegt nicht im Medienordner, Music.app fragt nicht."""
+    return db_mod.path_norm_key(path).startswith(db_mod.path_norm_key(str(_music_dup_folder())) + "/")
+
+
+def _music_delete_keeping(pids: list[str], keep: str) -> list[str]:
+    """Eintraege entfernen, die auf die Datei 'keep' zeigen (koennen), ohne sie zu
+    verlieren. Liegt die Datei eines Eintrags im Medienordner, fragt Music.app per Dialog
+    nach und legt sie danach in den Papierkorb (siehe media.music_delete_tracks()).
+    Deshalb zeigt der Eintrag vorher auf eine Kopie im Backup-Ordner; 'keep' wird nie
+    angefasst. Was danach nicht entfernt ist, zeigt wieder auf 'keep' -- ausser Music.app
+    antwortet nicht: bestaetigt der Nutzer den Dialog spaeter, loeschte es sonst 'keep'.
+    Solche Eintraege bietet /api/music-check an (_music_on_dup_copy()). Die Kopie bleibt
+    liegen, solange noch ein Eintrag auf sie zeigen kann. Liefert die entfernten IDs."""
+    if not pids:
+        return []
+    folder = _music_dup_folder() / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    folder.mkdir(parents=True)
+    copy = folder / Path(keep).name
+    on_copy: set[str] = set()                            # koennen noch auf die Kopie zeigen
+    removed: list[str] = []
+    waiting = False
     try:
-        MUSIC_INDEX.drop(media.music_delete_tracks(pids))
-        time.sleep(0.5)                         # Music.app legt zeitversetzt in den Papierkorb
+        shutil.copy2(keep, copy)
+        _unlock_copy(copy)
+        for pid in pids:
+            on_copy.add(pid)
+            try:
+                media.music_set_location(pid, str(copy))
+            except media.MediaToolMissing as exc:
+                errlog.quiet("server.music_delete_keeping", exc)
+                # Eintrag ohne Datei oder schon weg: da fragt Music.app nicht.
+                at = media.music_track_location(pid)
+                if not at or not _music_on_dup_copy(at):
+                    on_copy.discard(pid)
+                if at:
+                    raise
+        removed, _ = media.music_delete_tracks(pids)
+        on_copy -= set(removed)
+    except (media.MusicNotAnswering, subprocess.TimeoutExpired):
+        waiting = True
+        raise
     finally:
-        if not os.path.lexists(keep):
+        for pid in [] if waiting else sorted(on_copy):
+            try:
+                media.music_set_location(pid, keep)
+                on_copy.discard(pid)
+            except Exception as exc:                     # noqa: BLE001
+                errlog.log("music-delete-keeping", exc)
+                try:
+                    if media.music_track_location(pid) is None:
+                        on_copy.discard(pid)             # Eintrag gibt es nicht mehr
+                except Exception as again:               # noqa: BLE001
+                    errlog.quiet("server.music_delete_keeping", again)
+        if not os.path.lexists(keep) and copy.exists():  # darf nicht vorkommen
+            errlog.log("music-delete-keeping", RuntimeError(f"{keep} war weg, aus der Kopie zurueckgeholt"))
             os.makedirs(os.path.dirname(keep), exist_ok=True)
-            os.rename(safe, keep)
-        safe.unlink(missing_ok=True)
+            shutil.copy2(copy, keep)
+        if not waiting and not on_copy:
+            _music_dup_remove(folder)
+    MUSIC_INDEX.drop(removed)
+    return removed
+
+
+def _unlock_copy(copy: Path) -> None:
+    """Schutz aus dem Finder ("Geschützt") und fehlende Schreibrechte gehen beim Kopieren
+    mit; die eigene Kopie muss sich wieder loeschen lassen."""
+    try:
+        st = os.stat(copy)
+        if getattr(st, "st_flags", 0) & stat.UF_IMMUTABLE:
+            os.chflags(copy, st.st_flags & ~stat.UF_IMMUTABLE)
+        os.chmod(copy, stat.S_IMODE(st.st_mode) | stat.S_IRUSR | stat.S_IWUSR)
+    except OSError as exc:
+        errlog.quiet("server.unlock_copy", exc)
+
+
+def _music_dup_remove(folder: Path) -> None:
+    """Einen Unterordner von _music_delete_keeping() wegraeumen. Scheitert das, bleibt er
+    fuer _music_dup_sweep() liegen -- der Eintrag in Music.app ist da laengst entfernt."""
+    try:
+        for item in folder.iterdir():
+            _unlock_copy(item)
+            item.unlink()
+        folder.rmdir()
+    except OSError as exc:
+        errlog.quiet("server.music_dup_remove", exc)
+
+
+_MUSIC_DUP_NAME = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
+
+
+def _music_dup_sweep(tracks: list[dict]) -> None:
+    """Liegengebliebene Kopien von _music_delete_keeping() entfernen, auf die kein Eintrag
+    mehr zeigt. tracks = frisch gelesene Mediathek; leer = nicht lesbar, dann nichts tun.
+    Juenger als eine Stunde: kann noch zu einem laufenden Entfernen gehoeren."""
+    if not tracks:
+        return
+    used = {db_mod.path_norm_key(os.path.dirname(t["path"])) for t in tracks if t["path"]}
+    try:
+        folders = list(_music_dup_folder().iterdir())
+    except OSError:
+        return
+    for folder in folders:
+        if _MUSIC_DUP_NAME.fullmatch(folder.name) and not folder.is_symlink() and folder.is_dir() \
+                and db_mod.path_norm_key(str(folder)) not in used \
+                and time.time() - folder.stat().st_mtime > 3600:
+            _music_dup_remove(folder)
 
 
 def _music_index_fallback(path: str, ino_key: tuple | None) -> list[tuple[str, str]]:
@@ -1527,12 +1657,12 @@ class _MusicLateMoves:
 
     def since(self, seq: int) -> dict:
         with self._lock:
-            return {"seq": self._seq, "watching": len(self._entries),
+            return {"seq": self._seq, "watching": len(self._entries) + MUSIC_LATE_ADDS.count(),
                     "relinked": [r for s, r in self._results if s > seq]}
 
     def cursor(self) -> dict:
         with self._lock:
-            return {"seq": self._seq, "watching": len(self._entries)}
+            return {"seq": self._seq, "watching": len(self._entries) + MUSIC_LATE_ADDS.count()}
 
     def publish(self, relinked: list[dict]) -> None:
         """Anderswo gefundene Umbenennungen (_MusicIndex) fuer den Client ablegen."""
@@ -1616,6 +1746,125 @@ class _MusicLateMoves:
 
 
 MUSIC_LATE = _MusicLateMoves()
+
+
+class _MusicLateAdds:
+    """
+    Nachkontrolle, wenn Music.app beim Hinzufuegen das Zeitlimit reisst (offener
+    Dialog, Abgleich mit iCloud): es nimmt die Dateien dann oft trotzdem noch an. Die
+    Zeile stuende weiter auf der eigenen Kopie, die von Music.app angelegte Datei
+    erschiene unter "Neue Dateien", ein Aufnehmen legte den Track doppelt an.
+
+    Zu den Zeitpunkten CHECKS_S wird die Mediathek gelesen. Uebernommen wird nur ein
+    Track, der seit dem Aufruf dazukam, keine Zeile hat und nachweislich derselbe Ton
+    ist (placement.outcome()); umgesetzt wie sonst ueber _Handler._music_settle().
+    Nur im Speicher: nach einem Neustart bleibt es beim gemeldeten Fehler.
+    """
+    CHECKS_S = (30.0, 120.0, 600.0)
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, dict] = {}
+        self._watcher: threading.Thread | None = None
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    def watch(self, items, started: float) -> None:
+        """items: [(pfad, placement.identity() von vorher, eigene Kopie in den
+        Papierkorb legen?)], started = Unix-Zeit vor dem Aufruf."""
+        with self._lock:
+            for path, before, trash in items:
+                self._entries[path] = {"t0": time.monotonic(), "step": 0, "before": before,
+                                       "trash": trash, "started": started}
+            if self._entries and self._watcher is None:
+                self._watcher = threading.Thread(target=self._watch, daemon=True,
+                                                 name="music-late-adds")
+                self._watcher.start()
+
+    def _watch(self) -> None:
+        while True:
+            time.sleep(1.0)
+            now = time.monotonic()
+            with self._lock:
+                if not self._entries:
+                    self._watcher = None
+                    return
+                due = {p: e for p, e in self._entries.items()
+                       if now - e["t0"] >= self.CHECKS_S[e["step"]]}
+            if not due:
+                continue
+            try:
+                done = self.check(due)
+            except Exception as exc:                     # noqa: BLE001
+                errlog.log("music-late-adds", exc)
+                done = set()
+            with self._lock:
+                for path, e in due.items():
+                    e["step"] += 1
+                    # Inzwischen neu vorgemerkt (zweiter Versuch): der neue Eintrag bleibt.
+                    if self._entries.get(path) is e and (path in done or e["step"] >= len(self.CHECKS_S)):
+                        del self._entries[path]
+
+    @staticmethod
+    def check(entries: dict[str, dict]) -> set[str]:
+        """Einmal nachsehen, liefert die erledigten Pfade."""
+        cfg = cfgmod.load()
+        if not cfg.get("external_music"):
+            return set(entries)
+        # Vor der Sperre: liest die ganze Mediathek.
+        tracks = [t for t in MUSIC_INDEX.get(0) if t["path"]]
+        key = db_mod.path_norm_key
+        in_music = {key(t["path"]) for t in tracks}
+        done: set[str] = set()
+        with _Handler._add_lock:
+            for path, e in entries.items():
+                conn = db_mod.connect(cfg)
+                try:
+                    if db_mod.row_for_path(conn, path) is None:
+                        continue                         # wird noch gemessen
+                    if db_mod.is_music_added(conn, path):
+                        done.add(path)                   # ein spaeterer Versuch hat geklappt
+                        continue
+                    rows = {key(r["path"]) for r in conn.execute("SELECT path FROM files")}
+                finally:
+                    conn.close()
+                new = path if key(path) in in_music else ""
+                if not new:
+                    for t in tracks:
+                        # Zwei Minuten Luft: Music.app rundet und fuehrt eigene Zeiten.
+                        if (t["added"] or 0) < e["started"] - 120 or key(t["path"]) in rows:
+                            continue
+                        kind = placement.outcome(path, e["before"], t["path"])
+                        if kind == "copied" and placement.edited(path, e["before"]):
+                            # Inzwischen bearbeitet: die eigene Datei gilt, nicht Music.apps aeltere Kopie.
+                            if _Handler._ingest_drop_music_copy(cfg, path, t["path"], [t["pid"]]):
+                                new = path
+                            break
+                        if kind in ("copied", "moved"):
+                            new, ok = _Handler._music_settle(
+                                cfg, path, {"new": t["path"], "kind": kind, "error": ""}, e["trash"])
+                            if not ok:
+                                new = ""
+                            break
+                if not new:
+                    continue
+                done.add(path)
+                audit_log.log("import", path, "Music-Bibliothek (verspaetet)")
+                with _Handler.lock:
+                    conn = db_mod.connect(cfg)
+                    try:
+                        # Vor dem Umzug: move_path() nimmt die Markierung mit.
+                        db_mod.mark_music_added(conn, [path])
+                    finally:
+                        conn.close()
+                if new != path:
+                    MUSIC_LATE.publish(_music_relink(cfg, {path: new}))
+        return done
+
+
+MUSIC_LATE_ADDS = _MusicLateAdds()
 
 
 # Ein Wiederfinden-Lauf ueber neue Dateien zur Zeit (Hintergrund und Aufnehmen):
@@ -1906,6 +2155,19 @@ _REPLACE_REASONS = {"file": "Datei fehlt", "missing": "alter Eintrag nicht mehr 
 
 
 def _rekordbox_replace(cfg: dict, items: list[dict]) -> dict:
+    """_replace_in_rekordbox() mit einer Sicherung fuer alle Tracks zusammen."""
+    with rekordbox_mod.shared_session():
+        return _replace_in_rekordbox(cfg, items)
+
+
+def _drive_missing(path: str) -> bool:
+    """Liegt die Datei auf einem Laufwerk, das gerade nicht angeschlossen ist? Dann ist sie
+    nicht geloescht, und Vorgemerktes muss warten."""
+    volume = fullbackup._volume_of(path)
+    return bool(volume) and not os.path.exists(f"/Volumes/{volume}")
+
+
+def _replace_in_rekordbox(cfg: dict, items: list[dict]) -> dict:
     """Rekordbox-Eintraege durch neue Dateien ersetzen statt umzubiegen (Formatwechsel,
     Neukodierung, Nutzervorgabe): items = [{path (neu), prior_path, content_id?}].
     Neu anlegen mit TrackTabs Grid/Phrasen/Cues, Playlisten/My Tags/Verlauf uebernehmen,
@@ -1949,6 +2211,8 @@ def _rekordbox_replace(cfg: dict, items: list[dict]) -> dict:
     for t in todo:
         path = t["path"]
         try:
+            if _drive_missing(path):
+                raise RuntimeError("Das Laufwerk mit der Datei ist nicht angeschlossen.")
             if not t["content_id"]:
                 plan = {"ok": False, "reason": "missing"}
             else:
@@ -3106,12 +3370,23 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
     # _post_rekordbox_add_playlist).
     _rekordbox_lock = threading.Lock()
     _rekordbox_jobs_lock = threading.Lock()
+    # Ein Aufnehmen in die Bibliothek zur Zeit: die Pruefung "derselbe Ton ist schon
+    # da" sieht nur fertige Zeilen, ein Doppelklick legte sonst alles zweimal an.
+    # Aussen, nie nehmen, wer 'lock' haelt.
+    _add_lock = threading.Lock()
     protocol_version = "HTTP/1.1"
+    timeout = _SOCKET_TIMEOUT_S       # sonst haelt eine offene, stumme Verbindung ihren Thread fuer immer
+    _body_left = 0                    # noch ungelesene Bytes des Anfragekoerpers, siehe _guarded()
     # Pfade aus /api/open-file-pick -- landen bewusst nicht in der DB (siehe
     # dort), duerfen aber trotzdem editiert werden (siehe _authorize_path).
     # Prozesslokal, kein Neustart-Ueberlebender; Freigabe verfaellt nach
     # Untaetigkeit (siehe _PickedPaths).
     _unscanned_paths = _PickedPaths()
+    # Herkunft der Einzelpruefungen beim ERSTEN Einlesen (tags.read_origin()): Regeln, Quick Fix
+    # oder Mixed In Key koennen den Kaufvermerk vor dem Aufnehmen entfernen. Im Tags-Dialog
+    # aenderbar (_post_track_source()).
+    # "" = von TrackTab neu kodiert, kein Original mehr. Prozesslokal wie _unscanned_paths.
+    _drop_origins: dict[str, str] = {}
     # Negativer Cache fuer _try_relocate(): verhindert, dass mehrere Anfragen
     # fuer denselben (weiterhin) fehlenden Pfad je einen vollen
     # Bibliotheks-Scan ausloesen. Prozesslokal, kein Neustart-Ueberlebender.
@@ -3143,7 +3418,9 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         """
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # Nicht "no-referrer": damit schickt der Browser Formulare mit "Origin: null", und
+        # _same_origin() lehnt den ZIP-Export ab. Fremde Seiten erfahren auch so nichts.
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy", _CSP)
 
     def _get_favicon(self) -> None:
@@ -3537,6 +3814,14 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                        else report_mod.rows_to_payload([row], cfg, *marks)[0])
         return out
 
+    @staticmethod
+    def _add_sources(sources: dict[str, str], rows: list) -> None:
+        """Herkunft (db.sources_map()) in kompakte Zeilen neuer Tracks: sonst fehlte sie bis
+        zum naechsten /api/track-stats."""
+        for row in rows:
+            if row:
+                row["pu"] = sources.get(row["p"], "")
+
     def _compact_row(self, conn, cfg: dict, path: str):
         """Eine DB-Zeile im kompakten Report-Format, wie es der Client fuer
         seine DATA-Zeilen erwartet -- None, wenn es den Pfad nicht (mehr)
@@ -3554,7 +3839,22 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             # und wuerde als naechste Anfrage gedeutet -- siehe _body_to_file.
             self.close_connection = True
             raise ValueError(f"Ungültige Länge: {length}")
-        return self.rfile.read(length)
+        return self._read_body(length)
+
+    def _read_body(self, count: int) -> bytes:
+        """Einziger Weg an den Anfragekoerper: zaehlt mit, was noch aussteht."""
+        data = self.rfile.read(count)
+        self._body_left = max(0, self._body_left - len(data))
+        return data
+
+    def _body_length(self) -> int:
+        """Laenge des Koerpers. ValueError, wenn nicht eindeutig ist, wo die naechste Anfrage
+        beginnt: doppelte oder krumme Content-Length, Transfer-Encoding (kann der Server nicht)."""
+        given = self.headers.get_all("Content-Length") or []
+        if self.headers.get("Transfer-Encoding") or len(given) > 1 \
+                or not all(re.fullmatch(r"[0-9]{1,15}", v.strip()) for v in given):
+            raise ValueError("Länge der Anfrage ist nicht eindeutig")
+        return int(given[0]) if given else 0
 
     def _body_to_file(self, fh, limit: int) -> int:
         """Liest den Anfragekoerper blockweise in eine offene Datei.
@@ -3576,7 +3876,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             raise ValueError(f"Ungültige Länge: {length}")
         rest = length
         while rest > 0:
-            block = self.rfile.read(min(_CHUNK, rest))
+            block = self._read_body(min(_CHUNK, rest))
             if not block:
                 self.close_connection = True
                 raise ValueError("Verbindung brach beim Lesen ab")
@@ -3604,14 +3904,29 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         Die Verbindung wird danach geschlossen: ob der Anfragekoerper schon
         gelesen wurde, ist an dieser Stelle unbekannt, und ein Rest im Puffer
         wuerde als naechste Anfrage gedeutet.
+
+        Dasselbe gilt fuer jeden Endpunkt, der seinen Koerper nicht liest: ohne das
+        Verwerfen unten koennte eine fremde Webseite im Koerper einer erlaubten Anfrage
+        eine zweite mit beliebigen Kopfzeilen verstecken, vorbei an _same_origin().
         """
         self._responded = False
         try:
+            self._body_left = self._body_length()
+        except ValueError as exc:
+            self.close_connection = True
+            self._fail(str(exc))
+            return
+        try:
             dispatch()
+            if self._body_left > _DRAIN_MAX:
+                self.close_connection = True
+            while self._body_left and not self.close_connection:
+                if not self._read_body(min(_CHUNK, self._body_left)):
+                    self.close_connection = True
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True       # Browser hat abgebrochen
         except Exception as exc:               # noqa: BLE001
-            errlog.log(f"{self.command} {urlparse(self.path).path}", exc)
+            errlog.log(f"{self.command} {self.path.split('?')[0]}", exc)    # urlparse() kann hier selbst werfen
             self.close_connection = True
             if not self._responded:
                 try:
@@ -3694,7 +4009,9 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             self._send(200, pwa_mod.ICON_APPLE_TOUCH_PNG, "image/png")
         elif route == "/api/ping":
             tools_ok, tools_msg = media.available()
+            nonce = (parse_qs(urlparse(self.path).query).get("n") or [""])[0]
             self._json({"ok": True, "version": "2.0", "instance": access_mod.instance_id(),
+                        "proof": access_mod.ping_proof(nonce, self.server.server_address[1]),
                         "tools_ok": tools_ok, "tools_message": tools_msg})
         elif route == "/api/access-status":
             self._get_access_status()
@@ -3709,7 +4026,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         elif route == "/api/user-tags":
             self._get_user_tags()
         elif route == "/api/track-stats":
-            self._json({"ok": True, **ratings_mod.stats(cfgmod.load())})
+            self._json({"ok": True, **ratings_mod.stats(cfgmod.load(), labels="labels" in self._query())})
         elif route == "/api/rating-changes":
             self._get_rating_changes()
         elif route == "/api/mytag-changes":
@@ -3914,6 +4231,32 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             finally:
                 conn.close()
         self._json({"ok": True, "rating": value, "count": len(paths)})
+
+    def _post_track_source(self) -> None:
+        """Herkunft setzen: {paths, source}, "" leert. Nur Datenbank, nie die Datei
+        (Nutzervorgabe), geht auch nicht nach Rekordbox oder Music.app. Einzelpruefungen
+        haben keine Zeile: vorgemerkt bis zum Aufnehmen (_drop_origins)."""
+        payload = self._json_payload()
+        if payload is None:
+            return
+        source, raw = payload.get("source"), payload.get("paths")
+        if not isinstance(source, str) or not isinstance(raw, list) or not raw:
+            self._fail("Ungültige Anfrage")
+            return
+        source = " ".join(source.split())[:_SOURCE_MAX]
+        paths = list(dict.fromkeys(str(p) for p in raw))
+        with self.lock:
+            conn = db_mod.connect(cfgmod.load())
+            try:
+                drops = {p for p in paths if db_mod.row_for_path(conn, p) is None}
+                if any(p not in self._unscanned_paths for p in drops):
+                    self._fail("Unbekannter Pfad")
+                    return
+                db_mod.set_sources(conn, {p: source for p in paths if p not in drops})
+                self._drop_origins.update(dict.fromkeys(drops, source))
+            finally:
+                conn.close()
+        self._json({"ok": True, "source": source, "count": len(paths)})
 
     def _post_rating_resolve(self) -> None:
         """Entscheidungen aus dem Bewertungs-Dialog (ratings.resolve())."""
@@ -4515,7 +4858,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         if draft is None:
             self._json({"ok": True, "on": on, "plans": plans})
             return
-        change = [p for p, x in plans.items() if p not in ignored and not x.get("mark")]
+        change = [p for p in plans if p not in ignored]
         self._json({"ok": True, "on": on, "change": len(change), "ignored": len(ignored),
                     "same": counts.get("same", 0), "text": counts.get("text", 0),
                     "skipped": counts.get("marker", 0) + counts.get("genre", 0),
@@ -4746,7 +5089,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             added = db_mod.music_added_map(conn)
         finally:
             conn.close()
-        self._json({"added": added})
+        self._json({"added": added, "own": added.own})
 
     def _get_rekordbox_extras(self) -> None:
         """
@@ -5017,6 +5360,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 self.send_response(304)
                 self.send_header("ETag", etag)
                 self.send_header("Content-Length", "0")
+                self._security_headers()
                 self.end_headers()
                 return
 
@@ -5069,6 +5413,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 # den Socket schaufeln -- kein bytes-Objekt je 256-KB-Haeppchen
                 # in Python. wfile puffert die Header, die muessen vorher raus.
                 self.wfile.flush()
+                self.connection.settimeout(None)     # Pause im Player: der Browser liest nicht weiter
                 offset = start
                 while remaining > 0:
                     sent = self.connection.sendfile(fh, offset, remaining)
@@ -5080,6 +5425,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 return                           # Browser hat abgebrochen — normal
             except OSError:
                 remaining = -1                   # Lesefehler mitten im Stream
+            finally:
+                self.connection.settimeout(self.timeout)
             if remaining != 0:
                 # Weniger geschrieben als im Content-Length versprochen. Die
                 # Verbindung ist damit unbrauchbar: bliebe sie offen, liest der
@@ -5141,7 +5488,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         # Dateiname aus der Query kommt vom Client (t()-generiert) -- gegen
         # Header-Injection und Pfadwechsel absichern, nicht blind uebernehmen.
         name = q.get("name", "Tracks.zip")
-        name = "".join(c for c in name if c not in ("\r", "\n", '"', "/", "\\"))[:200] or "Tracks.zip"
+        name = "".join(c for c in name if c.isprintable() and c not in '"/\\')[:200] or "Tracks.zip"
         if not name.lower().endswith(".zip"):
             name += ".zip"
 
@@ -5171,10 +5518,14 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         self.close_connection = True
         self.send_response(200)
         self.send_header("Content-Type", "application/zip")
-        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        # Kopfzeilen sind Latin-1: der echte Name steht kodiert daneben (RFC 5987).
+        plain = name.encode("ascii", "replace").decode("ascii").replace("?", "_")
+        self.send_header("Content-Disposition",
+                         f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}")
         self.send_header("Connection", "close")
         self._security_headers()
         self.end_headers()
+        self.connection.settimeout(None)
         out = _ZipStream(self.wfile)
         try:
             used_names: set[str] = set()
@@ -5293,6 +5644,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             self.send_response(304)
             self.send_header("ETag", etag)
             self.send_header("Content-Length", "0")
+            self._security_headers()
             self.end_headers()
             return
 
@@ -5444,6 +5796,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             self._post_rating()
         elif route == "/api/rating-resolve":
             self._post_rating_resolve()
+        elif route == "/api/track-source":
+            self._post_track_source()
         elif route == "/api/mytag-resolve":
             self._post_mytag_resolve()
         elif route == "/api/user-tags":
@@ -5935,6 +6289,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 # nicht erneut dekodiert (Mixed In Key aendert nur Tags).
                 rows.append(analyse_file((p, st.st_size, st.st_mtime, cfg),
                                          cache=MEASURE_CACHE))
+                rows[-1]["file_origin"] = self._first_origin(cfg, p, rows[-1].get("file_origin"))
             except OSError as exc:
                 rows.append({"path": p, "status": "error", "error": str(exc)})
 
@@ -5952,7 +6307,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 try:
                     music_dates = media.music_added_dates_for(
                         [(r["path"], _music_titles(r["path"], r.get("title")))
-                         for r in rows if r.get("status") != "error"])
+                         for r in rows if r.get("status") != "error"
+                         and media.music_supports(r["path"])])   # sonst traefe der Titel eine MP3
                 except Exception:                          # noqa: BLE001
                     music_dates = {}
             for row in rows:
@@ -6034,6 +6390,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 continue
 
             new = res["new_path"]
+            if old in self._drop_origins:
+                self._drop_origins[new] = self._drop_origins.pop(old)
             # Autorisierung mitnehmen: die Datei ist dieselbe, nur ihr Pfad
             # ist neu -- ohne das faellt sie fuer jeden folgenden Endpunkt
             # (Audio, Tags, Cover, neu messen) in "Unbekannter Pfad".
@@ -6127,14 +6485,14 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 music_ids = []
                 if music_on:
                     music_ids = media.music_track_ids(old, row["title"] or Path(old).stem)
-                os.rename(old, new)
+                safewrite.move_new(old, new)
                 try:
                     for pid in music_ids:
                         media.music_set_location(pid, new)
                     if music_ids:
                         MUSIC_INDEX.invalidate()  # Pfade in Music.app geaendert -> Index veraltet (_music_dates_checked())
                 except Exception:                        # noqa: BLE001
-                    os.rename(new, old)                  # kein toter Music-Track
+                    safewrite.move_new(new, old)         # kein toter Music-Track
                     raise
             except Exception as exc:                     # noqa: BLE001
                 results.append({"path": old, "status": "error", "error": str(exc)})
@@ -6201,37 +6559,103 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 res["row"] = new_rows.get(res["new_path"])
         self._json({"ok": True, "results": results, "rekordbox": rekordbox_result})
 
+    def _music_import(self, cfg: dict, paths: list[str], trash: bool = False) -> dict[str, dict]:
+        """Dateien an Music.app geben und feststellen, was es damit gemacht hat:
+        {pfad: {"new": Ort laut Music.app, "kind": placement.outcome(), "error": Text}}.
+        Einziger Weg fuer Bibliothek aufnehmen und "Neue Dateien". Ohne self.lock
+        aufrufen. Scheitert der ganze Aufruf (Zeitlimit, Music.app nicht erreichbar),
+        steht der Fehler an jeder Datei. Nach einem Zeitlimit koennen Dateien trotzdem
+        noch ankommen: MUSIC_LATE_ADDS sieht spaeter nach. trash wie bei
+        _music_settle(), Kopien im Ordner "TrackTab" gelten immer als eigene."""
+        started = time.time()
+        before = {p: placement.identity(p) for p in paths}
+        try:
+            results = media.music_add(paths)
+        except Exception as exc:                     # noqa: BLE001
+            errlog.log("Music.app: hinzufuegen", exc)
+            text = "Music.app hat nicht rechtzeitig geantwortet" \
+                if isinstance(exc, subprocess.TimeoutExpired) else str(exc) or type(exc).__name__
+            results = [("", text)] * len(paths)
+            if isinstance(exc, subprocess.TimeoutExpired):
+                MUSIC_LATE_ADDS.watch([(p, before[p], trash or placement.is_placed(cfg, p))
+                                       for p in paths], started)
+        finally:
+            MUSIC_INDEX.invalidate()  # Pfade in Music.app geaendert -> Index veraltet (_music_dates_checked())
+        out = {}
+        for path, (new, error) in zip(paths, results):
+            try:
+                kind = placement.outcome(path, before[path], new)
+            except OSError as exc:
+                errlog.log(f"Music.app: Ergebnis pruefen {path}", exc)
+                kind = "unclear"
+            out[path] = {"new": new, "kind": kind, "error": error}
+        return out
+
+    @classmethod
+    def _music_settle(cls, cfg: dict, path: str, res: dict, trash: bool) -> tuple[str, bool]:
+        """Ergebnis von _music_import() fuer eine Datei umsetzen. Liefert (Ort, den die
+        Datenbank fuehren soll; steht dieser Ort in Music.app). trash: hat Music.app
+        kopiert, die Datei am alten Ort in den Papierkorb legen -- nur bei
+        nachweislich gleichem Ton."""
+        new, kind = res["new"], res["kind"]
+        if res["error"]:
+            return path, False
+        if kind == "stayed":
+            return path, True
+        if kind == "moved":
+            return new, True
+        if new and new != path and kind in ("copied", "unclear") and cls._other_track(cfg, path, new):
+            # Der genannte Ort gehoert schon einem anderen Track: weder dessen Zeile
+            # ueberschreiben noch seine Datei weglegen.
+            errlog.log("Music-Import", RuntimeError(f"Music.app nennt fuer {path} einen anderen Track: {new}"))
+            return path, False
+        if kind == "copied":
+            # Kopie ausserhalb der Bibliotheksordner: die Zeile bleibt beim Original
+            # (dort wuerde der naechste Scan sie als fehlend entfernen) -- und das
+            # Original bleibt liegen.
+            if not scanner.is_library_file(cfg, new):
+                audit_log.log("import", path, f"Music-Kopie ausserhalb der Bibliothek: {new}")
+                return path, True
+            if not trash:
+                return new, True
+            try:
+                media.move_to_trash(path)
+                audit_log.log("papierkorb", path, f"Original nach Music-Kopie {new}")
+                return new, True
+            except Exception as exc:                 # noqa: BLE001
+                errlog.log("Music-Import: Original in den Papierkorb", exc)
+        elif not os.path.isfile(path):
+            errlog.log("Music-Import", RuntimeError(f"{path} ist weg, Music.app nennt {new or 'keinen Ort'}"))
+            return path, False
+        return path, cls._ingest_drop_music_copy(cfg, path, new)
+
     def _post_add_to_library(self) -> None:
         """
-        Importiert Dateien richtig in die Music.app-Bibliothek (nicht nur
-        abspielen wie /api/open-music). Bewusst OHNE den ueblichen
-        _known_file()-Datenbankabgleich: die Einzelpruefung (Drag & Drop /
-        nativer Dateidialog, siehe /api/open-file-pick) landet nie in der DB,
-        soll aber trotzdem importieren koennen. Es genuegt hier ein reiner
-        Existenzcheck -- an den Dateien selbst wird nichts geschrieben oder
-        geloescht, sie werden nur ins eigene Music.app importiert.
+        Dateien in die Bibliothek aufnehmen (Knopf in der Einzelpruefung, Import vor
+        dem Eintragen in eine Music-Playlist). Nur Pfade mit DB-Zeile oder aus der
+        eigenen Dateiauswahl (_authorize_path()): was hier hineinkommt, ist danach
+        ueber /api/audio lesbar. Immer nur ein Lauf zur Zeit (_add_lock).
 
-        Der Import ist zugleich der Uebergang von der Einzelpruefung in die
-        eigentliche Bibliotheksliste: ab hier liegt die Datei dauerhaft im
-        Medienordner, also bekommt sie hier auch ihre DB-Zeile (analysiert am
-        endgueltigen Pfad) und einen Eintrag in 'music_added'. Ohne das wuerde
-        sie erst beim naechsten vollen Scan auftauchen.
+        Ablauf je Datei (Nutzervorgabe):
+        1. Liegt sie ausserhalb der Bibliothek: gibt es denselben Ton schon, nur
+           melden ("exists"), sonst Kopie in den Ordner "TrackTab" (placement.place()).
+           Das Original bleibt unberuehrt. Bibliotheksdateien bleiben, wo sie sind.
+        2. Kann Music.app das Format und ist es eingerichtet: dort hinzufuegen und dem
+           Ort folgen, den es nennt. Hat es kopiert, geht die Kopie aus dem Ordner
+           "TrackTab" in den Papierkorb (nie eine Datei von anderswo).
+        3. FLAC, ohne Music.app oder abgelehnt: die Datei bleibt im Ordner "TrackTab".
+        4. Messen am endgueltigen Pfad, DB-Zeile, "Hinzugefuegt".
 
-        Vorbehalt: liegt der Music.app-Medienordner ausserhalb der
-        konfigurierten Bibliothekspfade (cfg["library_paths"]), raeumt der
-        naechste Scan mit --prune diese Zeilen wieder ab -- dieselbe
-        Voraussetzung, unter der schon die Pfadkorrektur unten (move_path)
-        ueberhaupt sinnvoll ist.
+        Antwort: results [{path, final, known, status: imported|exists|failed, existing,
+        music: added|unsupported|failed|off, error}] (known = stand schon vorher in der
+        Bibliothek) und rows positionsgleich zu
+        paths, moved wie bei den Umbenennen-Endpunkten.
         """
-        from .analyzer import MEASURE_CACHE, analyse_file
-
         cfg = cfgmod.load()
-        if not self._require_music(cfg):
-            return
         try:
             payload = json.loads(self._body(1_000_000).decode("utf-8"))
             raw = payload.get("paths")
-            paths = [str(p) for p in raw] if raw is not None else [str(payload["path"])]
+            paths = list(dict.fromkeys([str(p) for p in raw] if raw is not None else [str(payload["path"])]))
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
@@ -6239,64 +6663,104 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             self._fail("Keine Datei angegeben")
             return
         for p in paths:
+            if not self._authorize_path(p)[1]:
+                self._reject_missing(p)
+                return
+        with self._add_lock:
+            self._add_to_library(cfg, paths)
+
+    def _add_to_library(self, cfg: dict, paths: list[str]) -> None:
+        """Kern von _post_add_to_library(), unter _add_lock."""
+        from .analyzer import MEASURE_CACHE, analyse_file
+
+        # Erst hier: ein Lauf davor kann Dateien verschoben oder aufgenommen haben.
+        for p in paths:
             if not os.path.isfile(p):
                 self._fail("Datei existiert nicht (mehr)", 410)
                 return
+        conn = db_mod.connect(cfg)
         try:
-            locations = media.add_to_music_library(paths)
-            MUSIC_INDEX.invalidate()  # Pfade in Music.app geaendert -> Index veraltet (_music_dates_checked())
-        except Exception as exc:                     # noqa: BLE001
-            self._fail(str(exc), 500)
-            return
-        for p in paths:
-            audit_log.log("import", p, "Music-Bibliothek")
+            known = {p for p in paths if db_mod.row_for_path(conn, p) is not None}
+        finally:
+            conn.close()
+        with_music = bool(cfg.get("external_music"))
+        # Was schon eine Zeile hat, bleibt liegen, auch ausserhalb der Bibliotheksordner.
+        inside = {p for p in paths if p in known or scanner.is_library_file(cfg, p)}
+        target = ""
+        if len(inside) < len(paths):
+            try:
+                target = placement.folder(cfg, create=True)
+            except (placement.PlacementError, OSError) as exc:
+                self._fail(str(exc), 409)
+                return
 
-        # Music.app legt die Datei in seinen eigenen Medienordner, wenn dort
-        # "Dateien beim Hinzufuegen kopieren" eingeschaltet ist -- der Pfad in
-        # unserer Datenbank zeigt danach ins Leere und die Datei taucht beim
-        # naechsten Scan als fehlend UND als vermeintlicher Neuzugang auf.
-        # 'location' ist der Pfad, den Music.app dem Track wirklich zuweist:
-        # weicht er ab, wird die DB-Zeile darauf umgeschrieben. locations ist
-        # positionsgleich zu paths (media.add_to_music_library haelt die
-        # Reihenfolge und fuellt Unbekanntes mit einem leeren Eintrag auf).
-        moved: list[dict] = []
-        final: list[str] = []          # je Eingabepfad der Ort, an dem die Datei jetzt liegt
-        for old_path, new_path in zip(paths, locations):
-            if not new_path or new_path == old_path or not os.path.isfile(new_path):
-                final.append(old_path)
+        info = {p: {"path": p, "final": p, "known": p in known, "status": "imported", "existing": "",
+                    "music": "off", "error": ""} for p in paths}
+        # Alles bis zur Datenbank ohne Lock: Kopieren, ffmpeg und AppleScript.
+        batch_audio: dict[str, str] = {}
+        for p in paths:
+            if p in inside:
                 continue
-            if old_path in self._unscanned_paths:
-                self._unscanned_paths.discard(old_path)
-                self._unscanned_paths.add(new_path)
-            moved.append({"old": old_path, "new": new_path})
-            final.append(new_path)
+            audio = media.audio_fingerprint(p)
+            conn = db_mod.connect(cfg)
+            try:
+                twin = batch_audio.get(audio) or db_mod.existing_with_audio(conn, audio)
+            finally:
+                conn.close()
+            if twin:
+                info[p].update(status="exists", existing=twin)
+                continue
+            try:
+                info[p]["final"] = placement.place(p, cfg)
+            except (placement.PlacementError, OSError) as exc:
+                info[p].update(status="failed", error=str(exc))
+                continue
+            audit_log.log("aufgenommen", info[p]["final"], f"Kopie von {p}")
+            if audio:
+                batch_audio[audio] = info[p]["final"]
+
+        todo = [i for i in info.values() if i["status"] == "imported"]
+        if with_music:
+            for i in todo:
+                i["music"] = "added" if media.music_supports(i["final"]) else "unsupported"
+            asked = [i for i in todo if i["music"] == "added"]
+            done = self._music_import(cfg, [i["final"] for i in asked]) if asked else {}
+            for i in asked:
+                at = i["final"]
+                i["final"], in_music = self._music_settle(cfg, at, done[at],
+                                                          trash=placement.is_placed(cfg, at))
+                if not in_music:
+                    i.update(music="failed", error=done[at]["error"]
+                             or "Music.app hat die Datei anders abgelegt als erwartet")
+                else:
+                    audit_log.log("import", at, "Music-Bibliothek")
+                # Doppelte im selben Aufruf zeigen auf den endgueltigen Ort.
+                for other in info.values():
+                    if other["existing"] == at:
+                        other["existing"] = i["final"]
 
         # Erster Abschnitt unter dem Lock: nur Datenbankarbeit. Die Messung
         # selbst liegt bewusst DAZWISCHEN und ohne Lock (siehe unten).
+        moved: list[dict] = []
+        rb_moves: list[dict] = []
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
-                for entry in moved:
-                    entry["_had_row"] = db_mod.move_path(conn, entry["old"], entry["new"])
-                    audit_log.log("verschoben", entry["new"], f"vorher {entry['old']}")
-                # Zeilen erst NACH allen Verschiebungen bauen: _compact_rows()
-                # liest die Markierungstabellen einmal fuer den ganzen Aufruf,
-                # und genau in die schreibt move_path(). Verschraenkt muessten
-                # sie je Eintrag neu gelesen werden -- rund 16.400 Zeilen je
-                # Stueck (siehe _mark_sets).
-                # Nur fuer Eintraege, die schon eine Zeile hatten -- Neuzugaenge
-                # aus der Einzelpruefung (der Normalfall) bekommen ihre Zeile
-                # erst nach der Messung unten, fuer sie lohnt der Bau hier nicht.
-                mit_zeile = [e for e in moved if e.pop("_had_row")]
-                for entry in moved:
-                    entry["row"] = None
-                if mit_zeile:
-                    gebaut = self._compact_rows(conn, cfg, [e["new"] for e in mit_zeile])
-                    for entry, row in zip(mit_zeile, gebaut):
-                        entry["row"] = row
-                # Welche Pfade noch keine Zeile haben, entscheidet sich hier;
-                # gemessen wird gleich ausserhalb des Locks.
-                zu_messen = [p for p in final if db_mod.row_for_path(conn, p) is None]
+                in_rekordbox = db_mod.rekordbox_paths(conn)
+                for i in todo:
+                    old, new = i["path"], i["final"]
+                    if old != new:
+                        if old in self._unscanned_paths:
+                            self._unscanned_paths.discard(old)
+                            self._unscanned_paths.add(new)
+                        # Eine Zeile gibt es nur bei Bibliotheksdateien.
+                        if db_mod.move_path(conn, old, new) and old in in_rekordbox \
+                                and not os.path.isfile(old):
+                            rb_moves.append({"path": new, "prior_path": old})
+                        audit_log.log("verschoben", new, f"vorher {old}")
+                        moved.append({"old": old, "new": new, "row": None})
+                zu_messen = [i["final"] for i in todo
+                             if db_mod.row_for_path(conn, i["final"]) is None]
             finally:
                 conn.close()
 
@@ -6307,11 +6771,10 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         #
         # OHNE Lock: analyse_file() startet ffprobe und ffmpeg und braucht an
         # echtem Material rund 2 Sekunden JE DATEI. Unter dem Lock stand
-        # solange die gesamte Oberflaeche still -- ein Import von 20 Tracks
-        # hat sie rund 40 Sekunden blockiert, auch fuer alles Lesende.
+        # solange die gesamte Oberflaeche still.
         #
         # MEASURE_CACHE: die Einzelpruefung hat denselben Audioinhalt gerade
-        # erst gemessen (/api/analyse-path). Music.apps Kopie hat dieselben
+        # erst gemessen (/api/analyse-path). Die Kopie hat dieselben
         # Audio-Pakete, also wird nur Probe/Tags/Pruefsummen frisch gelesen
         # (~0,2 s statt ~2-3 s je Datei). Was der Cache nicht kennt (Server
         # neu gestartet, Messparameter geaendert), wird parallel gemessen --
@@ -6330,6 +6793,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 fresh = [r for r in pool.map(_measure, zu_messen) if r is not None]
         else:
             fresh = [r for r in map(_measure, zu_messen) if r is not None]
+        self._set_drop_origins(cfg, fresh, {i["final"]: i["path"] for i in todo})
 
         with self.lock:
             conn = db_mod.connect(cfg)
@@ -6338,23 +6802,56 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                     db_mod.save(conn, fresh)
                 # Nur Pfade mit 'files'-Zeile vormerken: fuer eine Datei, die
                 # sich nicht messen liess, gibt es in der Liste nichts, woran
-                # ein Hinzugefuegt-Datum haengen koennte (wie sync_music_added,
-                # das ebenfalls nur bekannte Dateien uebernimmt). Muss VOR dem
-                # Bauen der kompakten Zeilen passieren -- die tragen das Datum
-                # als Feld 'da', nach dem der Client anschliessend sortiert.
-                added = [p for p in final if db_mod.row_for_path(conn, p) is not None]
-                db_mod.mark_music_added(conn, added)
-                for p in added:
-                    db_mod.log_event(conn, "track_added", p, in_music=True)
+                # ein Hinzugefuegt-Datum haengen koennte. Muss VOR dem Bauen der
+                # kompakten Zeilen passieren -- die tragen das Datum als Feld
+                # 'da', nach dem der Client anschliessend sortiert.
+                kept = [i for i in todo if db_mod.row_for_path(conn, i["final"]) is not None]
+                db_mod.mark_music_added(conn, [i["final"] for i in kept if i["music"] == "added"])
+                measured = set(zu_messen)
+                for i in kept:
+                    # Schon bekannte Tracks nur, wenn sie wirklich in Music.app kamen.
+                    if i["final"] in measured or i["music"] == "added":
+                        db_mod.log_event(conn, "track_added", i["final"], in_music=i["music"] == "added")
                 # Positionsgleich zu 'paths', Unbekanntes als None -- der
                 # Client haengt diese Zeilen an seine Bibliotheksliste an.
-                rows = self._compact_rows(conn, cfg, final)
+                rows = self._compact_rows(conn, cfg, [
+                    i["final"] if i["status"] == "imported" else "" for i in info.values()])
+                self._add_sources(db_mod.sources_map(conn), rows)
             finally:
                 conn.close()
             self._rebuild(cfg)
+        row_of = {i["final"]: row for i, row in zip(info.values(), rows) if row is not None}
+        for entry in moved:
+            if entry["old"] in inside:                    # nur diese stehen schon in der Liste
+                entry["row"] = row_of.get(entry["new"])
+        if rb_moves and self._rekordbox_available(cfg):
+            try:
+                _rekordbox_relocate(cfg, rb_moves, [])
+            except Exception as exc:                 # noqa: BLE001
+                errlog.log("In die Bibliothek aufnehmen: Rekordbox", exc)
+        # Music.app sortiert manchmal erst Sekunden spaeter um -- oder nimmt nach einem
+        # Zeitlimit doch noch an, deshalb auch die fehlgeschlagenen.
+        MUSIC_LATE.watch([(i["final"], []) for i in todo if i["music"] in ("added", "failed")])
+        self._json({"ok": True, "count": len(todo), "results": list(info.values()),
+                    "folder": target, "moved": moved, "rows": rows,
+                    "late": MUSIC_LATE.cursor()})
 
-        self._json({"ok": True, "count": len(paths), "locations": locations,
-                    "moved": moved, "final": final, "rows": rows})
+    def _first_origin(self, cfg: dict, path: str, found: str | None) -> str:
+        """Herkunft einer Einzelpruefung: der Stand vom ersten Einlesen bzw. aus dem
+        Tags-Dialog, sonst found (und das ab jetzt). "" fuer von TrackTab neu Kodiertes."""
+        if path not in self._drop_origins:
+            if not found:
+                return ""
+            own = audit_log.reencoded_paths(cfg, audit_log.NOT_ORIGINAL)
+            self._drop_origins[path] = "" if unicodedata.normalize("NFC", path) in own else found
+        return self._drop_origins[path]
+
+    def _set_drop_origins(self, cfg: dict, rows: list[dict], source_of: dict[str, str]) -> None:
+        """Herkunft frisch aufgenommener Dateien: was die Einzelpruefung beim ersten Einlesen
+        fand oder im Tags-Dialog steht, zaehlt vor dem heutigen Stand der Datei."""
+        for r in rows:
+            r["file_origin"] = self._first_origin(cfg, source_of[r["path"]], r.get("file_origin"))
+            self._drop_origins.pop(source_of[r["path"]], None)
 
     # ── Stems (Acapella / Instrumental) ────────────────────────────────────
 
@@ -6492,15 +6989,20 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             music = "unsupported"
         elif cfg.get("external_music"):
             try:
-                loc = media.add_to_music_library([final])
-                MUSIC_INDEX.invalidate()  # Pfade in Music.app geaendert -> Index veraltet (_music_dates_checked())
-                music = True
-                new_path = loc[0] if loc else ""
-                if new_path and new_path != final and os.path.isfile(new_path):
+                # Der Stem ist eben erst entstanden: hat Music.app ihn kopiert, bliebe er im
+                # Bibliotheksordner sonst als "Neue Datei" liegen.
+                trash = scanner.is_library_file(cfg, final)
+                sent = self._music_import(cfg, [final], trash=trash)[final]
+                new_path, music = self._music_settle(cfg, final, sent, trash=trash)
+                if new_path != final:
                     self._unscanned_paths.discard(final)
                     self._unscanned_paths.add(new_path)
+                    audit_log.log("verschoben", new_path, f"vorher {final}")
                     final = new_path
-                audit_log.log("import", final, "Music-Bibliothek (Stem)")
+                if music:
+                    audit_log.log("import", final, "Music-Bibliothek (Stem)")
+                else:
+                    music = sent["error"] or "Music.app hat die Datei anders abgelegt als erwartet"
             except Exception as exc:                  # noqa: BLE001
                 music = str(exc)
 
@@ -6509,6 +7011,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         try:
             st = os.stat(final)
             fresh.append(analyse_file((final, st.st_size, st.st_mtime, cfg)))
+            # Der Kommentar mit dem Kaufvermerk kommt vom Haupttrack, der Stem ist kein Original.
+            fresh[0]["file_origin"] = ""
         except OSError:
             pass
         with self.lock:
@@ -6848,7 +7352,10 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 reads.pop(src, None)
                 status[f"{src}_error"] = str(exc)[:200]
         first = {link["source"]: link["synced_ts"] is None for link in links}
-        plan = playlistsync.merge(kind, tracktab, {s: r["paths"] for s, r in reads.items()}, base, first)
+        # FLAC nimmt Music.app nicht: nie zum Import anbieten, sonst fragte jeder Abgleich neu.
+        cannot = {"music": {p for p in known if not media.music_supports(p)}}
+        plan = playlistsync.merge(kind, tracktab, {s: r["paths"] for s, r in reads.items()}, base, first,
+                                  cannot)
         needs_import = [p for p in plan.get("music", {}).get("add", []) if p not in music_lib] if "music" in reads else []
         summary = {s: {"add": len(plan[s]["add"]), "remove": len(plan[s]["remove"])}
                    for s in ("tracktab", *reads) if s in plan}
@@ -7266,8 +7773,9 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         Rekordbox lesen laeuft ausserhalb von self.lock."""
         try:
             payload = json.loads(self._body(10_000).decode("utf-8"))
-            offset, limit = int(payload.get("offset") or 0), int(payload.get("limit") or 100)
-        except (ValueError, TypeError) as exc:
+            offset = max(0, int(payload.get("offset") or 0))
+            limit = max(1, min(500, int(payload.get("limit") or 100)))
+        except (ValueError, TypeError, AttributeError, OverflowError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
         cfg = cfgmod.load()
@@ -7342,7 +7850,22 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         started = TAGS_SYNC.start(cfgmod.load(), self._rekordbox_lock)
         self._json({"ok": True, "started": started, **TAGS_SYNC.status()})
 
+    _pending_lock = threading.Lock()
+
     def _post_rekordbox_pending_apply(self) -> None:
+        """_apply_rekordbox_pending() mit einer Sicherung fuer alles. Nie zweimal zugleich
+        (zweites Fenster, Doppelklick): beide arbeiteten dieselbe Liste ab und legten
+        Tracks doppelt an."""
+        if not self._pending_lock.acquire(blocking=False):
+            self._fail("Die vorgemerkten Änderungen werden gerade schon übertragen.", 409)
+            return
+        try:
+            with rekordbox_mod.shared_session():
+                self._apply_rekordbox_pending()
+        finally:
+            self._pending_lock.release()
+
+    def _apply_rekordbox_pending(self) -> None:
         """Schreibt alle vorgemerkten Aenderungen in EINEM Durchlauf nach
         master.db: Tag-Aenderungen (siehe _rename_tag_value()) und freigegebene
         Stems (siehe _post_stems_approve()) -- ein Oeffnen, ein Backup, ein
@@ -7375,6 +7898,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                             "sticky": True}, 500)
                 return
             replaced_result = _rekordbox_replace(cfg, replace_items)
+        so_far = f" Schon übertragen: {len(replaced_result['replaced'])}." \
+            if replaced_result and replaced_result["replaced"] else ""
         # Vorgemerktes Entfernen (Papierkorb bei laufendem Rekordbox). Liegt die
         # Datei wieder da, wurde sie zurueckgeholt: dann bleibt der Track.
         removed: list[str] = []
@@ -7387,11 +7912,13 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                         rekordbox_mod.remove_from_collection(list(ids.values()))
                     removed = list(ids)
             except rekordbox_mod.RekordboxRunning as exc:
-                self._json({"ok": False, "error": str(exc), "sticky": True}, 500)
+                self._json({"ok": False, "error": f"{exc}{so_far}", "sticky": True}, 500)
                 return
             except Exception as exc:                      # noqa: BLE001
-                self._fail(str(exc), 500)
+                self._fail(f"{exc}{so_far}", 500)
                 return
+            if removed:
+                so_far += f" Aus der Sammlung entfernt: {len(removed)}."
             for p in removed:
                 wavedetail_mod.forget(p)
                 audit_log.log("rekordbox", p, "aus Sammlung entfernt (vorgemerkt)")
@@ -7437,10 +7964,10 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                         _mytag_set_base(cfg, {p: stem_mytags[p]["names"]
                                               for p in stem_result.get("mytags_ok") or [] if p in stem_mytags})
         except rekordbox_mod.RekordboxRunning as exc:
-            self._json({"ok": False, "error": str(exc), "sticky": True}, 500)
+            self._json({"ok": False, "error": f"{exc}{so_far}", "sticky": True}, 500)
             return
         except Exception as exc:                      # noqa: BLE001
-            self._fail(str(exc), 500)
+            self._fail(f"{exc}{so_far}", 500)
             return
         # Auch 'nicht gefunden' und 'doppelt' gelten als erledigt -- sie stehen
         # danach im Protokoll und tauchen unter "Pfade korrigieren" wieder auf
@@ -7451,7 +7978,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         stems_done = (list(stem_result["added"]) + list(stem_result["skipped"])
                       + [i["path"] for i in stem_items
                          if stem_meta.get(i["path"]) is None
-                         or not os.path.isfile(i["path"])])
+                         or not (os.path.isfile(i["path"]) or _drive_missing(i["path"]))])
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
@@ -7652,6 +8179,12 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             self._fail(f"Ungültige Anfrage: {exc}")
             return
         done = {"updated": [], "not_found": [], "errors": {}, "merged": [], "removed": []}
+        # Der Pfad geht nach master.db: nur Dateien, die es gibt und die TrackTab kennt.
+        done["not_found"] += [m["prior_path"] for m in moves if self._known_file(m["path"]) is None
+                              or not os.path.isfile(m["path"])]
+        moves = [m for m in moves if m["prior_path"] not in done["not_found"]]
+        done["not_found"] += [m["path"] for m in merges if m["path"] and self._known_file(m["path"]) is None]
+        merges = [m for m in merges if not m["path"] or m["path"] not in done["not_found"]]
         if not moves and not merges and not removes:
             self._json({"ok": True, **done})
             return
@@ -7674,7 +8207,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         Ergebnis sofort in 'done' ein (Teilerfolg bei einer Ausnahme)."""
         if removes:
             with self._rekordbox_lock:
-                rres = rekordbox_mod.remove_from_collection(removes)
+                rres = rekordbox_mod.remove_from_collection(removes, missing_only=True)
+            done["not_found"] += rres.get("skipped") or []
             gone = {str(item["content_id"]): item.get("path") or "" for item in rres.get("removed") or []}
             done["removed"] = list(gone)
             for cid, path in gone.items():
@@ -7687,6 +8221,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 mres = rekordbox_mod.merge_duplicate_contents(merges)
             merged = mres["merged"]
             done["merged"] = merged
+            done["not_found"] += mres.get("skipped") or []
             by_stale = {m["stale_id"]: m for m in merges}
             keep = {by_stale[s]["path"]: by_stale[s]["live_id"] for s in merged if by_stale[s]["path"]}
             if keep:
@@ -7714,6 +8249,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         with self._rekordbox_lock:
             result = rekordbox_mod.update_relocated_tracks(moves, metadata)
         _note_relocate_result(cfg, result, "ueber Abgleich-Popup")
+        done["not_found"] += result.pop("not_found", None) or []
         done.update(result)
 
     @staticmethod
@@ -7838,14 +8374,15 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
     def _music_dup_groups(tracks: list[dict]) -> list[list[dict]]:
         groups: dict[str, list[dict]] = {}
         for t in tracks:
-            if t["path"]:
+            if t["path"] and not _music_on_dup_copy(t["path"]):
                 groups.setdefault(db_mod.path_norm_key(t["path"]), []).append(t)
         return [g for g in groups.values() if len(g) > 1]
 
     def _post_music_check(self) -> None:
         """
         "Music.app abgleichen" mit Schaltern: findet Eintraege ohne Datei
-        (Ausrufezeichen in Music.app) und Eintraege, die zu zweit oder mehr auf
+        (Ausrufezeichen in Music.app; auch Reste eines abgebrochenen Entfernens,
+        _music_on_dup_copy()) und Eintraege, die zu zweit oder mehr auf
         DIESELBE Datei zeigen. Aendert nichts -- die Vorschau entscheidet, was
         /api/music-cleanup entfernt.
 
@@ -7865,10 +8402,12 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             return
         try:
             tracks = MUSIC_INDEX.get(max_age=0)
+            _music_dup_sweep(tracks)
             refresh = _music_refresh_paths(cfg)
             if refresh["relinked"]:
                 self._rebuild(cfg)
-            dead = [self._music_entry(t) for t in tracks if not t["path"]] if want_dead else []
+            dead = [self._music_entry(t) for t in tracks
+                    if not t["path"] or _music_on_dup_copy(t["path"])] if want_dead else []
             dups: list[dict] = []
             if want_dups:
                 groups = self._music_dup_groups(tracks)
@@ -7898,13 +8437,9 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         /api/music-check erneut geprueft: 'dead' nur ohne Datei, 'dups' nur,
         wenn ein anderer, NICHT mit entfernter Eintrag dieselbe Datei behaelt.
 
-        Duplikate brauchen eine Sicherung: Music.app legt die Datei eines
-        Eintrags aus seinem Medienordner beim Entfernen selbst in den Papierkorb
-        (an einer Testdatei bestaetigt) -- auch die, auf die der verbleibende
-        Eintrag zeigt. Deshalb vorher ein Hardlink unter backup/music-dup/,
-        danach die Datei an ihren Ort zurueck und den Ort des behaltenen
-        Eintrags ausdruecklich darauf setzen (music_set_location(), sonst koennte
-        dessen Alias der Datei in den Papierkorb gefolgt sein). Kein Lock: nur
+        Duplikate nur ueber _music_drop_duplicates(): beim Entfernen eines Eintrags mit
+        Datei im Medienordner fragt Music.app nach und legt sie danach in den Papierkorb
+        -- auch die, auf die der verbleibende Eintrag zeigt. Kein Lock: nur
         Music.app und Dateien, keine Datenbank.
         """
         cfg = cfgmod.load()
@@ -7923,26 +8458,41 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         try:
             tracks = MUSIC_INDEX.get()
             by_pid = {t["pid"]: t for t in tracks}
-            dead = [p for p in want_dead if p in by_pid and not by_pid[p]["path"]]
-            removed_dead = media.music_delete_tracks(dead)
+            dead = [p for p in want_dead if p in by_pid
+                    and (not by_pid[p]["path"] or _music_on_dup_copy(by_pid[p]["path"]))]
+            errors: list[str] = []
+            waiting = False
+            try:
+                removed_dead, _ = media.music_delete_tracks(dead)
+            except media.MusicNotAnswering as exc:
+                removed_dead, waiting = exc.removed, True
+                errors.append(str(exc))
             MUSIC_INDEX.drop(removed_dead)
             for pid in removed_dead:
                 t = by_pid[pid]
                 audit_log.log("music-karteileiche", f"{t['artist']} - {t['name']}", pid)
 
             removed_dups: list[str] = []
-            errors: list[str] = []
             for group in self._music_dup_groups(tracks):
                 drop = [t for t in group if t["pid"] in want_dups]
                 keep = [t for t in group if t["pid"] not in want_dups]
+                if waiting:
+                    break                       # jeder weitere Aufruf haengt auch
                 if not drop or not keep:
                     continue                    # nie alle Eintraege einer Datei
                 path = keep[0]["path"]
                 try:
                     removed_dups += self._music_drop_duplicates(cfg, path, keep[0], drop)
                 except Exception as exc:            # noqa: BLE001
-                    errors.append(f"{Path(path).name}: {exc}")
+                    gone = getattr(exc, "removed", [])
+                    removed_dups += gone
+                    for pid in gone:
+                        audit_log.log("music-duplikat", path, pid)
+                    waiting = isinstance(exc, (media.MusicNotAnswering, subprocess.TimeoutExpired))
+                    errors.append(f"{Path(path).name}: {media.MusicNotAnswering() if waiting else exc}")
                     errlog.log("music-cleanup", exc)
+                    if waiting:
+                        MUSIC_INDEX.invalidate()
         finally:
             self._music_cleanup_lock.release()
         self._json({"ok": True, "removed_dead": len(removed_dead),
@@ -7953,31 +8503,18 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         dabei erhalten (siehe _post_music_cleanup())."""
         if not os.path.isfile(path):
             raise RuntimeError("Datei nicht gefunden")
-        safe_dir = Path(cfgmod.resolve("backup")) / "music-dup" / time.strftime("%Y%m%d-%H%M%S")
-        safe_dir.mkdir(parents=True, exist_ok=True)
-        safe = safe_dir / Path(path).name
-        try:
-            os.link(path, safe)                 # gleiche Datei, kein Platzbedarf
-        except OSError:
-            shutil.copy2(path, safe)            # anderes Volume
-        removed = media.music_delete_tracks([t["pid"] for t in drop])
-        MUSIC_INDEX.drop(removed)
-        time.sleep(0.5)                         # Music.app legt zeitversetzt in den Papierkorb
-        if not os.path.lexists(path):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            os.rename(safe, path)
-        media.music_set_location(keep["pid"], path)
-        if media.music_track_location(keep["pid"]) != path:
-            raise RuntimeError(f"Eintrag zeigt nicht mehr auf die Datei, Sicherung: {safe}")
-        if safe.exists():
-            safe.unlink()
-        try:
-            safe_dir.rmdir()
-        except OSError:
-            pass
-        for t in drop:
-            if t["pid"] in removed:
-                audit_log.log("music-duplikat", path, t["pid"])
+        removed = _music_delete_keeping([t["pid"] for t in drop], path)
+        for pid in removed:
+            audit_log.log("music-duplikat", path, pid)
+
+        def stays() -> bool:
+            at = media.music_track_location(keep["pid"])
+            return bool(at) and db_mod.path_norm_key(at) == db_mod.path_norm_key(path)
+
+        if not stays():
+            media.music_set_location(keep["pid"], path)
+            if not stays():
+                raise RuntimeError("Der behaltene Eintrag zeigt nicht mehr auf die Datei")
         return removed
 
     def _post_pick_folder(self) -> None:
@@ -8004,7 +8541,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         zaehlt bewusst nicht zur automatischen Rotation in backup/.
         """
         cfg = cfgmod.load()
-        default_name = time.strftime("quality-%Y%m%d-%H%M%S.db")
+        # Nicht "quality-...": so heissen die automatischen, die nach und nach geloescht werden.
+        default_name = time.strftime("TrackTab-Backup-%Y%m%d-%H%M%S.db")
         try:
             dest = media.choose_save_path("Backup speichern unter", default_name,
                                            str(backup_mod.backup_dir(cfg)))
@@ -8036,6 +8574,10 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             return
         if chosen is None:
             self._json({"ok": True, "cancelled": True})
+            return
+        # Erst hier pruefen: der Dialog kann minutenlang offen stehen.
+        if SCAN.is_running() or fullbackup.JOB.is_running():
+            self._fail("Es läuft gerade ein Scan oder ein Backup. Bitte warte, bis es fertig ist.", 409)
             return
         try:
             with fullbackup.no_quit("restore"), self.lock:
@@ -8165,56 +8707,72 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
 
         cfg = cfgmod.load()
 
-        # Muss VOR move_to_trash() laufen: remove_from_music_library() liest
-        # 'location' je Kandidat einzeln von der noch vorhandenen Datei --
-        # nach dem Papierkorb waere das nicht mehr moeglich, die Music.app-
-        # Karteileiche bliebe garantiert stehen (genau das war der Bug).
+        # Reihenfolge (am echten Music.app bestaetigt, 12/2026):
+        # 1. Eintraege in Music.app suchen, solange die Datei da ist -- danach ist ihr
+        #    'location' nicht mehr lesbar und die Karteileiche bliebe stehen.
+        # 2. Datei in den Papierkorb.
+        # 3. Eintraege loeschen. Laege die Datei noch im Medienordner, oeffnete Music.app
+        #    einen Dialog und hinge, bis ihn jemand beantwortet.
         # Laeuft bei eingestellter Music App IMMER, nicht nur fuer Pfade in
         # 'music_added': der Track kann auch ausserhalb von TrackTab (oder
         # vor dem ersten Abgleich) in Music.app gelandet sein. Sicher, weil
         # nur ein Treffer mit exakt gleichem Dateipfad geloescht wird.
-        # Titel mit Dateiname als Rueckfallebene: Music.app selbst benennt
-        # taglose Importe so, siehe remove_from_music_library().
         library_error = None
-        cloud_note = False
-        removed_from_music = False
-        music_missed = False
+        music_waiting = cloud_note = removed_from_music = music_missed = False
+        entries: list[tuple[str, str]] = []
+        try:
+            st = os.stat(path)
+            ino = (st.st_dev, st.st_ino)
+        except OSError:
+            ino = None
+
+        def music_failed(exc: Exception) -> None:
+            nonlocal library_error, music_waiting
+            errlog.log("papierkorb-music", exc)
+            MUSIC_INDEX.invalidate()                     # wird evtl. spaeter doch geloescht
+            music_waiting = isinstance(exc, (media.MusicNotAnswering, subprocess.TimeoutExpired))
+            library_error = str(media.MusicNotAnswering()) if music_waiting else str(exc)
+
         if cfg.get("external_music"):
-            # Alle Titel, unter denen Music.app den Track kennen kann: noch nicht
-            # abgeschickte Vormerkung (alter Titel), aktueller Titel, Dateiname.
-            titles = MUSIC_TAGS.forget(path) + [row["title"] or "", Path(path).stem]
             try:
-                count, cloud_note = _music_remove_path(path, titles, in_music)
-                if count > 0:
-                    removed_from_music = True
-                    audit_log.log("music-entfernt", path)
-                else:
-                    # TrackTab weiss den Track in Music.app, gefunden wurde er
-                    # weder ueber Titel noch Pfad: dem Nutzer sagen, statt still
-                    # eine moegliche Karteileiche zu hinterlassen.
-                    music_missed = in_music
+                entries = _music_find_entries(path, _music_titles(path, row["title"]), in_music)
             except Exception as exc:                     # noqa: BLE001
-                library_error = str(exc)
+                music_failed(exc)
 
         # Fehlt die Datei schon, gibt es nichts mehr in den Papierkorb zu legen
-        # -- 'POSIX file ... as alias' scheitert dann mit -1700. Haeufigster
-        # Anlass: Music.app legt eine Datei seines Medienordners beim
-        # Entfernen aus der Bibliothek (oben) selbst in den Papierkorb. Die DB-Zeile und die Merkmale
-        # raeumen wir trotzdem ab, sonst bliebe die Zeile nicht entfernbar.
-        already_gone = not os.path.lexists(path)
-        if not already_gone:
+        # -- 'POSIX file ... as alias' scheitert dann mit -1700. Die DB-Zeile und die
+        # Merkmale raeumen wir trotzdem ab, sonst bliebe die Zeile nicht entfernbar.
+        # Zweiter Versuch, falls Music.app die Datei gerade umsortiert hat.
+        for attempt in (1, 2):
+            at = _music_follow(path, ino, entries)
+            already_gone = not os.path.lexists(at)
+            if already_gone:
+                break
             try:
-                media.move_to_trash(path)
+                media.move_to_trash(at)
+                break
             except Exception as exc:                     # noqa: BLE001
-                # Music.app legt die Datei nach 'delete' zeitversetzt in den
-                # Papierkorb -- zwischen lexists() und Finder-Aufruf kann sie
-                # verschwinden. Dann ist das Ziel erreicht, kein Fehler.
-                if os.path.lexists(path):
+                if attempt == 2 or os.path.lexists(at):
                     self._fail(f"Papierkorb: {exc}", 500)
                     return
-                already_gone = True
-        audit_log.log("papierkorb-durch-music" if (already_gone and removed_from_music)
-                      else "datei-fehlt-entfernt" if already_gone else "papierkorb", path)
+        audit_log.log("datei-fehlt-entfernt" if already_gone else "papierkorb", at)
+
+        MUSIC_TAGS.forget(path)
+        if entries:
+            try:
+                removed, cloud_note = media.music_delete_tracks([pid for pid, _ in entries])
+                MUSIC_INDEX.drop(removed)
+                removed_from_music = bool(removed)
+            except Exception as exc:                     # noqa: BLE001
+                removed_from_music = bool(getattr(exc, "removed", None))
+                music_failed(exc)
+            if removed_from_music:
+                audit_log.log("music-entfernt", at)
+        if not (removed_from_music or library_error):
+            # TrackTab weiss den Track in Music.app, gefunden wurde er weder ueber
+            # Titel noch Pfad: dem Nutzer sagen, statt still eine moegliche
+            # Karteileiche zu hinterlassen.
+            music_missed = in_music and bool(cfg.get("external_music"))
 
         with self.lock:
             conn = db_mod.connect(cfg)
@@ -8233,7 +8791,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         rekordbox_result = _rekordbox_forget(cfg, [path], rb_session)
         self._json({"ok": True, "total": total, "removed_from_music": removed_from_music,
                      "rekordbox": rekordbox_result,
-                     "music_error": library_error, "music_cloud_note": cloud_note,
+                     "music_error": library_error, "music_waiting": music_waiting,
+                     "music_cloud_note": cloud_note,
                      "music_missed": music_missed, "already_gone": already_gone})
 
     def _post_convert(self) -> None:
@@ -8288,6 +8847,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             paths = [str(p) for p in payload["paths"]]
             target = str(payload["target"])
             trash_original = bool(payload.get("trash_original", True))
+            session = str(payload.get("rb_session") or "")
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
@@ -8326,7 +8886,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             music_find_error = ""
             if cfg.get("external_music") and trash_original and was_music_added:
                 try:
-                    old_pids = _music_find_pids(path, [row["title"] or "", Path(path).stem])
+                    old_pids = _music_find_pids(path, _music_titles(path, row["title"]))
                 except Exception as exc:                 # noqa: BLE001
                     music_find_error = str(exc)
 
@@ -8360,6 +8920,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 if trash_original:
                     self._unscanned_paths.discard(path)
                 self._unscanned_paths.add(new_path)
+                self._drop_origins[new_path] = ""
                 audit_log.log("convert", new_path, detail)
                 entry["row"] = outcome["row"]
                 results.append(entry)
@@ -8371,6 +8932,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 try:
                     if trash_original:
                         db_mod.move_path(conn, path, new_path)
+                        # Nutzervorgabe: Herkunft nur fuers unveraenderte Original.
+                        db_mod.set_sources(conn, {new_path: ""})
                     db_mod.save(conn, [outcome["row"]])
                     if trash_original:
                         # Der von move_path() mitgezogene Waveform-/Cover-
@@ -8401,11 +8964,16 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                     if old_pids:
                         MUSIC_TAGS.forget(path)
                         _music_delete_keeping(old_pids, new_path)
-                    in_music = media.music_supports(new_path)
-                    locations = media.add_to_music_library([new_path]) if in_music else []
-                    MUSIC_INDEX.invalidate()  # Pfade in Music.app geaendert -> Index veraltet (_music_dates_checked())
-                    final_path = locations[0] if locations and locations[0] else new_path
-                    if final_path != new_path and os.path.isfile(final_path):
+                    in_music, final_path = False, new_path
+                    MUSIC_INDEX.invalidate()
+                    if media.music_supports(new_path):
+                        done = self._music_import(cfg, [new_path], trash=True)[new_path]
+                        final_path, in_music = self._music_settle(cfg, new_path, done, trash=True)
+                        if not in_music:
+                            entry["music_error"] = done["error"] or \
+                                "Music.app hat die Datei anders abgelegt als erwartet"
+                    if final_path != new_path:
+                        audit_log.log("verschoben", final_path, f"vorher {new_path}")
                         with self.lock:
                             conn = db_mod.connect(cfg)
                             try:
@@ -8420,7 +8988,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                             if in_music:
                                 db_mod.mark_music_added(conn, [new_path])
                             else:
-                                # move_path() hat die Markierung des Originals mitgezogen.
+                                # move_path() hat die Markierung des Originals mitgezogen; nach einem
+                                # Zeitlimit setzt sie MUSIC_LATE_ADDS, sobald die Datei ankommt.
                                 db_mod.set_music_added(conn, new_path, None)
                             # Zeile erst NACH mark_music_added() bauen: rows_to_payload()
                             # liest daraus im/da, nach da sortiert der Client.
@@ -8439,9 +9008,12 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             # ist eine eigene, hier nicht angefragte Aktion.
             if was_rekordbox and trash_original:
                 # Laeuft Rekordbox, merkt der Helfer dauerhaft vor.
-                entry["rekordbox"] = _rekordbox_relocate(
+                with rekordbox_mod.backup_session(session):
+                    entry["rekordbox"] = _rekordbox_relocate(
                     cfg, [{"path": new_path, "prior_path": path}])
 
+            if entry.get("row"):
+                entry["row"]["pu"] = ""         # siehe _post_rewrite()
             results.append(entry)
 
         if any_db_mutated:
@@ -8476,6 +9048,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             conn = db_mod.connect(cfg)
             try:
                 db_mod.save(conn, [row])
+                db_mod.set_sources(conn, {path: ""})      # Herkunft gilt nur fuers Original
                 conn.execute("DELETE FROM waveform WHERE path = ?", (path,))
                 conn.commit()
                 in_rekordbox = path in db_mod.rekordbox_known_paths(conn)
@@ -8492,6 +9065,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         compact = report_mod.rows_to_payload(
             [row], cfg, ignored, corrected, rekordbox, music_added,
             dup_dismissed, genremood)[0]
+        compact["pu"] = ""              # sonst bliebe die Herkunft in der Oberflaeche stehen
         # Neu kodiert = Rekordbox' Analyse passt nicht mehr (Versatz haengt am Encoder):
         # derselbe Pfad, aber ersetzen statt stehen lassen.
         rb_result = None
@@ -8531,6 +9105,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             self._fail(str(exc), 500)
             return
         audit_log.log("reencode", path, f"auf {kbps} kbps")
+        self._drop_origins[path] = ""
 
         if row is not None:
             # Der Pfad hat zufaellig doch eine DB-Zeile (z.B. eine bereits
@@ -8541,6 +9116,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 conn = db_mod.connect(cfg)
                 try:
                     db_mod.save(conn, [fresh_row])
+                    db_mod.set_sources(conn, {path: ""})
                     conn.execute("DELETE FROM waveform WHERE path = ?", (path,))
                     conn.commit()
                 finally:
@@ -8651,6 +9227,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
+                if "comment" in fields:          # vor update_tags(), siehe dort
+                    commentfield_mod.remember_written(conn, cfg, {path: fields["comment"]})
                 db_mod.update_tags(
                     conn, path,
                     {**fields, "key": key_canon, "key_raw": fields["key"]}
@@ -9514,7 +10092,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             hi = float(payload["hi"]) if payload.get("hi") is not None else None
             seq = [round(float(v), 2) for v in payload["seq"]][:64] if payload.get("seq") else None
             main = float(payload["main"]) if payload.get("main") else None
-            if main is not None and not 20 <= main <= 400:
+            if any(v is not None and not 0 < v <= 1000 for v in (lo, hi, *(seq or []))) \
+                    or (main is not None and not 20 <= main <= 400):       # auch NaN und inf
                 raise ValueError("Tempo außerhalb des Bereichs")
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
@@ -10318,6 +10897,9 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
+        if not self._authorize_fast(path):
+            self._reject_missing(path)
+            return
         cfg = cfgmod.load()
         self._autocue_drop_proposals([path], cfg)
         djhistory.write(path, "autocue_discard", cfg)
@@ -10989,7 +11571,11 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         if fetched is None:
             self._fail("Cover konnte nicht geladen werden", 502)
             return
-        data, mime = fetched
+        data = fetched[0]
+        mime = _sniff_image_mime(data)
+        if not mime:                     # der Content-Type ist nur eine Behauptung
+            self._fail("Cover konnte nicht geladen werden", 502)
+            return
 
         try:
             tags_mod.write_cover(path, data, mime)
@@ -11114,6 +11700,13 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         except (ValueError, TypeError, AttributeError) as exc:
             self._fail(f"Ungültige Anfrage: {exc}")
             return
+        # "In die Bibliothek aufnehmen" legt Kopien in den beobachteten Ordner "TrackTab",
+        # ihre Zeile entsteht erst nach dem Import: nie beide zugleich.
+        with self._add_lock:
+            self._new_files_ingest(payload, wanted, asked)
+
+    def _new_files_ingest(self, payload: dict, wanted: list[str], asked: dict) -> None:
+        """Kern von _post_new_files_ingest(), unter _add_lock."""
         if SCAN.is_running():
             self._json({"ok": False, "error": "scan_running"}, 409)
             return
@@ -11121,6 +11714,11 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         offered = self._ingest_steps(cfg)
         steps = {k: bool(v and asked.get(k, True)) for k, v in offered.items()}
         listed = NEW_FILES.listed()
+        conn = db_mod.connect(cfg)
+        try:                                             # waehrend des Wartens aufgenommen
+            listed = {p for p in listed if db_mod.row_for_path(conn, p) is None}
+        finally:
+            conn.close()
         if payload.get("relink_only"):
             pool = [p for p in listed if os.path.isfile(p) and scanner.is_library_file(cfg, p)]
             self._json({"ok": True, "relinked": self._ingest_relink(cfg, pool)})
@@ -11163,6 +11761,10 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 for pfad, present in rekordbox_present.items():
                     db_mod.set_rekordbox_present(conn, pfad, present)
                 known = [p for p in paths if db_mod.row_for_path(conn, p) is not None]
+                # Vorher als Einzelpruefung geoeffnet: die dort erkannte oder eingetragene
+                # Herkunft zaehlt vor dem heutigen Stand der Datei.
+                db_mod.set_sources(conn, {p: self._drop_origins.pop(p) for p in known
+                                          if p in self._drop_origins})
             finally:
                 conn.close()
         parts = {k for k in ("bpmkey", "genremood") if steps[k]}
@@ -11180,10 +11782,11 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         # Music.app: was dort fehlt, hinzufuegen (Nutzervorgabe: immer, wenn
         # Music.app eingerichtet ist). Gekaufte Tracks stehen schon drin.
         final = {p: p for p in known}
+        missing: list[str] = []
         music_new: list[str] = []
         music_error = ""
         if steps["music"]:
-            missing = [p for p in known if not added_dates.get(p)]
+            missing = [p for p in known if not added_dates.get(p) and media.music_supports(p)]
             # Gegenprobe ueber den Pfad im Bibliotheks-Index: die Titelsuche
             # kann einen Track verfehlen (anderer Titel in Music.app), ein
             # zweites "add" legte dann einen doppelten Eintrag an. Ist der
@@ -11210,56 +11813,33 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                         finally:
                             conn.close()
                 missing = [p for p in missing if p not in found]
-            if missing:
-                try:
-                    locations = media.add_to_music_library(missing)
-                    MUSIC_INDEX.invalidate()
-                    music_new = missing
-                except Exception as exc:             # noqa: BLE001
-                    locations = []
-                    music_error = str(exc)
-                for old, new in zip(missing, locations):
-                    audit_log.log("import", old, "Music-Bibliothek (neue Datei)")
-                    if not (new and new != old and os.path.isfile(new)):
-                        continue
-                    # Kopie ausserhalb der Bibliotheksordner: die Zeile bleibt
-                    # beim Original (dort wuerde der naechste Scan sie als
-                    # fehlend entfernen) -- und das Original bleibt liegen.
-                    if scanner.is_library_file(cfg, new):
-                        final[old] = new
-                    else:
-                        audit_log.log("import", old, f"Music-Kopie ausserhalb der Bibliothek: {new}")
-        # Music.app hat kopiert (Medienordner): das Original bliebe als
-        # ungefuehrte Doppelung liegen. Nutzervorgabe: ohne Rueckfrage in den
-        # Papierkorb -- aber nur, wenn die Kopie existiert und nachweislich
-        # derselbe Ton ist (Audio-Kennung). Sonst (oder wenn der Papierkorb
-        # scheitert) bleiben Zeile UND Original: eine auf die Kopie umgezogene
-        # Zeile liesse das Original ohne Zeile zurueck, es stuende wieder unter
-        # "Neue Dateien" und ein zweites Aufnehmen legte es in Music.app doppelt an.
+        # Hat Music.app kopiert, bliebe das Original als ungefuehrte Doppelung liegen.
+        # Nutzervorgabe: ohne Rueckfrage in den Papierkorb -- aber nur, wenn die Kopie
+        # existiert und nachweislich derselbe Ton ist (_music_settle()). Sonst (oder
+        # wenn der Papierkorb scheitert) bleiben Zeile UND Original: eine auf die Kopie
+        # umgezogene Zeile liesse das Original ohne Zeile zurueck, es stuende wieder
+        # unter "Neue Dateien" und ein zweites Aufnehmen legte es in Music.app doppelt an.
+        # Lag die Datei lose im Medienordner, hat Music.app sie verschoben: nur folgen.
         trashed = 0
-        copy_kept: set[str] = set()
-        for old, new in list(final.items()):
-            if new == old:
-                continue
-            same = False
-            if os.path.isfile(new):
-                try:
-                    # Leere Kennung = nicht lesbar: zwei Fehlschlaege waeren sonst "gleich".
-                    fp_old = media.audio_fingerprint(old)
-                    same = bool(fp_old) and fp_old == media.audio_fingerprint(new)
-                except Exception:                    # noqa: BLE001
-                    same = False
-            if same:
-                try:
-                    media.move_to_trash(old)
-                    audit_log.log("papierkorb", old, f"Original nach Music-Kopie {new}")
-                    trashed += 1
+        marked: list[str] = []
+        failures: list[str] = []
+        if missing:
+            done = self._music_import(cfg, missing, trash=True)
+            for old in missing:
+                final[old], in_music = self._music_settle(cfg, old, done[old], trash=True)
+                if done[old]["error"]:
+                    failures.append(done[old]["error"])
                     continue
-                except Exception as exc:             # noqa: BLE001
-                    errlog.log("ingest: Original in den Papierkorb", exc)
-            final[old] = old
-            if not self._ingest_drop_music_copy(cfg, old, new):
-                copy_kept.add(old)
+                audit_log.log("import", old, "Music-Bibliothek (neue Datei)")
+                music_new.append(old)
+                trashed += done[old]["kind"] == "copied" and final[old] != old
+                # Zeigt Music.app weiter auf eine nicht uebernommene Kopie, ist das
+                # Original NICHT der Music-Eintrag: markiert, haengte der naechste
+                # Tag-Abgleich die Zeile ueber den Titel auf die Kopie um.
+                if in_music:
+                    marked.append(final[old])
+        if failures:
+            music_error = failures[0] + (f" ({len(failures)} Dateien)" if len(failures) > 1 else "")
         with self.lock:
             conn = db_mod.connect(cfg)
             try:
@@ -11267,11 +11847,6 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                     if new != old:
                         db_mod.move_path(conn, old, new)
                         audit_log.log("verschoben", new, f"vorher {old}")
-                # Zeigt Music.app weiter auf die Kopie (Umsetzen gescheitert), ist das
-                # Original NICHT der Music-Eintrag: markiert, haengte der naechste
-                # Tag-Abgleich die Zeile ueber den Titel auf die Kopie um und das
-                # Original stuende wieder unter "Neue Dateien".
-                marked = [final[p] for p in music_new if p not in copy_kept]
                 if marked:
                     db_mod.mark_music_added(conn, marked)
             finally:
@@ -11299,6 +11874,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                     db_mod.log_event(conn, "track_added", row["path"],
                                      in_music=db_mod.is_music_added(conn, row["path"]))
                 marks = self._mark_sets(conn)
+                sources = db_mod.sources_map(conn)
             finally:
                 conn.close()
             self._rebuild(cfg)
@@ -11313,7 +11889,9 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             except Exception as exc:                 # noqa: BLE001
                 errlog.log("ingest: Rekordbox nach Music-Kopie", exc)
         compact = report_mod.rows_to_payload(rows, cfg, *marks)
-        self._json({"ok": True, "rows": compact, "skipped": skipped,
+        self._add_sources(sources, compact)
+        MUSIC_LATE.watch([(final[p], []) for p in missing])
+        self._json({"ok": True, "rows": compact, "skipped": skipped, "late": MUSIC_LATE.cursor(),
                     "in_music": sum(1 for p in known if added_dates.get(p)),
                     "music_added": len(music_new), "music_error": music_error,
                     "moved": sum(1 for o, n in final.items() if o != n),
@@ -11325,7 +11903,21 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                     "analysis_errors": analysis.get("analysis_errors", []),
                     "rekordbox": {"running": rekordbox_running}})
 
-    def _ingest_drop_music_copy(self, cfg: dict, old: str, new: str) -> bool:
+    @staticmethod
+    def _other_track(cfg: dict, path: str, new: str) -> bool:
+        """Hat 'new' (auch in anderer Schreibweise) schon eine eigene Zeile?"""
+        key = db_mod.path_norm_key(new)
+        if key == db_mod.path_norm_key(path):
+            return False
+        conn = db_mod.connect(cfg)
+        try:
+            return any(db_mod.path_norm_key(r["path"]) == key
+                       for r in conn.execute("SELECT path FROM files"))
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _ingest_drop_music_copy(cfg: dict, old: str, new: str, pids: list[str] = ()) -> bool:
         """Music.app hat beim Aufnehmen nach 'new' kopiert, uebernommen wird die
         Kopie aber nicht (Ton nicht bestaetigt oder Original nicht in den
         Papierkorb). Die Zeile bleibt beim Original -- dann muss auch Music.app
@@ -11333,16 +11925,24 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         Dateien" und ein zweites Aufnehmen legte den Track in Music.app doppelt an.
         Erst den Eintrag umsetzen (music_set_location()), dann die Kopie in den
         Papierkorb. Scheitert das Umsetzen, bleibt die Kopie liegen (Music.app
-        spielt sie) und wird nur protokolliert. True = Music.app zeigt aufs Original."""
-        audit_log.log("import", old, f"Music-Kopie nicht uebernommen (Ton nicht bestaetigt): {new}")
+        spielt sie) und wird nur protokolliert. pids = Eintraege der Kopie, falls bekannt
+        (sonst Suche ueber den Titel). True = Music.app zeigt aufs Original."""
+        from . import rename as rename_mod
+
+        if _Handler._other_track(cfg, old, new):
+            errlog.log("ingest: Music-Kopie", RuntimeError(f"{new} gehoert zu einem anderen Track, bleibt liegen"))
+            return False
+        audit_log.log("import", old, f"Music-Kopie nicht uebernommen: {new}")
         try:
             conn = db_mod.connect(cfg)
             try:
                 row = db_mod.row_for_path(conn, old)
             finally:
                 conn.close()
-            title = (row["title"] if row is not None else "") or Path(old).stem
-            pids = media.music_track_ids(new, title)
+            # Ohne Zeile (gerade erst in den Ordner "TrackTab" kopiert) aus der Datei.
+            title = (row["title"] if row is not None else rename_mod.read_meta(old).get("title")) \
+                or Path(old).stem
+            pids = pids or media.music_track_ids(new, title)
             if not pids:
                 raise RuntimeError("Music-Eintrag der Kopie nicht gefunden")
             for pid in pids:
@@ -11570,7 +12170,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
         rekordbox_moves = [
             {"path": r["new"], "prior_path": r["old"]}
             for r in relinked if r["old"] in rekordbox_before
-        ] + retry_moves
+        ] + [m for m in retry_moves
+             if os.path.isfile(m["path"]) and self._authorize_path(m["path"])[1]]
 
         # Neu gemessen = andere Aufnahme: Rekordbox nicht umbiegen (die Zeile traegt
         # nach run_scan() schon die neue Kennung, deshalb ausdruecklich uebergeben).
@@ -11703,7 +12304,7 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
                 conn.close()
             relink["relinked"] = [{"old": p, "new": p, "row": r} for p, r in zip(paths, rows) if r]
         self._json({"ok": True, "enabled": on, "watcher": FSWATCH.status(),
-                    **NEW_FILES.snapshot(), **relink})
+                    "tags_filled": _TAGS_FILLED, **NEW_FILES.snapshot(), **relink})
 
     def _ingest_relink(self, cfg: dict, pool: list[str]) -> list[dict]:
         """Neue Dateien, die in Wahrheit verschoben/umbenannt sind (eine Zeile
@@ -11848,8 +12449,8 @@ class _Handler(BackupApi, BaseHTTPRequestHandler):
             media_root = self._music_media_root(cfg)
             if media_root:
                 prefix = os.path.realpath(media_root) + os.sep
-                outside = [p for p in snap["paths"]
-                           if not os.path.realpath(p).startswith(prefix)]
+                outside = [p for p in snap["paths"] if media.music_supports(p)
+                           and not os.path.realpath(p).startswith(prefix)]
         self._json({"ok": True, "paths": snap["paths"], "steps": steps,
                     "workers": cfgmod.worker_count(), "media_root": media_root,
                     "outside_media": outside, "scan_running": SCAN.is_running()})

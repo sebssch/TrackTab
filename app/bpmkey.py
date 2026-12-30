@@ -178,13 +178,13 @@ def plan_fields(cfg: dict, result: dict, existing: dict) -> dict:
     bpm = int(result.get("bpm") or 0)
     key_txt = tags.key_file_value(camelot, cfg) if camelot else ""
 
-    mode = _mode(cfg.get("bpmkey_write_key", "yes"))
+    mode = _mode(cfg.get("bpmkey_write_key", "if_empty"))
     if mode != "no" and key_txt:
         if not (mode == "if_empty" and existing.get("key")) \
                 and str(existing.get("key_raw") or "") != key_txt:
             fields["key"] = key_txt
 
-    mode = _mode(cfg.get("bpmkey_write_bpm", "yes"))
+    mode = _mode(cfg.get("bpmkey_write_bpm", "if_empty"))
     if mode != "no" and bpm > 0:
         old = int(round(float(existing.get("bpm") or 0)))
         if not (mode == "if_empty" and old > 0) and old != bpm:

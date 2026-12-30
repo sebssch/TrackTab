@@ -1,13 +1,12 @@
 // ── Regel-Editor fuer Smart Playlists in Rekordbox ────────────────────────
 // Derselbe Dialog wie bei eigenen Smart Playlists (#rulesOverlay, openRulesDialog()), aber
 // mit den Regeln, die Rekordbox selbst kennt: es berechnet den Inhalt, nicht TrackTab.
-// Alle TrackTab-Felder stehen trotzdem in der Auswahl, die uebrigen gesperrt unter einer
-// Ueberschrift, die Rekordbox als Grund nennt (Nutzervorgabe). Eine Regel ist hier
+// Alle TrackTab-Felder stehen trotzdem in der Auswahl, durchgehend alphabetisch, die uebrigen
+// gesperrt mit Rekordbox als Grund hinter dem Namen (Nutzervorgabe). Eine Regel ist hier
 // {prop, op, unit, left, right} wie in Rekordbox (Server: rbsmart.py).
 //
 // key: das TrackTab-Feld (smartFields()), dem es entspricht -- von dort kommt die
-// Beschriftung, sonst aus rbsmart.f_<prop>. open: Rekordbox kennt es, aber das Format der
-// Werte ist noch nicht belegt (rbsmart.UNCONFIRMED), deshalb vorerst gesperrt.
+// Beschriftung, sonst aus rbsmart.f_<prop>.
 const RB_SMART_FIELDS = [
   {prop: "artist", key: "a", kind: "text"}, {prop: "name", key: "t", kind: "text"},
   {prop: "album", key: "al", kind: "text"}, {prop: "albumArtist", key: "aa", kind: "text"},
@@ -20,7 +19,7 @@ const RB_SMART_FIELDS = [
   {prop: "label", key: "lb", kind: "text"},
   {prop: "fileName", kind: "text"}, {prop: "counter", key: "pr", kind: "num"}, {prop: "myTag", kind: "mytag"},
   {prop: "rating", key: "rt", kind: "rating"}, {prop: "grouping", kind: "color"}, {prop: "dateReleased", kind: "date"},
-  {prop: "mixName", open: true}, {prop: "dateCreated", open: true},
+  {prop: "mixName", kind: "text"}, {prop: "dateCreated", kind: "date"},
 ];
 // Operatoren je Art: [Nummer in Rekordbox, Beschriftung].
 // bpm steht in Rekordbox mal 100 (128,11 = "12811"), rating als Sterne 0 bis 5.
@@ -45,22 +44,18 @@ function rbSmartLabel(prop) {
 }
 // Feld einer Regel, wenn TrackTab sie bearbeiten kann, sonst null (bleibt, wie sie ist).
 function rbSmartFieldOf(rule) {
-  const f = RB_SMART_FIELDS.find(x => x.prop === rule.prop && !x.open);
+  const f = RB_SMART_FIELDS.find(x => x.prop === rule.prop);
   if (!f || !RB_SMART_OPS[f.kind].some(o => o[0] === rule.op)) return null;
   return (rule.op === 6 || rule.op === 7) && !RB_SMART_UNITS.includes(rule.unit) ? null : f;
 }
-// Auswahl der Felder: erst, was Rekordbox kennt, darunter gesperrt der Rest mit Grund.
-function rbSmartFieldGroups() {
-  const byLabel = (a, b) => cmpText(a.label, b.label);
+// Auswahl der Felder: eine alphabetische Liste. locked = Grund der Sperre, sonst leer.
+function rbSmartFieldList() {
   const known = new Set(RB_SMART_FIELDS.map(f => f.key).filter(Boolean));
-  const own = open => RB_SMART_FIELDS.filter(f => !!f.open === open)
-    .map(f => ({value: f.prop, label: rbSmartLabel(f.prop)})).sort(byLabel);
   return [
-    {label: t("rbsmart.group_known"), locked: false, items: own(false)},
-    {label: t("rbsmart.group_unknown"), locked: true,
-     items: smartFields().filter(f => !known.has(f.key)).map(f => ({value: `x-${f.key}`, label: f.label})).sort(byLabel)},
-    {label: t("rbsmart.group_open"), locked: true, items: own(true)},
-  ];
+    ...RB_SMART_FIELDS.map(f => ({value: f.prop, label: rbSmartLabel(f.prop), locked: ""})),
+    ...smartFields().filter(f => !known.has(f.key))
+      .map(f => ({value: `x-${f.key}`, label: f.label, locked: t("rbsmart.lock_unknown")})),
+  ].sort((a, b) => cmpText(a.label, b.label));
 }
 function rbSmartNewRule(prop, options) {
   const f = RB_SMART_FIELDS.find(x => x.prop === prop), op = RB_SMART_OPS[f.kind][0][0];
@@ -113,8 +108,8 @@ function rbSmartRowHtml(rule, i, options) {
       + (span ? `<select data-ruleunit="${i}">${RB_SMART_UNITS.map(u => opt(u, t(`rbsmart.unit_${u}`), u === rule.unit)).join("")}</select>` : "");
   }
   return `<div class="rulerow">
-    <select class="rulefield" data-rulefield="${i}">${rbSmartFieldGroups().map(g =>
-      `<optgroup label="${esc(g.label)}">${g.items.map(o => opt(o.value, o.label, o.value === rule.prop, g.locked)).join("")}</optgroup>`).join("")}</select>
+    <select class="rulefield" data-rulefield="${i}">${rbSmartFieldList().map(o =>
+      opt(o.value, o.locked ? `${o.label} (${o.locked})` : o.label, o.value === rule.prop, !!o.locked)).join("")}</select>
     <select class="ruleop" data-ruleop="${i}">${RB_SMART_OPS[field.kind].map(([op, label]) => opt(op, t(label), op === rule.op)).join("")}</select>
     <span class="ruleval-wrap rulevals">${value}</span>
     ${field.unit ? `<span class="ruleunit">${esc(t(field.unit))}</span>` : ""}

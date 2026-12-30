@@ -260,7 +260,7 @@ class Move(unittest.TestCase):
         # Gleicher Mac: kein "mehrere Macs", es gilt das juengste vollstaendige.
         for chosen in (OUTSIDE / "ziel", folder.parent, folder):
             info = migrate.inspect(str(chosen))
-            self.assertEqual((info["set"], info["music"]), (str(folder), str(folder.parent / "Musik")))
+            self.assertEqual((info["set"], info["music"]), (str(folder), str(folder.parent / "Files")))
         (folder.parent / fb.OWNER).write_text('{"id": "anderer"}')
         with self.assertRaises(migrate.MoveError) as caught:
             migrate.inspect(str(OUTSIDE / "ziel"))
@@ -516,11 +516,11 @@ class Move(unittest.TestCase):
 
     def test_browser_settings_follow_the_switch(self):
         self.conn.close()
-        fb.remember_browser(self.cfg, "app", {"theme": "dark"})
+        fb.remember_browser(self.cfg, "app", {"tracktab.theme": "dark", "fremd": "x"})
         self.addCleanup(fb.browser_path(self.cfg).unlink, True)
         fb.run(self.cfg, OPTS)
         self.wipe_old()
-        for keep, want in ((True, {"theme": "dark"}), (False, {})):
+        for keep, want in ((True, {"tracktab.theme": "dark"}), (False, {})):
             migrate.prepare(self.cfg, migrate.inspect(str(OUTSIDE / "ziel")))
             NEW.mkdir(parents=True, exist_ok=True)
             migrate.set_root(self.cfg, 0, str(NEW))
@@ -626,6 +626,52 @@ class Move(unittest.TestCase):
         migrate.apply(self.cfg)
         self.assertEqual(len(self.titles()), 4)
 
+    def test_a_crash_after_the_swap_still_takes_the_settings(self):
+        for finish_only in (False, True):
+            with self.subTest(finish_only=finish_only):
+                self.setUp()
+                self.packed(music=False)
+                shutil.copytree(OLD, NEW, dirs_exist_ok=True)
+                self.wipe_old()
+                migrate.prepare(self.cfg, migrate.inspect(str(OUTSIDE / "ziel")))
+                migrate.set_root(self.cfg, 0, str(NEW))
+                migrate.match(self.cfg)
+                with mock.patch.object(migrate, "_take_settings", side_effect=OSError("Absturz")), \
+                        self.assertRaises(OSError):
+                    migrate.apply(self.cfg)
+                self.assertEqual(migrate.session(self.cfg)["phase"], "swapped")
+                self.assertNotEqual(config.load()["library_paths"], [str(NEW)])
+                if finish_only:
+                    migrate.finish(self.cfg)
+                else:
+                    with mock.patch.object(migrate.backup_mod, "restore_backup", side_effect=AssertionError("doppelt")):
+                        self.assertEqual(migrate.apply(self.cfg)["problems"], [])
+                    self.assertEqual(migrate.session(self.cfg)["phase"], "applied")
+                self.assertEqual((config.load()["library_paths"], len(self.titles())), ([str(NEW)], 4))
+                migrate.finish(self.cfg)
+
+    def test_a_backup_brings_only_known_files(self):
+        for name, rel, ok in (("models", "autocue-library/20261104-153012/manifest.json", True),
+                              ("models", "autocue-library/20261104-153012/boese.py", False),
+                              ("models", "autocue-library/../x/manifest.json", False),
+                              ("models", "demucs/modell.onnx", False),
+                              ("favicons", "www.beatport.com.ico", True), ("favicons", "a/b.ico", False),
+                              ("autocue-training", "runs/20261104/train.log", True),
+                              ("autocue-training", "start.command", False)):
+            self.assertEqual(migrate._known_file(name, Path(rel)), ok, rel)
+
+    def test_a_database_with_triggers_is_refused(self):
+        bad = OUTSIDE / "ausloeser.db"
+        bad.unlink(missing_ok=True)
+        migrate.backup_mod._vacuum_into(config.resolve(self.cfg["db_path"]), bad)
+        conn = sqlite3.connect(bad)
+        conn.execute("CREATE TRIGGER t AFTER UPDATE ON files BEGIN DELETE FROM playlists; END")
+        conn.commit()
+        conn.close()
+        with self.assertRaises(ValueError):
+            migrate.backup_mod.restore_backup(bad, self.cfg)
+        self.assertEqual(len(self.titles()), 4)
+
     def test_old_database_backup_and_wrong_level(self):
         """Ein .db-Backup kennt keine Musikordner; gewaehlt wird eine Ebene zu hoch."""
         saved = migrate.backup_mod.create_backup(self.cfg)
@@ -704,7 +750,7 @@ class Move(unittest.TestCase):
         folder = self.packed()
         self.wipe_old()
         home = OUTSIDE / "neu" / "home"
-        extra = folder.parent / "Musik" / fb.EXTRA_DIR / "Users" / "alt"
+        extra = folder.parent / "Files" / fb.EXTRA_DIR / "Users" / "alt"
         cloud = "Library/Mobile Documents/com~apple~CloudDocs/ok.mp3"
         for name in ("Library/LaunchAgents/x.plist", "Library/LaunchAgents/x.mp3", ".zshenv", ".ssh/x.mp3",
                      "Downloads/x.command", "Downloads/ok.mp3", cloud):
@@ -744,6 +790,33 @@ class Move(unittest.TestCase):
         self.assertEqual((values["external_music"], values["theme"]), (installed, "dark"))
         self.assertEqual((values["extensions"], values["shops"]), ([".mp3", ".flac"], [good]))
         self.assertEqual(sorted(dropped), sorted([str(script), str(app), ".pdf", "Boese", "kaputt"]))
+
+    def test_settings_of_the_wrong_kind_never_arrive(self):
+        """Ein Wert falscher Art liesse config.load() scheitern: TrackTab startete nicht mehr."""
+        bad = {"cutoff_classes": "x", "fft_size": 10 ** 9, "smooth_hz": float("inf"), "search_floor_hz": "viel",
+               "backup_keep": 0, "column_widths": {"edit": {"t": "1px;}<b>"}}, "autocue_model": "../../x",
+               "accent_color": "red;}", "column_views": [{"id": 3}], "db_path": "/tmp/x.db", "erfunden": 1,
+               "status_column_movable": "ja", "skip_head_pct": [1]}
+        values, _dropped = migrate.new_settings(self.cfg, json.dumps(bad), [], ["", ""])
+        for key in set(bad) - {"column_widths", "column_views"}:
+            self.assertNotIn(key, values)
+        self.assertNotIn("px", json.dumps(values.get("column_widths")))
+        settings.import_local(values)
+        self.assertEqual(config.load()["fft_size"], config.defaults()["fft_size"])
+
+    def test_own_settings_arrive_complete(self):
+        gone = {*settings.MACHINE_KEYS, "library_paths", "version", "column_views"}
+        own = {k: v for k, v in config.defaults().items() if k not in gone and v is not None}
+        own |= {"dj_waveform_source": "rekordbox", "bpmkey_comment_content": "key", "autocue_conf_drop2": 0.4}
+        values, dropped = settings.clean_imported(own)
+        self.assertEqual((dropped, {k for k in own if values.get(k) != own[k]}), ([], set()))
+
+    def test_an_unusable_import_keeps_the_old_file(self):
+        before = config.local_config_path().read_bytes()
+        with mock.patch.object(config, "reload", side_effect=[ValueError("kaputt"), None]), \
+                self.assertRaises(ValueError):
+            settings.import_local({"theme": "dark"})
+        self.assertEqual(config.local_config_path().read_bytes(), before)
 
     def test_an_emptied_shop_list_stays_empty(self):
         bad = {"name": "Boese", "url": "javascript:alert(1)//{q}"}
@@ -1031,7 +1104,7 @@ class Http(unittest.TestCase):
             start.assert_not_called()
             fb.update_state(own(), retry_at=0)
             plans.tick(config.load(), lambda: False)
-            self.assertEqual((answer("now")["ok"], start.call_args.kwargs), (True, {"scheduled": True}))
+            self.assertEqual((answer("now")["ok"], start.call_args.kwargs), (True, {"scheduled": True, "by_user": True}))
         self.assertTrue(self.call("/api/fullbackup/plan", {**plan, "id": ident, "folder": ""})[1]["ok"])
         with mock.patch.object(fb, "start_backup", return_value=True) as start:
             self.assertTrue(self.call("/api/fullbackup/start", {"plan": ident, "music": False})[1]["ok"])
@@ -1070,7 +1143,7 @@ class Http(unittest.TestCase):
             data = self.call("/api/migrate/pick", {"plan": item["id"], "name": folder.name})[1]
         self.assertEqual((data["ok"], data["rb_version"]["verdict"]), (True, "older"))
         self.assertEqual(self.call("/api/migrate/pick", {"name": folder.name})[1]["code"], "no_plan")
-        self.assertEqual(self.call("/api/migrate/pick", {"plan": item["id"], "name": "../x"})[1]["code"], "no_backup")
+        self.assertEqual(self.call("/api/migrate/pick", {"plan": item["id"], "name": "../x"})[1]["code"], "no_set")
 
     def test_queued_copy_blocks_direct_changes(self):
         calls, copy = [], {"op": "duplicate", "node_id": "5", "name": "Kopie", "tmp_id": "tmp-1", "folder": False,

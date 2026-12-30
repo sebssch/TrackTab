@@ -86,6 +86,8 @@ def mp3_lead_samples(path: str) -> int | None:
     at = next((i for i in (frame.find(m, 0, 64) for m in (b"Xing", b"Info")) if i >= 0), -1)
     if at < 0:
         return 0
+    if len(frame) < at + 8:                             # abgeschnittene Datei
+        return None
     flags = struct.unpack(">I", frame[at + 4:at + 8])[0]
     tag = at + 8 + sum(n for bit, n in ((1, 4), (2, 4), (4, 100), (8, 4)) if flags & bit)
     if not frame[tag:tag + 9].startswith((b"LAME", b"Lav")) or len(frame) < tag + 24 or len(second) < 4:

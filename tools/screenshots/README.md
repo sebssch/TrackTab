@@ -15,6 +15,8 @@ node tools/screenshots/shoot.mjs --out <tmp-ordner>  # Probelauf, Bilder ansehen
 node tools/screenshots/shoot.mjs                     # schreibt nach docs/
 ```
 
+- Englische README: `shoot.mjs --lang en <szenen>` schreibt nach `docs/en/`. Dort liegen nur die Bilder,
+  die `readme.md` nutzt (`grep -o 'docs/en/[^)" ]*' readme.md`); aendert sich eine Szene, beide Sprachen aufnehmen.
 - Einzelne Szenen: `shoot.mjs 031 043` (Namensanfaenge). Fehler suchen: `--eval "<js>"`.
 - `FEHL <name>` in der Ausgabe = das alte Bild bleibt liegen. Jeder Fehlschlag gehoert behoben.
 - Nach Code-Aenderungen an der Oberflaeche die Demo neu anlegen, sonst ist der Report alt.
@@ -29,8 +31,22 @@ node tools/screenshots/shoot.mjs                     # schreibt nach docs/
 | `run_demo.py` | Server mit Einmal-Adresse in `url.txt`, Rekordbox-Datenbank abgeklemmt |
 | `shoot.mjs` | Chrome ohne Fenster, Deutsch, hell. Ganze Ansichten 1680×1000 (Faktor 1,25), Ausschnitte 1440×900 (Faktor 1,5). Blendet die Versionsnummer aus |
 | `scenes.mjs` | Eine Szene je Bild; der Name ist der Dateiname in `docs/` |
+| `gif.mjs`, `gif_compose.py` | GIF am Anfang der README (Startbildschirm, Auto Cue), Zoom und Tempo |
 
 `shoot.mjs` bricht ab, wenn die Gegenstelle nicht die Demo-Instanz ist. Diese Pruefung nie entfernen.
+
+## GIF der README
+
+```bash
+node tools/screenshots/gif.mjs                       # beide Sprachen, ~1 min, schreibt nach docs/
+node tools/screenshots/gif.mjs en --out <tmp-ordner> # Probelauf
+```
+
+- Startet und beendet die Demo-Instanz selbst: `run_demo.py` darf dabei nicht laufen. Danach ist
+  die Demo-Datenbank wieder auf dem alten Stand.
+- Beatgrid und Phrasen misst die Demo wirklich, die Cues sind nachgestellt (kein Modell in der Demo).
+- Neu aufnehmen, wenn sich Startbildschirm, Farben oder die DJ-Ansicht aendern. Verschiebt sich das
+  Layout, den Ausschnitt `ZOOM` in `gif_compose.py` anpassen.
 
 ## Neue oder geaenderte Szene
 

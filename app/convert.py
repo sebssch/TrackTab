@@ -27,6 +27,7 @@ from pathlib import Path
 
 from . import media
 from . import probe as probe_mod
+from . import safewrite
 from . import tags as tags_mod
 
 _ENCODE_TIMEOUT_S = 600
@@ -180,16 +181,56 @@ def convert_format(path: str, target: str, cfg: dict,
 
         # Ab hier ist die neue Datei geprueft und vollstaendig -- erst jetzt
         # wird das Original beruehrt (bzw. bewusst NICHT, siehe trash_original).
-        if trash_original:
-            media.move_to_trash(str(src))
-        os.replace(str(tmp), str(new_path))
+        new_path = _put_in_place(tmp, new_path, src, trash_original)
     finally:
         _cleanup(tmp)
 
     st = os.stat(new_path)
     row = analyzer.analyse_file((str(new_path), st.st_size, st.st_mtime, cfg))
+    row["file_origin"] = ""          # der Kaufvermerk im Kommentar gilt nur fuers Original
     return {"status": "converted", "old_path": str(src), "new_path": str(new_path),
             "row": row, "trashed": trash_original}
+
+
+def _put_in_place(tmp: Path, target: Path, src: Path, trash_original: bool) -> Path:
+    """Gibt der fertigen Datei ihren Namen, ohne je eine andere zu ueberschreiben, und legt
+    das Original weg. Reihenfolge: erst liegt die neue Datei, dann geht das Original in
+    den Papierkorb. Nur wenn beide gleich heissen (ALAC -> AAC in .m4a), umgekehrt; der
+    fertige Ton bleibt dann auch bei einem Fehler liegen. Liefert den endgueltigen Pfad."""
+    same_name = target.exists() and target.samefile(src)
+    if trash_original and same_name:
+        media.move_to_trash(str(src))
+    for attempt in range(5):
+        try:
+            safewrite.move_new(tmp, target)
+            break
+        except FileExistsError:                  # inzwischen vergeben: naechster freier Name
+            if attempt == 4:
+                raise
+            target = _unique_target(target.parent, src.stem, target.suffix)
+        except OSError as exc:
+            if not same_name:
+                raise
+            raise ConvertError(_rescued(tmp, target, exc)) from exc
+    if trash_original and not same_name:
+        try:
+            media.move_to_trash(str(src))
+        except BaseException:
+            _cleanup(target)                     # Original liegt noch da, die Kopie muss weg
+            raise
+    return target
+
+
+def _rescued(tmp: Path, target: Path, exc: Exception) -> str:
+    """Das Original liegt schon im Papierkorb, die neue Datei liess sich nicht umbenennen:
+    sie bekommt einen sichtbaren Namen, damit das Aufraeumen sie nicht loescht."""
+    kept = target.with_name(f"{target.stem}-neu-{uuid.uuid4().hex[:6]}{target.suffix}")
+    try:
+        os.rename(tmp, kept)
+    except OSError as err:
+        return f"Neue Datei nicht abgelegt ({err}). Das Original liegt im Papierkorb."
+    return (f"Neue Datei liegt unter \"{kept.name}\", der alte Name war nicht frei ({exc}). "
+            "Das Original liegt im Papierkorb.")
 
 
 def _unique_target(folder: Path, stem: str, suffix: str,
@@ -367,7 +408,11 @@ def _transfer_tags(src: Path, dst: Path, orig_probe, db_fallback: dict | None,
     if _id3_wrapper(src) and _id3_wrapper(dst):
         _bridge_id3(src, dst)
 
-    extra = tags_mod.read_extra(str(src))
+    try:
+        extra = tags_mod.read_extra_strict(str(src)) or {}
+    except Exception as exc:                           # noqa: BLE001
+        raise ConvertError(f"Die Tags der Datei lassen sich nicht lesen, sie gingen verloren ({exc}). "
+                           "Original wurde nicht angefasst.") from exc
     fallback = db_fallback or {}
 
     def pick(key: str, probe_value: str = "") -> str:

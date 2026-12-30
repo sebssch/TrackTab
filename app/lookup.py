@@ -183,12 +183,29 @@ def _year_from(raw: str) -> int | None:
     return int(digits) if len(digits) == 4 else None
 
 
+_JSON_MAX = 2 * 1024 * 1024
+_FETCH_MAX_S = 30.0
+
+
+def read_capped(resp, limit: int, seconds: float = _FETCH_MAX_S) -> bytes | None:
+    """Antwort lesen, None ab 'limit' Bytes oder 'seconds' Dauer. Das Zeitlimit der Verbindung
+    gilt nur je Leseschritt: ein Server, der tropfenweise antwortet, hielte sonst ewig auf."""
+    end, parts, size = time.monotonic() + seconds, [], 0
+    while chunk := resp.read1(65536):
+        size += len(chunk)
+        if size > limit or time.monotonic() > end:
+            return None
+        parts.append(chunk)
+    return b"".join(parts)
+
+
 def _get_json(url: str, headers: dict | None = None) -> dict | list | None:
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT, **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
-    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+            data = read_capped(resp, _JSON_MAX)
+            return json.loads(data.decode("utf-8", "replace")) if data else None
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError, RecursionError):
         return None
 
 
@@ -216,10 +233,8 @@ def fetch_cover(url: str) -> tuple[bytes, str] | None:
                 mime = (resp.headers.get_content_type() or "").strip().lower()
                 if mime not in _COVER_MIMES:
                     return None
-                data = resp.read(_MAX_COVER_BYTES + 1)
-                if len(data) > _MAX_COVER_BYTES:
-                    return None
-                return data, mime
+                data = read_capped(resp, _MAX_COVER_BYTES)
+                return (data, mime) if data is not None else None
         except urllib.error.HTTPError as exc:
             loc = exc.headers.get("Location") if exc.code in (301, 302, 303, 307, 308) else None
             if not loc:
@@ -541,7 +556,11 @@ def _fetch_public(url: str, hops: int = 3) -> bytes | None:
             if resp is None:
                 return None
             with resp:
-                return resp.read(_FAVICON_MAX + 1)[:_FAVICON_MAX]
+                end, data = time.monotonic() + _FETCH_MAX_S, b""
+                # Von einer Startseite reicht der Anfang: hier wird gekuerzt statt abgelehnt.
+                while len(data) < _FAVICON_MAX and time.monotonic() < end and (chunk := resp.read1(65536)):
+                    data += chunk
+                return data[:_FAVICON_MAX]
         except urllib.error.HTTPError as exc:
             loc = exc.headers.get("Location") if exc.code in (301, 302, 303, 307, 308) else None
             if not loc:
@@ -558,7 +577,7 @@ def _icon_from_html(host: str) -> str | None:
     if not page:
         return None
     html = page.decode("utf-8", "replace")
-    for m in re.finditer(r"<link\b[^>]*>", html, re.I):
+    for m in re.finditer(r"<link\b[^<>]{0,2000}>", html, re.I):
         tag = m.group(0)
         if re.search(r'rel=["\'][^"\']*icon', tag, re.I):
             h = re.search(r'href=["\']([^"\']+)', tag, re.I)

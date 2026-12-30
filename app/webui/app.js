@@ -182,8 +182,10 @@ const VIEW_TABS = ["all", "recent", "ignored", "gone"];
 // Intern (r.ky, DB) immer Camelot ("8A"); angezeigt wird sie in der
 // Schreibweise aus den Einstellungen (key_notation). Tabelle und Aliase
 // kommen aus tags.py (META) -- eine einzige Quelle fuer Server und Oberflaeche.
-const KEY_TABLE = META.keyTable || {};
-const KEY_ALIASES = META.keyAliases || {};
+// Ohne Prototyp: der Tag "constructor" oder "toString" traefe sonst eine Funktion.
+const bareTable = o => Object.assign(Object.create(null), o);
+const KEY_TABLE = bareTable(META.keyTable);
+const KEY_ALIASES = bareTable(META.keyAliases);
 
 // ── Pfadanzeige ───────────────────────────────────────────────────────────
 // Bibliotheksordner (absolut, ~ aufgeloest; report.library_roots()). Gebacken
@@ -396,15 +398,17 @@ const merkPlaylists = () => MERK_PLAYLISTS_CACHE;
 const flColorTok = n => n.color || "fl1";
 // Listenfarbe als CSS-Wert: Token aus der Palette oder eigene Farbe (#rrggbb).
 const isCustomColor = c => /^#[0-9a-f]{6}$/i.test(c || "");
-const plColor = c => isCustomColor(c) ? c : `var(--${esc(c)})`;
-const plColorBg = c => isCustomColor(c) ? `${c}2e` : `var(--${esc(c)}-bg)`;
+// Etwas anderes als ein Token (aus einem fremden Backup) koennte den Stil verlassen.
+const colorToken = c => /^[a-z0-9-]{1,20}$/i.test(c || "") ? c : "fl1";
+const plColor = c => isCustomColor(c) ? c : `var(--${colorToken(c)})`;
+const plColorBg = c => isCustomColor(c) ? `${c}2e` : `var(--${colorToken(c)}-bg)`;
 // Icon-Farbe auf einer Listenfarbe: weiss, auf hellen Toenen dunkel. Fuer
 // Palettentoken ueber CSS (--flN-on, je Theme in app.css, Rueckfall weiss) --
 // so stimmt sie auch nach einem Themenwechsel ohne Neuaufbau. Eigene Farben
 // (#rrggbb) sind theme-unabhaengig und werden hier nach Leuchtdichte gewaehlt.
 const PL_ON_DARK = "#1b1e23";
 function plOnColor(c) {
-  if (!isCustomColor(c)) return `var(--${esc(c)}-on, #fff)`;
+  if (!isCustomColor(c)) return `var(--${colorToken(c)}-on, #fff)`;
   const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
   const [r, g, b] = [1, 3, 5].map(i => lin(parseInt(c.slice(i, i + 2), 16)));
   // Die Farbe mit dem hoeheren Kontrast (WCAG) -- dunkel ab Leuchtdichte ~0,2.
@@ -523,8 +527,9 @@ const OPTIONAL_COLUMNS = [
   {key: "eg", label: t("col.energy"), numeric: true},
   {key: "mm", label: t("col.mood"), numeric: false},
   {key: "cm", label: t("field.comment"), numeric: false},
-  // Sterne und Plays: nur Datenbank, siehe rating.js.
+  // Sterne, Herkunft und Plays: nur Datenbank, siehe rating.js.
   {key: "rt", label: t("field.rating"), numeric: false},
+  {key: "pu", label: t("field.source"), numeric: false},
   {key: "pr", label: t("col.plays_rekordbox"), numeric: true},
   {key: "pt", label: t("col.plays_tracktab"), numeric: true},
   {key: "lh", label: t("col.last_played"), numeric: true},
@@ -536,6 +541,10 @@ const OPTIONAL_COLUMNS = [
   {key: "n", label: t("col.title_artist_path"), numeric: false},
   {key: "ti", label: t("col.tag_issues"), numeric: false},
 ];
+// Vorgabe-Reihenfolge der Haupttabelle: Cover, Interpret und Titel vor den Messspalten,
+// gleich mit settings._LEAD_COLUMNS (Test DefaultColumns).
+const LEAD_COLUMNS = ["v", "po", "cv", "ta", "a", "t"];
+const DEFAULT_COL_ORDER = [...LEAD_COLUMNS, ...OPTIONAL_COLUMNS.map(c => c.key).filter(k => !LEAD_COLUMNS.includes(k))];
 // Muss zu den Breiten im <thead> in index.html passen — dient als
 // Rueckfallebene, wenn keine eigene Breite gespeichert ist (auch nach
 // "Breiten zuruecksetzen"). "n" (Datei) hat wie jede andere Spalte einen
@@ -543,7 +552,7 @@ const OPTIONAL_COLUMNS = [
 // liesse sich die Spalte nicht anpassen (sie wuerde jede Aenderung sofort
 // wieder mit dem freien Platz ausgleichen).
 const DEFAULT_COL_WIDTHS = {po:50, v:105, co:90, kb:105, fm:70, sr:115, mk:75, cf:110, st:75, lu:90, tp:60, du:70, sz:115, rb:105,
-  im:85, da:115, mt:135, cv:80, al:160, tn:70, aa:150, cp:140, rx:140, lb:140, ge:125, yr:60, bp:62, ky:70, eg:110, mm:170, cm:180, rt:110, pr:155, pt:145, lh:155, ta:360, a:150, t:200, n:340,
+  im:85, da:115, mt:135, cv:80, al:160, tn:70, aa:150, cp:140, rx:140, lb:140, ge:125, yr:60, bp:62, ky:70, eg:110, mm:170, cm:180, rt:110, pu:130, pr:155, pt:145, lh:155, ta:360, a:150, t:200, n:340,
   ti:280};
 
 const PLAY_COLUMNS = ["pr", "pt", "lh"];
@@ -620,8 +629,8 @@ let state = {
 // diese drei Felder liest/schreibt (Spalten-Menue, Drag-Resize, Drag-Reorder,
 // render(), ...), unveraendert weiterfunktioniert.
 state.columnsByLayout = {
-  edit: {order: OPTIONAL_COLUMNS.map(c => c.key), hidden: ["ta", "mt", ...PLAY_COLUMNS], widths: {}},
-  player: {order: OPTIONAL_COLUMNS.map(c => c.key), hidden: ["t", "a", "n", "mt", ...PLAY_COLUMNS], widths: {}},
+  edit: {order: [...DEFAULT_COL_ORDER], hidden: ["ta", "mt", "pu", ...PLAY_COLUMNS], widths: {}},
+  player: {order: [...DEFAULT_COL_ORDER], hidden: ["t", "a", "n", "mt", "pu", ...PLAY_COLUMNS], widths: {}},
 };
 
 // Die DJ-Ansicht hat eine feste Liste: "#", Cover, "Titel - Interpret", Laenge,
@@ -659,8 +668,8 @@ const DJ_COLUMN_STORE = {
 // benannte Spaltenansicht zuweisen liesse. dropVisibleCols()/renderDrops()
 // lesen direkt aus diesem Objekt, kein Getter/Setter-Umweg noetig (nur ein
 // Topf, keine Zuordnung).
-// Bewertung und Plays gibt es nur fuer Tracks der Bibliothek.
-state.dropColumns = {order: OPTIONAL_COLUMNS.map(c => c.key), hidden: ["rt", ...PLAY_COLUMNS], widths: {}};
+// Bewertung, Herkunft und Plays gibt es nur fuer Tracks der Bibliothek.
+state.dropColumns = {order: OPTIONAL_COLUMNS.map(c => c.key), hidden: ["rt", "pu", ...PLAY_COLUMNS], widths: {}};
 
 // ── Gespeicherte Spaltenansichten ("Templates") ──────────────────────────
 // Eine Spaltenansicht ist ein benannter Satz aus Reihenfolge, Sichtbarkeit
@@ -770,7 +779,9 @@ const colHidden = k => state.hiddenCols.includes(k) && !requiredCols().includes(
 // (gleiche Darstellung wie die DJ-Ansicht). Ueberall sonst kommt sie
 // ausgeblendet dazu, damit gespeicherte Ansichten unveraendert aussehen.
 // Rueckgabe: true, wenn ta neu eingetragen wurde (Aufrufer speichert dann).
-const COLUMNS_HIDDEN_WHEN_NEW = new Set(["mt", "fm", "sr", "sz", "rx", "lb", "rt", ...PLAY_COLUMNS]);
+const COLUMNS_HIDDEN_WHEN_NEW = new Set(["mt", "fm", "sr", "sz", "rx", "lb", "rt", "pu", ...PLAY_COLUMNS]);
+// Breite in Pixeln: aus einem Backup oder dem Browserspeicher kann auch Text kommen.
+const widthOf = (widths, k) => Number.isFinite(widths[k]) && widths[k] > 0 ? widths[k] : DEFAULT_COL_WIDTHS[k];
 function normalizeColumnStore(store, opts = {}) {
   const known = new Set(OPTIONAL_COLUMNS.map(c => c.key));
   const order = (Array.isArray(store.order) ? store.order : []).filter(k => known.has(k));
@@ -1180,7 +1191,7 @@ function listenFinish() {
       body, keepalive: true}).catch(() => {});
   }
   const row = ROW_BY_PATH.get(s.path);
-  if (row) row.pt = (row.pt || 0) + 1;
+  if (row) { row.pt = (row.pt || 0) + 1; row.pl = Date.now() / 1000; }
 }
 window.addEventListener("pagehide", listenFinish);
 
@@ -1395,6 +1406,7 @@ const fmtDateTime = ts => ts ? new Date(ts*1000).toLocaleString("de-DE", {dateSt
 // nutzen doppelte), aber ein kuenftiges title='${esc(r.t)}' waere sonst mit
 // einem Apostroph im Interpreten sofort aufbrechbar -- und Tag-Texte kommen
 // aus fremden Dateien.
+const rgbCss = c => `rgb(${Array.from(c).slice(0, 3).map(v => Number(v) || 0).join(",")})`;
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 // Dateiname, Ordner und file://-URL werden aus dem Pfad abgeleitet
 const baseName = p => p.slice(p.lastIndexOf("/") + 1);
@@ -1807,8 +1819,12 @@ const disabledToolBtn = title =>
 // die auf Beatport den Unterschied machen.
 const BP_JUNK = /\b(clean|dirty|intro|outro|acapella|acapela|instrumental|transition|quick\s*hit|short\s*edit|hype|explicit|\d{2,3}\s*bpm|dj\s*edit|snip|teaser)\b/i;
 
+// Tags koennen beliebig lang sein. Mehrere Muster unten brauchen fuer lange Folgen von
+// Leerzeichen quadratisch oder laenger: ein einziger solcher Titel hielt die Oberflaeche an.
+const shortText = s => String(s || "").slice(0, 1000).replace(/\s+/g, " ");
+
 function searchQuery(r) {
-  const strip = s => String(s || "")
+  const strip = s => shortText(s)
     .replace(/[([]([^)\]]*)[)\]]/g, (all, inner) => BP_JUNK.test(inner) ? " " : all)
     .replace(/^\s*\d{1,3}\s*[-._]?\s+/, "")      // führende Titelnummer
     .replace(/\s*[-–]?\s*\b\d{2,3}\s*bpm\b\s*$/i, "")   // BPM auch ohne Klammern
@@ -1988,7 +2004,8 @@ function titleTempoValues(text) {
 // "Turn Down - Transition", eine Klammer nur mit Tempo verschwindet ganz.
 function stripTitleTempo(title) {
   const seqs = [], M = "\u0000", S = "[-–—+,:/]";
-  let s = String(title || "").replace(TITLE_TEMPO_SEQ_RE, m => {
+  if (String(title || "").length > 1000) return {text: String(title), seqs};     // siehe shortText()
+  let s = String(title || "").replace(/\s{3,}/g, "  ").replace(TITLE_TEMPO_SEQ_RE, m => {
     const vals = titleTempoValues(m);
     if (!vals || vals.every(v => v === vals[0])) return m;
     seqs.push(vals);
@@ -2043,7 +2060,7 @@ function titleTempoInfo(r) {
   const hit = _titleTempo.get(r);
   if (hit && hit.key === key) return hit;
   let seq = null, word = false;
-  for (const x of [r.t || "", titleStem(r)]) {
+  for (const x of [shortText(r.t), shortText(titleStem(r))]) {
     if (!TEMPO_HINT_RE.test(x)) continue;
     if (TRANSITION_WORD_RE.test(x)) word = true;
     if (!seq) seq = stripTitleTempo(x).seqs[0] || null;
@@ -2307,7 +2324,7 @@ const hasAnyTagIssues = r => rowIssues(r).length > 0 ||
 // ── Kommentar-Feld nach Muster (commentfield.py) ──────────────────────────
 // Eigene Gruppe neben den Auffaelligkeiten: zaehlt nirgends mit (Nutzervorgabe -- nach einem
 // neuen Muster passen auf einen Schlag Tausende nicht), erscheint nur als Bubble. Der Server
-// rechnet (/api/comment-plan), hier steht je Zeile nur das Ergebnis: r.cmPlan = {old, new, mark}.
+// rechnet (/api/comment-plan), hier steht je Zeile nur das Ergebnis: r.cmPlan = {old, new}.
 const COMMENT_CODE = "comment_pattern";
 const ISSUE_FILTER_COMMENT_IGNORED = "__ignored_comment__";
 const COMMENT_FILTERS = new Set([COMMENT_CODE, ISSUE_FILTER_COMMENT_IGNORED]);
@@ -2358,8 +2375,7 @@ function openCommentPreview(rows) {
     if (picked.length) all = picked;
   }
   if (!all.length) return;
-  openQuickFixPreview(all.slice(0, COMMENT_BATCH), {codes: new Set([COMMENT_CODE]), library: true, total: all.length,
-    uncheckRow: r => !!(r.cmPlan && r.cmPlan.mark)});
+  openQuickFixPreview(all.slice(0, COMMENT_BATCH), {codes: new Set([COMMENT_CODE]), library: true, total: all.length});
 }
 const ignoredCommentPaths = () => live().filter(r => issueIgnored(r, COMMENT_CODE)).map(r => r.p);
 async function setIssuesIgnored(items, flag) {
@@ -3550,6 +3566,7 @@ function smartFields() {
     // Sterne und Plays (rating.js). Anders als bei der Energie ist 0 hier ein Wert.
     {key: "rt", type: SMART_TYPES.LEVEL, label: FIELD_LABELS.rt, zero: true,
      options: () => [5, 4, 3, 2, 1, 0].map(n => ({v: String(n), l: n ? ratingText(n) : t("rating.none")}))},
+    {key: "pu", type: SMART_TYPES.TEXT, label: FIELD_LABELS.pu},
     {key: "pr", type: SMART_TYPES.COUNT, label: FIELD_LABELS.pr},
     {key: "pt", type: SMART_TYPES.COUNT, label: FIELD_LABELS.pt},
     {key: "lh", type: SMART_TYPES.DATE, label: FIELD_LABELS.lh},
@@ -3990,12 +4007,12 @@ function openRulesDialog(node) {
       const upd = () => { rules[i].value = el.value; drawPreview(); };
       el.onchange = upd;
       el.oninput = upd;
-      // Genre wie im Tags-Dialog mit Praefix-Autovorschlaegen aus bereits
+      // Genre und Herkunft wie im Tags-Dialog mit Praefix-Autovorschlaegen aus bereits
       // vergebenen Werten -- verhindert Mehrfachschreibweisen auch hier.
       // draw() baut die Zeilen bei jeder Aenderung komplett neu (innerHTML),
       // el ist also immer ein frisches Element -- kein Bind-Schutz noetig.
       const fld = smartFieldByKey(rules[i].field);
-      if (fld && fld.key === "ge" && el.tagName === "INPUT") attachAutocomplete(el, "ge");
+      if (fld && (fld.key === "ge" || fld.key === "pu") && el.tagName === "INPUT") attachAutocomplete(el, fld.key);
     });
     rowsHost.querySelectorAll("[data-ruleadd]").forEach(el => el.onclick = () => {
       rules.splice(+el.dataset.ruleadd + 1, 0, {field: "a", op: "contains", value: ""});
@@ -4862,9 +4879,9 @@ function askPlaylistProps(title, current, withStyle = true, columnsView = undefi
     };
     const submit = () => {
       const name = withName ? input.value.trim() : ((current && current.name) || "");
-      // Ein leeres Namensfeld ist keine gueltige Eingabe -- ohne Namensfeld
-      // steht der bestehende Name drin und der Knopf schliesst wie erwartet.
-      done(name ? {
+      // Ein leeres Namensfeld ist keine gueltige Eingabe. Ohne Namensfeld gibt es
+      // nichts zu pruefen: Wurzeln und feste Listen kommen ohne 'current' (editColumnAssign()).
+      done(name || !withName ? {
         name, icon, color, columnView: withColumns ? colsSelect.value : null,
         merkliste: withMerkliste ? merkCheckbox.checked : undefined,
       } : null);
@@ -5480,7 +5497,13 @@ async function syncLinkedPlaylist(pid, interactive) {
       if (ok) {
         const rows = ask.map(p => DATA.find(r => r.p === p && !r.ext)).filter(Boolean);
         const res = await addToLibrary(rows, {classList: {add() {}, remove() {}}});
-        if (res) rows.forEach(r => { r.im = 1; });
+        if (res) {
+          adoptLibraryRows(res.rows);
+          // Von Music.app abgelehnt: nicht bei jedem Abgleich wieder anbieten.
+          const refused = res.results.filter(r => r.music === "failed");
+          for (const r of refused) { declined.add(r.path); declined.add(r.final); }
+          if (refused.length) LINK_IMPORT_DECLINED.set(pid, declined);
+        }
         plan = await linkPost({playlist_id: pid, paths: smartPaths(), apply: false});
         skip = (plan.needs_import || []).filter(p => declined.has(p));
       } else {
@@ -6351,6 +6374,11 @@ async function dropTracksOnMusic(playlistId, playlistName, paths) {
 }
 async function dropTracksOnMusicRun(playlistId, playlistName, paths) {
   let rows = paths.map(p => DATA.find(r => r.p === p && !r.ext)).filter(Boolean);
+  const refused = rows.filter(r => !musicSupports(r.p));
+  if (refused.length) {
+    note(t("music.format_refused", {count: refused.length}), "soft");
+    rows = rows.filter(r => musicSupports(r.p));
+  }
   if (!rows.length) return;
   const outside = rows.filter(r => !r.im);
   if (outside.length) {
@@ -6360,7 +6388,7 @@ async function dropTracksOnMusicRun(playlistId, playlistName, paths) {
     const noBtn = {classList: {add() {}, remove() {}}};
     const res = await addToLibrary(outside, noBtn);
     if (!res) return;
-    outside.forEach(r => { r.im = 1; });
+    adoptLibraryRows(res.rows);
   }
   try {
     const data = await rbPost("/api/music-playlist-add", {playlist_id: playlistId, paths: rows.map(r => r.p)});
@@ -7134,14 +7162,14 @@ async function syncMarks(opts) {
     const corrected = new Set(cor.corrected || []);
     const dupDismissed = new Set(ddm.dup_dismissed || []);
     const rekordbox = new Set(rbx.paths || []);
-    const musicAdded = mad.added || {};
+    const musicAdded = mad.added || {}, ownAdded = mad.own || {};
     for (const r of DATA) {
       r.ig = ignored.has(r.p)   ? 1 : 0;    // auch zurücknehmen, nicht nur setzen
       r.mc = corrected.has(r.p) ? 1 : 0;
       r.dd = dupDismissed.has(r.p) ? 1 : 0;
       r.rb = rekordbox.has(r.p) ? 1 : 0;
       r.im = Object.prototype.hasOwnProperty.call(musicAdded, r.p) ? 1 : 0;
-      r.da = musicAdded[r.p] || 0;
+      r.da = Math.floor(musicAdded[r.p] || ownAdded[r.p] || 0);
     }
     if (djb) applyDjMarks(djb, mark);
     // Erst nach den Markierungen: die Regeln lesen rb/im/ig/hc der Zeilen.
@@ -7926,6 +7954,7 @@ let SEARCH_HELP_ENTRIES = [
   [t("search.help.remixer.token"), t("field.remixer"), t("search.help.remixer.example")],
   [t("search.help.label.token"), t("field.label"), t("search.help.label.example")],
   [t("search.help.rating.token"), t("search.help.rating.desc"), t("search.help.rating.example")],
+  [t("search.help.source.token"), t("field.source"), t("search.help.source.example")],
   [t("search.help.plays_rekordbox.token"), t("search.help.plays_rekordbox.desc"), t("search.help.plays_rekordbox.example")],
   [t("search.help.plays_tracktab.token"), t("search.help.plays_tracktab.desc"), t("search.help.plays_tracktab.example")],
   [t("search.help.last_played.token"), t("search.help.last_played.desc"), t("search.help.last_played.example")],
@@ -8466,7 +8495,7 @@ function syncSortHeaders() {
 function applyColumnLayout() {
   document.querySelectorAll("table thead th[data-k]").forEach(th => {
     const k = th.dataset.k;
-    const w = state.colWidths[k] || DEFAULT_COL_WIDTHS[k];
+    const w = widthOf(state.colWidths, k);
     th.style.width = w ? w + "px" : "";
     th.style.display = colHidden(k) ? "none" : "";
   });
@@ -8725,7 +8754,7 @@ function renderColsMenu() {
     applyColumnLayout();
   };
   document.getElementById("colsOrderReset").onclick = () => {
-    state.colOrder = OPTIONAL_COLUMNS.map(c => c.key);
+    state.colOrder = [...DEFAULT_COL_ORDER];
     renderHead();
     render();
     saveColumns();
@@ -8960,7 +8989,7 @@ function renderHead() {
     .filter(k => CELL_RENDERERS[k])
     .map(k => {
       const c = OPTIONAL_COLUMNS.find(c => c.key === k);
-      const w = state.colWidths[k] || DEFAULT_COL_WIDTHS[k];
+      const w = widthOf(state.colWidths, k);
       const draggable = apiMode && state.layout !== "dj" ? ' draggable="true"' : "";
       return `<th data-k="${k}" data-reorder${c.numeric ? ' class="num"' : ""}${draggable} style="width:${w}px">${esc(c.label)}</th>`;
     }).join("");
@@ -9102,6 +9131,7 @@ const SEARCH_FIELD_ALIASES = {
   remixer: "rx", remix: "rx",
   label: "lb",
   bewertung: "rt", rating: "rt", sterne: "rt", stars: "rt",
+  herkunft: "pu", origin: "pu",
   // Plays in Rekordbox (im Set gespielt) und in TrackTab (ab 30 Sekunden gehoert) getrennt.
   plays: "pr", playsrekordbox: "pr", playstracktab: "pt",
   gespielt: "lh", lastplayed: "lh", played: "lh",
@@ -9164,7 +9194,7 @@ let FIELD_LABELS = {a:t("field.artist"), t:t("field.title"), al:t("field.album")
   cp:t("field.composer"), ge:t("field.genre"), cm:t("field.comment"), p:t("field.path"), yr:t("field.year"),
   bp:t("field.bpm"), ky:t("field.key"), du:t("field.duration"), kb:t("field.declared"),
   cf:t("field.confidence"), da:t("field.added"), v:t("col.status"), eg:t("col.energy"), mm:t("col.mood"),
-    rx:t("field.remixer"), lb:t("field.label"), rt:t("field.rating"), pr:t("col.plays_rekordbox"), pt:t("col.plays_tracktab"),
+    rx:t("field.remixer"), lb:t("field.label"), rt:t("field.rating"), pu:t("field.source"), pr:t("col.plays_rekordbox"), pt:t("col.plays_tracktab"),
     lh:t("col.last_played")};
 
 // Holt labels/FIELD_LABELS/SEARCH_HELP_ENTRIES/... nach, die oben als
@@ -9189,7 +9219,8 @@ function refreshI18nCache() {
     [t("search.help.remixer.token"), t("field.remixer"), t("search.help.remixer.example")],
     [t("search.help.label.token"), t("field.label"), t("search.help.label.example")],
     [t("search.help.rating.token"), t("search.help.rating.desc"), t("search.help.rating.example")],
-    [t("search.help.plays_rekordbox.token"), t("search.help.plays_rekordbox.desc"), t("search.help.plays_rekordbox.example")],
+    [t("search.help.source.token"), t("field.source"), t("search.help.source.example")],
+  [t("search.help.plays_rekordbox.token"), t("search.help.plays_rekordbox.desc"), t("search.help.plays_rekordbox.example")],
     [t("search.help.plays_tracktab.token"), t("search.help.plays_tracktab.desc"), t("search.help.plays_tracktab.example")],
     [t("search.help.last_played.token"), t("search.help.last_played.desc"), t("search.help.last_played.example")],
     [t("search.help.comment.token"), t("search.help.comment.desc"), t("search.help.comment.example")],
@@ -9215,7 +9246,7 @@ function refreshI18nCache() {
     cp:t("field.composer"), ge:t("field.genre"), cm:t("field.comment"), p:t("field.path"), yr:t("field.year"),
     bp:t("field.bpm"), ky:t("field.key"), du:t("field.duration"), kb:t("field.declared"),
     cf:t("field.confidence"), da:t("field.added"), v:t("col.status"), eg:t("col.energy"), mm:t("col.mood"),
-    rx:t("field.remixer"), lb:t("field.label"), rt:t("field.rating"), pr:t("col.plays_rekordbox"), pt:t("col.plays_tracktab"),
+    rx:t("field.remixer"), lb:t("field.label"), rt:t("field.rating"), pu:t("field.source"), pr:t("col.plays_rekordbox"), pt:t("col.plays_tracktab"),
     lh:t("col.last_played")};
   // Gleiche Schluessel wie beim urspruenglichen Aufbau von OPTIONAL_COLUMNS
   // oben (Zeile ~81) -- Objekte werden hier nur umbenannt, nicht ersetzt,
@@ -9226,7 +9257,7 @@ function refreshI18nCache() {
     im:"col.in_music", da:"field.added", mt:"col.modified", cv:"col.cover", al:"field.album", tn:"col.track_no",
     aa:"field.album_artist", cp:"field.composer", ge:"field.genre", yr:"field.year", bp:"field.bpm", ky:"field.key",
     eg:"col.energy", mm:"col.mood",
-    rx:"field.remixer", lb:"field.label", rt:"field.rating", pr:"col.plays_rekordbox", pt:"col.plays_tracktab", lh:"col.last_played",
+    rx:"field.remixer", lb:"field.label", rt:"field.rating", pu:"field.source", pr:"col.plays_rekordbox", pt:"col.plays_tracktab", lh:"col.last_played",
     cm:"field.comment", ta:"col.title_artist_meta", a:"field.artist", t:"field.title", n:"col.title_artist_path",
     ti:"col.tag_issues"};
   for (const col of OPTIONAL_COLUMNS) col.label = t(columnKeyToI18n[col.key]);
@@ -10145,6 +10176,7 @@ const ADV_FIELDS = [
   {key: "rx", help: "remixer", label: "field.remixer", ac: "rx", group: "track"},
   {key: "lb", help: "label", label: "field.label", ac: "lb", group: "track"},
   {key: "cm", help: "comment", label: "field.comment", group: "track"},
+  {key: "pu", help: "source", label: "field.source", ac: "pu", group: "track"},
   {key: "rt", help: "rating", label: "field.rating", group: "mix"},
   {key: "pr", help: "plays_rekordbox", label: "col.plays_rekordbox", group: "mix"},
   {key: "pt", help: "plays_tracktab", label: "col.plays_tracktab", group: "mix"},
@@ -10560,7 +10592,7 @@ const DUP_DIFF_SIG = {
   rb: r => r.rb ? 1 : 0, im: r => r.im ? 1 : 0, cv: r => r.cv ? 1 : 0,
   al: r => r.al || "", tn: r => r.tn || 0, aa: r => r.aa || "", cp: r => r.cp || "",
   ge: r => r.ge || "", yr: r => r.yr || 0, bp: r => r.bp || 0, ky: r => r.ky || "",
-  rx: r => r.rx || "", lb: r => r.lb || "", rt: r => r.rt || 0,
+  rx: r => r.rx || "", lb: r => r.lb || "", rt: r => r.rt || 0, pu: r => r.pu || "",
   eg: r => r.eg || 0, cm: r => r.cm || "", a: r => r.a || "", t: r => r.t || "", lu: r => r.lu || 0,
 };
 function buildDupGroupInfo() {
@@ -10775,8 +10807,8 @@ const DUP_DURATION_TOLERANCE_S = 3.0;
 // Trenner mehrerer Interpreten; die Teile werden sortiert ("A & B" = "B & A").
 const DUP_ARTIST_SPLIT_RE = /\s+(?:&|and|x|vs\.?|\+)\s+|\s*[&,;\/+]\s*/;
 function dupFold(s) {
-  return (s || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase()
-    .replace(/[‘’´`'.!?"]/g, "");
+  return shortText(s).normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase()
+    .replace(/[‘’´`'.!?"]/g, "").replace(/\s+/g, " ");
 }
 function dupTitleKey(title) {
   const folded = dupFold(title);
@@ -11413,7 +11445,7 @@ const CELL_RENDERERS = {
   rb: r => apiMode ? `<td class="rbcell">${rbSyncMark(r)}</td>`
     : `<td class="num">${r.rb ? presenceMark("rekordbox", t("badge.in_rekordbox")) : ""}</td>`,
   // Wie die Spalte Rekordbox, nur ohne Abgleich: farbig in Music.app, sonst grau.
-  im: r => apiMode ? `<td class="rbcell"><span class="rbmark ${r.im ? "on" : "off"}" title="${esc(t(r.im ? "badge.in_music_app" : "badge.not_in_music_app"))}"><img class="appicon" src="${appIconSrc("music")}" alt=""></span></td>`
+  im: r => apiMode ? `<td class="rbcell"><span class="rbmark ${r.im ? "on" : "off"}" title="${esc(t(r.im ? "badge.in_music_app" : musicSupports(r.p) ? "badge.not_in_music_app" : "badge.music_unsupported"))}"><img class="appicon" src="${appIconSrc("music")}" alt=""></span></td>`
     : `<td class="num">${r.im ? presenceMark("music", t("badge.in_music_app")) : ""}</td>`,
   da: r => `<td class="num">${esc(fmtDate(r.da))}</td>`,
   mt: r => `<td class="num">${esc(fmtDateTime(r.mt))}</td>`,
@@ -11451,7 +11483,8 @@ const CELL_RENDERERS = {
     `<span class="moodtag ${tg.cls}">${esc(tg.label)}</span>`).join("")}</td>`,
   cm: r => `<td>${esc(r.cm || "")}</td>`,
   rt: r => `<td>${ratingCellHtml(r)}</td>`,
-  pr: r => `<td class="num">${r.pr || ""}</td>`,
+  pu: r => `<td>${esc(r.pu || "")}</td>`,
+  pr: r => `<td class="num">${esc(r.pr || "")}</td>`,
   pt: r => `<td class="num">${r.pt || ""}</td>`,
   lh: r => `<td class="num">${fmtDate(r.lh)}</td>`,
   // Eigenstaendige Spalte neben dem Badge in der Namenszelle -- zeigt jede
@@ -12205,7 +12238,7 @@ function rowActionsHtml(r) {
           <div class="groupicons flgroup">
             ${merkPlaylists().map(n => {
               const on = !!(PLAYLIST_SETS[n.id] && PLAYLIST_SETS[n.id].has(r.p));
-              return `<button class="iconbtn flbtn${on ? " on" : ""}" data-fl="${n.id}:${r.i}" style="background:${plColor(flColorTok(n))};color:${plOnColor(flColorTok(n))}"
+              return `<button class="iconbtn flbtn${on ? " on" : ""}" data-fl="${esc(n.id)}:${r.i}" style="background:${plColor(flColorTok(n))};color:${plOnColor(flColorTok(n))}"
                         title="${esc(n.name)}">${iconGlyphHtml(playlistIconValue(n))}</button>`;
             }).join("")}
           </div>
@@ -13063,7 +13096,7 @@ function flStateOfSelection(rows, listId) {
 function bulkFavoritesGroup(rows) {
   return {label: t("action.group_favorites"), cls: "flgroup", items: merkPlaylists().map(n => {
     const flState = flStateOfSelection(rows, n.id);
-    return {html: `<button class="iconbtn flbtn${flState === "all" ? " on" : flState === "mixed" ? " part" : ""}" data-bulkfl="${n.id}" style="background:${plColor(flColorTok(n))};color:${plOnColor(flColorTok(n))}"
+    return {html: `<button class="iconbtn flbtn${flState === "all" ? " on" : flState === "mixed" ? " part" : ""}" data-bulkfl="${esc(n.id)}" style="background:${plColor(flColorTok(n))};color:${plOnColor(flColorTok(n))}"
         title="${esc(n.name)}">${iconGlyphHtml(playlistIconValue(n))}</button>`};
   })};
 }
@@ -14795,13 +14828,15 @@ async function runConvertBatch(rows, target, isDrop, trashOriginal) {
     const pt = progressToast(t("convert.progress", {done: 0, total: toSend.length}));
     let aborted = false;
     let rbLost = 0;
+    const rbSession = rbSessionToken();      // eine Rekordbox-Sicherung fuer alle Haeppchen
     for (let i = 0; i < toSend.length && !aborted; i += CHUNK) {
       const chunk = toSend.slice(i, i + CHUNK);
       let data;
       try {
         const res = await fetch("/api/convert", {method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({paths: chunk.map(r => r.p), target, trash_original: trashOriginal})});
+          body: JSON.stringify({paths: chunk.map(r => r.p), target, trash_original: trashOriginal,
+                                rb_session: rbSession})});
         data = await res.json();
         if (!data.ok) throw new Error(data.error || t("error.unknown"));
       } catch (err) {
@@ -15603,7 +15638,7 @@ function tagsOriginalLabel(values) {
 function setTagsFieldReset(field, original, onReset) {
   const label = field && field.querySelector(":scope > label");
   if (!label) return;
-  let btn = label.querySelector(".tagsreset");
+  let btn = label.querySelector(".tagsreset:not(.tagsclear)");
   if (!onReset) { if (btn) btn.remove(); return; }
   if (!btn) {
     btn = document.createElement("button");
@@ -15740,6 +15775,7 @@ function refreshTagsChanged() {
     } : null);
   }
   syncTagsRatingChanged();
+  syncTagsSourceChanged();
   // Cover: Vormerkung (Datei, Zwischenablage, Online, Loeschen).
   const coverPending = !!TAGS_COVER.pending();
   const zone = document.getElementById("tagsCoverZone");
@@ -15832,6 +15868,7 @@ function newTagsEntry(r, isDrop) {
     utInitial: tags.slice(), utDraft: tags.slice(),
     mdInitial: moodNames(r), mdDraft: moodNames(r), mdMeasured: measuredMoodNames(r),
     rating: undefined,           // vorgemerkte Sterne, undefined = unveraendert
+    source: undefined,           // vorgemerkte Herkunft, ebenso
     // Kein Kuenstler-Tag in der Datei, das Feld zeigt nur den Albumkuenstler-
     // Ersatz aus probe.py: Speichern schreibt ihn mit (siehe saveTagsEntry()),
     // gilt aber nicht als Aenderung -- blosses Durchblaettern soll nichts vormerken.
@@ -15849,7 +15886,7 @@ function utDiffers(a, b) {
 }
 function tagsEntryChanged(e) {
   return Object.keys(e.values).length > 0 || !!e.cover || utDiffers(e.utDraft, e.utInitial)
-    || utDiffers(e.mdDraft, e.mdInitial) || e.rating !== undefined;
+    || utDiffers(e.mdDraft, e.mdInitial) || e.rating !== undefined || e.source !== undefined;
 }
 // Stand des angezeigten Tracks aus dem Dialog in seinen Eintrag uebernehmen
 // und vormerken (bzw. aus der Vormerkung nehmen, wenn nichts mehr abweicht).
@@ -15865,6 +15902,7 @@ function stashTagsEntry() {
   e.utDraft = UT_DRAFT.slice();
   e.mdDraft = MD_DRAFT.slice();
   e.rating = ratingChangePending() ? TAGS_RATING.value : undefined;
+  e.source = sourceChangePending() ? tagsSourceValue() : undefined;
   if (tagsEntryChanged(e)) TAGS_PENDING.set(e.key, e);
   else { TAGS_PENDING.delete(e.key); releaseTagsEntry(e); }
 }
@@ -15874,7 +15912,7 @@ function tagsPendingTracks() {
   if (!e) return 0;
   let n = 0;
   for (const key of TAGS_PENDING.keys()) if (key !== e.key) n++;
-  if (tagsChangedCount() || e.cover || userTagChangesPending() || moodChangesPending() || ratingChangePending()) n++;
+  if (tagsChangedCount() || e.cover || userTagChangesPending() || moodChangesPending() || ratingChangePending() || sourceChangePending()) n++;
   return n;
 }
 function discardTagsPending() {
@@ -15989,10 +16027,14 @@ async function saveTagsEntry(e) {
     await saveMoodEdit({path: r.p, moods: e.mdDraft});
     e.mdInitial = e.mdDraft.slice();
   }
-  // Sterne: nur Datenbank, gehen also auch bei geschuetzter Datei.
+  // Sterne und Herkunft: nur Datenbank, gehen also auch bei geschuetzter Datei.
   if (e.rating !== undefined) {
     await saveRating([r.p], e.rating);
     e.rating = undefined;
+  }
+  if (e.source !== undefined) {
+    await saveSource([r.p], e.source);
+    e.source = undefined;
   }
 }
 function initTagsChangeTracking() {
@@ -16065,6 +16107,12 @@ async function tagsIgnoreIssues(r, codes) {
   await issueIgnoreRun([...new Set(codes)].map(code => ({path: r.p, code})), true);
   if (TAGS_SUGG_ROW === r) renderTagsSuggestions(r);
 }
+// Kommentar nach Muster als Vorschlag im Dialog, "" = keiner. Der Plan (r.cmPlan) gilt nur fuer
+// den gespeicherten Kommentar: sobald im Feld etwas anderes steht, wuerde er es ueberschreiben.
+function tagsCommentPlan(r, value) {
+  const lines = s => String(s || "").replace(/\r\n?/g, "\n");      // wie ein textarea den Wert liefert
+  return r && commentIssueOpen(r) && lines(value) === lines(r.cm) ? r.cmPlan.new : "";
+}
 function renderTagsSuggestions(r) {
   TAGS_SUGG_ROW = r;
   const issues = rowIssues(r);
@@ -16105,14 +16153,17 @@ function renderTagsSuggestions(r) {
         input.dataset.sugBound = "1";
         input.addEventListener("input", () => { if (input._sugSync) input._sugSync(); });
       }
-      const server = last[f.key] || "";
+      // Eine Bereinigung des Kommentars geht vor, der Plan ist noch aus dem alten Text gerechnet.
+      const planned = f.key === "comment" && !last.comment ? tagsCommentPlan(r, input.value) : "";
+      const server = last[f.key] || planned;
+      const serverCodes = planned ? [COMMENT_CODE] : server ? lastCodes[f.key] || [] : [];
       const ruled = withRules ? tagsRuleSuggestion(f.key, server || input.value, r) : null;
       const sug = ruled ? ruled.value : server;
       if (!sug || input.value === sug) { row.hidden = btn.hidden = true; btn.removeAttribute("title"); continue; }
       row.hidden = btn.hidden = false;
       btn.innerHTML = tagSuggestHtml(t("tags.suggest_apply"), sug);
       const why = [];
-      const codes = dropIssues[f.key] || (server ? lastCodes[f.key] || [] : []);
+      const codes = dropIssues[f.key] || serverCodes;
       if (server && codes.length) why.push(t("tags.suggest_issue_title", {issues: codes.map(issueLabel).join(" · ")}));
       if (ruled) why.push(t("replace.suggest_rule_title", {rules: ruled.rules.map(ruleLabel).join(" · ")}));
       // Tooltip: voller Vorschlag (die zweite Zeile kuerzt mit "..."), darunter die Herkunft.
@@ -16122,7 +16173,7 @@ function renderTagsSuggestions(r) {
         input.value = sug;
         input.dispatchEvent(new Event("input", {bubbles: true}));
       };
-      const ignCodes = canIgnore ? [...(server ? lastCodes[f.key] || [] : []),
+      const ignCodes = canIgnore ? [...serverCodes,
         ...(ruled ? ruled.rules.map(x => "rule:" + x.id) : [])] : [];
       ign.hidden = !ignCodes.length;
       ign.title = t("tags.suggest_ignore");
@@ -16239,7 +16290,7 @@ function openTagsPopup(r, isDrop) {
     syncTagsTempoBtn();
   };
   renameBtn.onclick = async () => {
-    if (tagsChangedCount() || entry.cover || userTagChangesPending() || moodChangesPending() || ratingChangePending()) {
+    if (tagsChangedCount() || entry.cover || userTagChangesPending() || moodChangesPending() || ratingChangePending() || sourceChangePending()) {
       note(t("tags.rename_save_first"), "soft");
       return;
     }
@@ -16331,6 +16382,7 @@ function openTagsPopup(r, isDrop) {
   setupUserTagEditor(entry.utDraft, entry.utInitial);
   setupMoodEditor(entry.mdDraft, entry.mdInitial, entry.mdMeasured);
   setupTagsRating([r], entry.rating);
+  setupTagsSource([r], entry.source);
   setTagsChangeBase(entry.initial);
   applyLock();
   if (entry.blocked === undefined && apiMode && !r.gone) {
@@ -16459,17 +16511,20 @@ function openTagsPopup(r, isDrop) {
         lstatus.textContent = t("lookup.results_count", {count: data.results.length});
       }
       results.innerHTML = data.results.map((c, i) => `
-        <div class="lookupcand" data-cand="${i}">
-          ${c.cover ? `<img src="${esc(c.cover)}" alt="">` : `<div class="lookupcand-nocover"></div>`}
-          <div class="lookupcand-info">
+        <div class="lookupcand">
+          <div class="lookupcand-cover">${c.cover ? `
+            <img src="${esc(c.cover)}" alt="" data-onlycover="${i}" title="${esc(t("lookup.cover_only_title"))}">
+            <button type="button" class="act small" data-onlycover="${i}" title="${esc(t("lookup.cover_only_title"))}">${
+              esc(t("lookup.cover_only_button"))}</button>` : `<div class="lookupcand-nocover"></div>`}
+          </div>
+          <div class="lookupcand-info" data-cand="${i}" title="${esc(t("lookup.apply_all_title"))}">
             <div><b>${esc(c.artist || "?")}</b> — ${esc(c.title || "?")}</div>
-            <div class="path">${esc(c.album || "")}${c.label ? " · " + esc(c.label) : ""}${c.genre ? " · " + esc(c.genre) : ""}${c.year ? " · " + c.year : ""}${c.bpm ? " · " + c.bpm + " BPM" : ""}</div>
+            <div class="path">${esc(c.album || "")}${c.label ? " · " + esc(c.label) : ""}${c.genre ? " · " + esc(c.genre) : ""}${c.year ? " · " + esc(c.year) : ""}${c.bpm ? " · " + esc(c.bpm) + " BPM" : ""}</div>
             <div class="path">${esc(c.source)}</div>
           </div>
-          ${c.cover ? `<button class="act small lookupcand-onlycover" data-onlycover="${i}"
-                               title="${esc(t("lookup.cover_only_title"))}">
-                         ${esc(t("lookup.cover_only_button"))}</button>` : ""}
         </div>`).join("");
+      // Nutzervorgabe: Klick auf den Text uebernimmt alle Angaben samt Cover, Klick auf
+      // das Cover oder den Knopf darunter nur das Cover.
       results.querySelectorAll("[data-cand]").forEach(el => el.onclick = () => {
         if (entry.blocked) return;
         const c = data.results[+el.dataset.cand];
@@ -16482,13 +16537,11 @@ function openTagsPopup(r, isDrop) {
         if (c.bpm) document.getElementById("tagsBpm").value = c.bpm;
         if (c.cover) stageCoverUrl(c.cover);
         results.querySelectorAll(".lookupcand.on").forEach(x => x.classList.remove("on"));
-        el.classList.add("on");
+        el.closest(".lookupcand").classList.add("on");
         refreshTagsChanged();
       });
-      results.querySelectorAll("[data-onlycover]").forEach(btn => btn.onclick = ev => {
-        ev.stopPropagation();
-        const c = data.results[+btn.dataset.onlycover];
-        stageCoverUrl(c.cover);
+      results.querySelectorAll("[data-onlycover]").forEach(el => el.onclick = () => {
+        if (!entry.blocked) stageCoverUrl(data.results[+el.dataset.onlycover].cover);
       });
       showTagsLookup();
     } catch (err) {
@@ -16571,6 +16624,7 @@ function openTagsPopup(r, isDrop) {
       setupUserTagEditor(entry.utDraft, entry.utInitial);
       setupMoodEditor(entry.mdDraft, entry.mdInitial, entry.mdMeasured);
       setupTagsRating([r]);
+      setupTagsSource([r]);
       setTagsChangeBase(entry.initial);
     } else {
       refreshTagsChanged();
@@ -16692,6 +16746,7 @@ function openTagsPopupBulk(rows, isDrop) {
   const moodSets = rows.map(x => new Set(moodNames(x)));
   setupMoodEditor(moodNames(rows[0]).filter(m => moodSets.every(set => set.has(m))));
   setupTagsRating(rows);
+  setupTagsSource(rows);
   setTagsChangeBase(initial);
 
   const img = document.getElementById("tagsCoverImg");
@@ -16841,7 +16896,8 @@ function openTagsPopupBulk(rows, isDrop) {
     const mdChanges = moodChanges();
     const mdChanged = mdChanges.add.length || mdChanges.remove.length;
     const stars = ratingChangePending() ? TAGS_RATING.value : null;
-    if (!Object.keys(fields).length && !pendingCover && !utChanged && !mdChanged && stars === null) {
+    const source = sourceChangePending() ? tagsSourceValue() : null;
+    if (!Object.keys(fields).length && !pendingCover && !utChanged && !mdChanged && stars === null && source === null) {
       status.textContent = t("tags.no_changes"); status.className = "";
       return;
     }
@@ -16872,6 +16928,12 @@ function openTagsPopupBulk(rows, isDrop) {
         await saveRating(rows.map(ratingRow).filter(Boolean).map(x => x.p), stars);
         TAGS_RATING.initial = stars;
         renderTagsRating();
+      } catch (err) { utError = utError || err.message; }
+    }
+    if (source !== null) {
+      try {
+        await saveSource(rows.map(sourceRow).filter(Boolean).map(x => x.p), source);
+        setupTagsSource(rows);
       } catch (err) { utError = utError || err.message; }
     }
 
@@ -17325,32 +17387,60 @@ function applyMovedPaths(moved) {
   return moved.length;
 }
 
-// Mehrere Pfade in einem Aufruf -- importiert sie richtig in die Music.app-
-// Bibliothek (AppleScript 'add', nicht nur abspielen wie openInMusic oben).
+// Formate, die Music.app nicht aufnimmt (gleiche Regel wie media.music_supports()).
+function musicSupports(path) { return !/\.flac$/i.test(path); }
+
+// Dateien in die Bibliothek aufnehmen (server._post_add_to_library()): neue kommen in den
+// Ordner "TrackTab", Music.app uebernimmt danach, was es kann. Liefert die Antwort,
+// dazu byRow = Ergebnis je uebergebener Zeile, oder null, wenn der Aufruf scheiterte.
 async function addToLibrary(rows, btn) {
   btn.classList.add("busy");
-  let result = null;
+  let result = null, ok = false;
+  const sent = rows.map(r => r.p);
   try {
     const res = await fetch("/api/add-to-library", {method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({paths: rows.map(r => r.p)})});
+      body: JSON.stringify({paths: sent})});
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || t("error.unknown"));
     result = data;
-    btn.classList.add("done");
-    const movedCount = applyMovedPaths(data.moved);
-    if (movedCount) render();
-    note(t("toast.import_done", {count: data.count, plural: data.count === 1 ? "" : "s"})
-       + (movedCount
-          ? t("toast.import_moved_suffix", {count: movedCount, plural: movedCount === 1 ? "" : "e"})
-          : ""));
+    const byPath = new Map(data.results.map((r, i) => [r.path, {...r, row: data.rows[i]}]));
+    data.byRow = sent.map(p => byPath.get(p));
+    ok = data.count > 0;
+    if (applyMovedPaths(data.moved)) render();
+    noteAddedToLibrary(data);
+    watchMusicLateMoves(data.late);
   } catch (err) {
-    btn.classList.add("failed");
     note(t("toast.import_failed", {error: err.message}), true);
   }
+  btn.classList.add(ok ? "done" : "failed");
   btn.classList.remove("busy");
   setTimeout(() => btn.classList.remove("done", "failed"), 1200);
   return result;
+}
+
+// Je Ausgang ein Hinweis; die betroffenen Dateien stehen hinter "Details".
+function noteAddedToLibrary(data) {
+  const pick = fn => data.results.filter(fn);
+  // Tracks, die schon in der Bibliothek standen, gehen nur an Music.app.
+  const added = pick(r => r.status === "imported" && !r.known);
+  const handed = pick(r => r.known && r.music === "added").length;
+  const inFolder = added.filter(r => r.path !== r.final && r.music !== "added").length;
+  const word = n => t(n === 1 ? "tree.track_singular" : "tree.track_plural");
+  if (added.length) {
+    note(t("library.added", {count: added.length, track_word: word(added.length)})
+       + (inFolder ? t("library.added_in_folder", {count: inFolder}) : ""));
+  }
+  if (handed) note(t("library.to_music", {count: handed, track_word: word(handed)}));
+  const list = (items, key, detail) => {
+    if (!items.length) return;
+    note(t(key, {count: items.length, track_word: word(items.length)}), "soft", false, undefined,
+      {failures: items.map(r => failureItem(r.path, detail(r))),
+       failTitle: t(key, {count: items.length, track_word: word(items.length)})});
+  };
+  list(pick(r => r.status === "exists"), "library.exists", r => t("library.exists_at", {path: r.existing}));
+  list(pick(r => r.status === "failed"), "library.failed", r => r.error);
+  list(pick(r => r.music === "failed"), "library.music_refused", r => r.error);
 }
 
 // Uebernimmt die vom Server nach dem Import gelieferten Bibliothekszeilen in
@@ -17370,6 +17460,8 @@ function adoptLibraryRows(compactRows) {
     } else {
       const at = DATA.length;
       DATA.push({...row, i: at});
+      // Playlist-Zaehler, Warteschlange und Abgleich finden Zeilen nur hierueber.
+      ROW_BY_PATH.set(row.p, DATA[at]);
       idx.push(at);
     }
   }
@@ -17889,7 +17981,8 @@ async function trashTrack(r) {
     note(t(data.already_gone && !data.removed_from_music ? "toast.trash_already_gone" : "toast.trashed",
       {name: baseName(r.p)}));
     if (data.music_error) {
-      note(t("toast.trash_music_failed_one", {name: baseName(r.p), error: data.music_error}), "soft");
+      note(data.music_waiting ? t("toast.trash_music_waiting_one", {name: baseName(r.p)})
+        : t("toast.trash_music_failed_one", {name: baseName(r.p), error: data.music_error}), "soft");
     }
     if (data.music_missed) {
       note(t("toast.trash_music_missed_one", {name: baseName(r.p)}), "soft");
@@ -19281,7 +19374,7 @@ function autocueRowHTML(group, i, slot) {
   const sameColor = c => c[0] === color[0] && c[1] === color[1] && c[2] === color[2];
   const role = n => t("autocue.role." + n);
   // Das Kennzeichen zeigt die Farbe des Cues wie ein Pad in Rekordbox.
-  const idStyle = mode === "off" ? "" : ` style="background:rgb(${color.join(",")})"`;
+  const idStyle = mode === "off" ? "" : ` style="background:${rgbCss(color)}"`;
   const what = mode === "role"
     ? `<select data-acf="role">${autocueOptions(ch.roles, slot.role || ch.roles[0], role)}</select>`
     : `<select data-acf="offset" class="acslot-offset">${autocueOptions(offsets, slot.offset ?? 8,
@@ -19299,7 +19392,7 @@ function autocueRowHTML(group, i, slot) {
     ${mode === "off" ? "" : autocueLoopHTML(group, slot, i)}
     ${mode === "off" ? "" : `<div class="acslot-colors">${palette.map((c, k) =>
       `<button type="button" class="acswatch${sameColor(c) ? " on" : ""}" data-acc="${k}"
-        style="background:rgb(${c.join(",")})" title="${esc(t("autocue.color_title"))}"></button>`).join("")}</div>`}
+        style="background:${rgbCss(c)}" title="${esc(t("autocue.color_title"))}"></button>`).join("")}</div>`}
   </div>`;
 }
 
@@ -20169,7 +20262,7 @@ function settingField(f, value, dflt) {
   let input;
   if (f.type === "number") {
     input = `<input id="set_${f.key}" type="number" data-key="${f.key}"
-             value="${value}" min="${f.min}" max="${f.max}" step="${f.step}">`;
+             value="${esc(value ?? "")}" min="${f.min}" max="${f.max}" step="${f.step}">`;
   } else if (f.type === "paths") {
     input = `<textarea id="set_${f.key}" data-key="${f.key}" rows="${
       Math.max(2, (value||[]).length)}">${esc((value||[]).join("\n"))}</textarea>`;
@@ -23494,6 +23587,7 @@ function fromServerRow(row, file) {
     du: Math.trunc(row.duration_s || 0), sr: row.sample_rate || 44100,
     hs: (row.file_hash || "").slice(0, 16), ah: (row.audio_hash || "").slice(0, 16),
     mo: row.bitrate_mode || "", en: row.encoder || "", ti: row.tag_issues || [],
+    pu: row.file_origin || "",
     lp: row.lame_lowpass_hz ? Math.round(row.lame_lowpass_hz / 100) / 10 : 0,
     lu: row.integrated_lufs || 0, tp: row.true_peak_dbtp || 0, lra: row.lra_lu || 0,
     sz: row.size || (file ? file.size : 0), cv: row.has_cover ? 1 : 0,
@@ -23608,7 +23702,7 @@ function renderDrops() {
   const cols = dropVisibleCols();
   const colHead = cols.map(k => {
     const c = OPTIONAL_COLUMNS.find(c => c.key === k);
-    const w = dropColumnStore().widths[k] || DEFAULT_COL_WIDTHS[k];
+    const w = widthOf(dropColumnStore().widths, k);
     return `<th${c.numeric ? ' class="num"' : ""} style="width:${w}px">${esc(c.label)}</th>`;
   }).join("");
 
@@ -24125,10 +24219,9 @@ function updateDropHeadButtons() {
   const n = selectedDrops().length;
   const lib = document.getElementById("dropAddLib");
   if (lib) {
-    // Ohne ausgewaehlte Music App bleibt der Import-Knopf ganz weg, gleiches
-    // Prinzip wie beim Music.app-Tab des Abgleich-Dialogs (siehe MUSIC_NAME) -- der Import
-    // schreibt sonst trotzdem still in Music.app hinein.
-    lib.style.display = MUSIC_NAME ? "" : "none";
+    // Auch ohne Music App: neue Musik kommt zuerst in den Ordner "TrackTab".
+    lib.style.display = apiMode ? "" : "none";
+    lib.title = t(MUSIC_NAME ? "drop.add_lib_hint_music" : "drop.add_lib_hint");
     lib.disabled = n === 0;
     lib.innerHTML = `<span class="btnicon">${ICONS.libraryBig}</span>` +
       esc(n ? t("drop.add_lib_button_count", {count: n}) : t("drop.add_lib_button"));
@@ -24258,17 +24351,25 @@ function initDropzone() {
     const rows = selectedDrops();
     if (!rows.length) return;
     const btn = document.getElementById("dropAddLib");
+    if (btn.classList.contains("busy")) return;
     const data = await addToLibrary(rows, btn);
     if (!data) { renderDrops(); return; }
 
-    // Ab hier liegen die Tracks dauerhaft im Medienordner und haben eine
+    // Ab hier liegen die Tracks dauerhaft in der Bibliothek und haben eine
     // DB-Zeile -- sie gehoeren damit in die Bibliotheksliste, nicht mehr in
-    // die Einzelprüfungen. Der Eintrag wandert also wirklich hinueber statt
-    // in beiden Listen zu stehen.
+    // die Einzelprüfungen. Was schon vorhanden war oder scheiterte, bleibt stehen.
     const indices = adoptLibraryRows(data.rows);
-    rows.forEach(r => { r.libAdded = true; removeDrop(r._id, true); });
+    let count = 0;
+    rows.forEach((r, i) => {
+      const res = data.byRow[i];
+      if (!res || res.status !== "imported" || !res.row) return;
+      count++;
+      r.libAdded = true;
+      removeDrop(r._id, true);
+    });
     renderDrops();
-    dropStatus(t("drop.imported", {count: rows.length, plural: rows.length === 1 ? "" : "s"}));
+    if (!count) return;
+    dropStatus(t("drop.imported", {count, plural: count === 1 ? "" : "s"}));
     revealImported(indices);
   };
 }
@@ -24575,6 +24676,7 @@ var NEW_FILES_HIDDEN = "";              // Hinweis weggeklickt fuer diesen Stand
 // Letzte gesehene Nummer der Hintergrund-Zuordnung (server._NewFilesRelinker):
 // verschobene/umbenannte Dateien ordnet der Server zu, BEVOR sie als neu gelten.
 var NEW_FILES_RELINK_SEQ = null;
+var TAGS_FILLED = 0;                    // zuletzt uebernommener Nachtrag, siehe adoptFilledTags()
 const NEW_FILES_POLL_MS = 15000;        // nichts in Arbeit
 const NEW_FILES_POLL_FAST_MS = 3000;    // Datei wird noch geschrieben / Abgleich laeuft
 const NEW_FILES_BATCH = 4;              // Dateien je Anfrage (Fortschritt "x von y")
@@ -24592,6 +24694,7 @@ async function pollNewFiles() {
       NEW_FILES = d;
       if (typeof d.relinked_seq === "number") NEW_FILES_RELINK_SEQ = d.relinked_seq;
       if (d.relinked && d.relinked.length) adoptRelinkedNewFiles(d.relinked);
+      if ((d.tags_filled || 0) !== TAGS_FILLED) await adoptFilledTags(d.tags_filled || 0);
     }
   } catch { /* Stand bleibt */ }
   renderNewFiles();
@@ -24603,6 +24706,24 @@ async function pollNewFiles() {
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && apiMode && !NEW_FILES_TIMER) pollNewFiles();
 });
+
+// Der Server hat Herkunft, Label und Remixer nach dem Update nachgetragen (server._fill_labels()),
+// meist erst nach dem Laden der Seite: in die Zeilen holen, sonst findet die Suche sie bis zum
+// Neuladen nicht. Label/Remixer nur, wo nichts steht -- im Dialog Gespeichertes bleibt.
+async function adoptFilledTags(filled) {
+  const mark = ratingMark();
+  const stats = await fetch("/api/track-stats?labels=1", {cache: "no-store"}).then(r => r.json());
+  if (!stats.ok) return;                  // der naechste Takt fragt wieder
+  for (const r of DATA) {
+    const [lb, rx] = (stats.labels || {})[r.p] || [];
+    if (lb && !r.lb) r.lb = lb;
+    if (rx && !r.rx) r.rx = rx;
+  }
+  applyTrackStats(stats, mark);
+  TAGS_FILLED = filled;
+  recomputeAllSmart();
+  renderTree(); updateCards(); render();
+}
 
 // Vom Server im Hintergrund wieder zugeordnete Dateien (umbenannt/verschoben):
 // Zeilen auf den neuen Pfad ziehen, gruener Hinweis mit eigener Zahl.
@@ -24730,6 +24851,7 @@ async function ingestNewFiles(paths, steps) {
       inRb += data.in_rekordbox || 0;
       rbRunning = rbRunning || !!(data.rekordbox && data.rekordbox.running);
       if (data.music_error) musicError = data.music_error;
+      watchMusicLateMoves(data.late);
       failedCount += data.analysis_failed || 0;
       failedItems.push(...(data.analysis_errors || []));
       done += chunk.length;
@@ -25137,7 +25259,7 @@ document.addEventListener("click", onStatsBarClick);
 // Unbekannte Aktionen landen in "other" und zeigen den rohen Namen.
 const STATS_ACTION_GROUPS = [
   ["analyse", ["scan-analyse", "bpmkey", "genremood"]],
-  ["file", ["reencode", "convert", "umbenannt", "papierkorb", "stems", "verschoben", "automatisch verschoben"]],
+  ["file", ["aufgenommen", "reencode", "convert", "umbenannt", "papierkorb", "stems", "verschoben", "automatisch verschoben"]],
   ["tags", ["tags", "mood-edit", "cover", "cover-loeschen", "genre-rename", "artist-rename", "album-rename",
             "auffaelligkeiten-fix", "tag-replace", "tag-replace-sync"]],
   ["music", ["import", "music", "music-tags", "music-cover", "music-cover-loeschen", "music-entfernt",
@@ -25372,6 +25494,28 @@ function statsFmtBytes(n) {
                  : `${Math.round(n / 1e6).toLocaleString(LANG)} MB`;
 }
 
+// Karte "Herkunft": Tracks je Eintrag im gleichnamigen Feld, der Rest grau und
+// immer zuletzt als "Unbekannte Herkunft".
+function statsOriginHTML(L) {
+  const n = v => v.toLocaleString(LANG);
+  const items = (L.origins || []).map((o, i) => (
+    {name: o.source, tracks: o.tracks, color: STATS_PALETTE[i % STATS_PALETTE.length]}));
+  if (L.without_origin) items.push({name: t("stats.lib_origin_unknown"), tracks: L.without_origin, color: "var(--dim)"});
+  const donut = statsDonutSVG(items.map(it => ({
+    value: it.tracks, color: it.color, head: it.name,
+    lines: [it.tracks === 1 ? t("stats.tip_track_one") : t("stats.tip_tracks", {count: n(it.tracks)}),
+      statsShareLine(it.tracks, L.total)],
+  })), {value: n(L.total), label: t("stats.donut_tracks")});
+  const pct = v => (Math.round(v / L.total * 1000) / 10).toLocaleString(LANG);
+  return `<div class="stats-section">
+      <h4>${esc(t("stats.lib_origin_title"))}</h4>
+      <div class="stats-donutwrap"><div class="stats-donut">${donut}</div>
+      ${statsRankedList(items, "name", {valueField: "tracks", colors: items.map(it => it.color),
+        fmtItem: it => `${n(it.tracks)} · ${pct(it.tracks)} %`})}</div>
+      ${L.without_origin ? `<div class="stats-note">${esc(t("stats.lib_origin_note"))}</div>` : ""}
+    </div>`;
+}
+
 function renderStatsLibrary() {
   const body = document.getElementById("statsBody");
   const L = STATS_LIB;
@@ -25439,7 +25583,8 @@ function renderStatsLibrary() {
         ${statsRankedList(complete, "name", {valueField: "pct", max: 100,
           fmtItem: it => `${it.pct.toLocaleString(LANG)} % · ${t("stats.lib_missing", {count: n(it.missing)})}`})}
       </div>
-    </div>`)}
+    </div>
+    ${statsOriginHTML(L)}`)}
     ${statsPart("stats.part.lib_distribution", `
     <div class="stats-charts">
       <div class="stats-chartbox">
@@ -27245,7 +27390,7 @@ function drawRekordboxFixWave(cv, peaks, cues, duration) {
     // Hinter dem Dateiende: nicht an den Rand quetschen, die Zahl steht im Text.
     if (c.position_s > duration + 1) continue;
     const x = Math.round(Math.min(1, c.position_s / duration) * (w - 1)) + 0.5;
-    const rgb = c.color && c.color.length === 3 ? `rgb(${c.color.join(",")})` : null;
+    const rgb = c.color && c.color.length === 3 ? rgbCss(c.color) : null;
     if (c.kind === "hot") {
       const col = rgb || th.accent;
       ctx.fillStyle = col;

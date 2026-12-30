@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import (
     BarColumn, MofNCompleteColumn, Progress, SpinnerColumn, TextColumn,
     TimeElapsedColumn, TimeRemainingColumn,
@@ -189,9 +190,9 @@ def cmd_check(args) -> int:
 
 def _print_detail(row: dict) -> None:
     style = _VERDICT_STYLE.get(row["verdict"], "")
-    console.print(f"\n[bold]{Path(row['path']).name}[/bold]")
+    console.print(f"\n[bold]{escape(Path(row['path']).name)}[/bold]")
     if row["artist"] or row["title"]:
-        console.print(f"[dim]{row['artist']} — {row['title']}[/dim]")
+        console.print(f"[dim]{escape(row['artist'])} — {escape(row['title'])}[/dim]")
 
     is_lossless = row.get("codec_family") == "lossless"
 
@@ -224,10 +225,10 @@ def _print_detail(row: dict) -> None:
             f"{hz/1000:.1f}" if db >= min_db else "—" for hz, db in segs
         ) + " [dim](kHz je Abschnitt, — = keine Kante)[/dim]")
     if row["lame_lowpass_hz"]:
-        t.add_row("LAME-Header", f"{row['encoder']} · Lowpass "
+        t.add_row("LAME-Header", f"{escape(row['encoder'])} · Lowpass "
                                  f"{row['lame_lowpass_hz']/1000:.1f} kHz")
     elif row["encoder"]:
-        t.add_row("Encoder", row["encoder"])
+        t.add_row("Encoder", escape(row["encoder"]))
     t.add_row("Blöcke", f"{row['gated_blocks']} von {row['total_blocks']} ausgewertet")
     if row.get("integrated_lufs"):
         cfg = cfgmod.load()
@@ -286,6 +287,17 @@ def _print_library(lib: dict) -> None:
     for f in lib["formats"]:
         fmt.add_row(f["format"], f"{f['tracks']:,}", f"{f['bytes'] / 1e9:,.1f} GB")
     console.print(fmt)
+
+    origin = Table(title="Herkunft")
+    origin.add_column("Quelle")
+    origin.add_column("Tracks", justify="right")
+    origin.add_column("Anteil", justify="right")
+    rows = [(escape(o["source"]), o["tracks"]) for o in lib["origins"]]
+    if lib["without_origin"]:
+        rows.append(("Unbekannte Herkunft", lib["without_origin"]))
+    for name, n in rows:
+        origin.add_row(name, f"{n:,}", f"{100.0 * n / total:.1f} %")
+    console.print(origin)
 
     miss = Table(title="Fehlende Tags")
     miss.add_column("Feld")
@@ -457,7 +469,7 @@ def cmd_backup(args) -> int:
         return _full_backup(args, cfg)
     if args.backup_action == "create":
         path = backup_mod.create_backup(cfg)
-        backup_mod.prune_backups(cfg)
+        backup_mod.prune_backups(cfg, path)
         console.print(f"[bold green]Backup erstellt:[/bold green] {path}")
         return 0
 
@@ -587,7 +599,7 @@ def build_parser() -> argparse.ArgumentParser:
     at = sub.add_parser(
         "autocue-train",
         help="Auto Cue neu trainieren (Einstellungen in autocue-train.yaml, braucht "
-             "lightgbm aus requirements.txt; in der App: Einstellungen -> Auto Cue -> Training)")
+             "lightgbm aus requirements.lock; in der App: Einstellungen -> Auto Cue -> Training)")
     at.add_argument("--config", help="Konfigurationsdatei (Standard: autocue-train.yaml im Projektordner)")
     at.add_argument("--instance", help="Instanz statt der aus der Datei: dev, installed, build oder ein Ordner")
     at.add_argument("--gold-file", help="Prüfliste aus einer Textdatei (ein Pfad je Zeile), nur zum Testen")

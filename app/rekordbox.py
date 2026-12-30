@@ -22,6 +22,8 @@ import shutil
 import struct
 import threading
 import time
+import unicodedata
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -31,6 +33,7 @@ from . import media
 from . import phrasefit
 from . import rbsmart
 from . import tags as tags_mod
+from .db import path_norm_key
 
 _BACKUP_PREFIX = "rekordbox-master-"
 # Je Sicherung ~120 MB, verschluesselt (packen bringt nichts). Wie viele bleiben,
@@ -166,8 +169,8 @@ def _import_pyrekordbox():
         import pyrekordbox
     except ImportError as exc:
         raise RekordboxUnavailable(
-            "pyrekordbox ist nicht installiert. 'pip install pyrekordbox' im "
-            "Projekt-venv ausfuehren.") from exc
+            "pyrekordbox ist nicht installiert. Im Projektordner ausfuehren: "
+            ".venv/bin/pip install --require-hashes --only-binary :all: -r requirements.lock") from exc
     return pyrekordbox
 
 
@@ -259,15 +262,39 @@ def _db_stamp(db_path: Path | None = None) -> tuple:
     return tuple(out)
 
 
+def _backup_age(path: Path) -> tuple:
+    """Sortierung nach dem Namen; "-2" (dieselbe Sekunde) ist juenger als der ohne Zusatz."""
+    m = re.fullmatch(r"(.*\d{8}-\d{6})(?:-(\d+))?", path.stem)
+    return (m[1], int(m[2] or 1)) if m else (path.stem, 0)
+
+
 def _prune_backups(dest_dir: Path, prefix: str, keep: int,
-                   keep_days: int = 0) -> None:
+                   keep_days: int = 0, protect: Path | None = None) -> None:
+    """protect = die eben geschriebene, siehe backup.prune_backups()."""
     from .backup import _to_keep
-    backups = sorted(dest_dir.glob(f"{prefix}*.db"))
+    backups = sorted(dest_dir.glob(f"{prefix}*.db"), key=_backup_age)
     kept = _to_keep(backups, keep, keep_days, prefix)
     for p in backups:
-        if p not in kept:
-            p.unlink(missing_ok=True)
-            Path(f"{p}-wal").unlink(missing_ok=True)
+        if p not in kept and p != protect:
+            for extra in (p, Path(f"{p}-wal"), _xml_backup(p)):
+                extra.unlink(missing_ok=True)
+
+
+def _xml_backup(dest: Path) -> Path:
+    """Wo neben einer Sicherung der master.db die zugehoerige masterPlaylists6.xml liegt."""
+    return dest.with_name(f"{dest.stem}.masterPlaylists6.xml")
+
+
+def _copy_whole(src: Path, dest: Path) -> None:
+    """Kopie, die erst unter ihrem Namen steht, wenn sie vollstaendig ist."""
+    tmp = dest.with_name(f".{dest.name}.tmp")
+    try:
+        shutil.copyfile(src, tmp)
+        if tmp.stat().st_size != src.stat().st_size:
+            raise OSError(f"Kopie von {src} ist unvollständig")
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _prune_anlz_backups(anlz_dir: Path, days: int = _ANLZ_BACKUP_DAYS) -> None:
@@ -324,14 +351,19 @@ def _backup_master_db(src: Path, db=None, prefix: str = _BACKUP_PREFIX,
                 raw.close()
             os.replace(tmp, dest)
             done = True
-        except Exception:                              # noqa: BLE001
+        except Exception as exc:                       # noqa: BLE001
+            _quiet("rekordbox.backup_vacuum", exc)
             tmp.unlink(missing_ok=True)
     if not done:
-        shutil.copyfile(src, dest)
+        # Nebendatei zuerst: gibt es die Hauptdatei, ist die Sicherung vollstaendig.
         wal = Path(f"{src}-wal")
         if wal.is_file() and wal.stat().st_size:
-            shutil.copyfile(wal, Path(f"{dest}-wal"))
-    _prune_backups(dest_dir, prefix, keep, keep_days)
+            _copy_whole(wal, Path(f"{dest}-wal"))
+        _copy_whole(src, dest)
+    xml = src.with_name("masterPlaylists6.xml")
+    if xml.is_file():
+        _copy_whole(xml, _xml_backup(dest))
+    _prune_backups(dest_dir, prefix, keep, keep_days, dest)
     _prune_anlz_backups(dest_dir / "anlz")
     return dest
 
@@ -361,6 +393,12 @@ class backup_session:
     def __exit__(self, *exc):
         _session.token = self.prev
         return False
+
+
+def shared_session() -> backup_session:
+    """Die laufende Klammer dieses Threads, sonst eine neue: fuer Ablaeufe, die viele Tracks
+    einzeln schreiben. Je Track eine eigene Sicherung verdraengte die aelteren."""
+    return backup_session(getattr(_session, "token", None) or uuid.uuid4().hex)
 
 
 def _needs_backup() -> bool:
@@ -417,21 +455,77 @@ def _guard_commit(db) -> None:
     """pyrekordbox lehnt commit() bei laufendem Rekordbox selbst ab, aber mit einem
     schlichten RuntimeError. Startet Rekordbox erst zwischen _check_writable() und dem
     Speichern, muss auch das als RekordboxRunning ankommen: nur daran erkennen die
-    Aufrufer, dass die Aenderung vorgemerkt bleibt."""
-    plain = db.commit
+    Aufrufer, dass die Aenderung vorgemerkt bleibt.
+
+    Dazu zwei Zusagen an alle Schreibwege: Schlaegt das Speichern fehl oder wird es
+    verworfen, stehen die ersetzten Analysedateien wieder wie vorher (_replace_anlz_files()).
+    Und ist master.db gespeichert, meldet commit() Erfolg, auch wenn pyrekordbox danach an
+    masterPlaylists6.xml scheitert: sonst raeumten die Aufrufer Analyseordner weg, auf die die
+    gespeicherten Zeilen schon zeigen."""
+    plain, drop = db.commit, db.rollback
+    db._anlz_undo = []
+    if getattr(db, "playlist_xml", None) is not None:
+        db.playlist_xml.save = lambda *_a, **_k: _save_playlist_xml(db.playlist_xml)
 
     def commit(*args, **kwargs):
         _check_writable()
+        session, saved = db.session, []
+        inner = session.commit
+
+        def session_commit():
+            inner()
+            saved.append(True)
+        session.commit = session_commit
         try:
             return plain(*args, **kwargs)
-        except RuntimeError as exc:
-            if "rekordbox is running" not in str(exc).lower():
+        except Exception as exc:
+            if saved:
+                errlog.log("Rekordbox: masterPlaylists6.xml", exc)
+                return None
+            if "rekordbox is running" not in str(exc).lower() or not isinstance(exc, RuntimeError):
                 raise
             raise RekordboxRunning(
                 "Rekordbox wurde gerade geöffnet, die Änderung ist nicht geschrieben. "
                 "Bitte Rekordbox beenden und es erneut versuchen.") from exc
+        finally:
+            session.commit = inner
+            if saved:
+                db._anlz_undo.clear()
 
-    db.commit = commit
+    def rollback(*args, **kwargs):
+        _undo_anlz(db)
+        return drop(*args, **kwargs)
+
+    db.commit, db.rollback = commit, rollback
+
+
+def _save_playlist_xml(xml) -> None:
+    """Wie MasterPlaylistXml.save(), aber in einem Schritt ersetzt: dort bliebe nach einem
+    Abbruch eine halbe Datei, und Rekordbox verloere den Playlisten-Baum."""
+    text = xml.to_string()
+    ET.fromstring(text.encode("utf-8"))
+    cfgmod.atomic_write_text(Path(xml.path), text)
+    xml._changed = False
+
+
+def _undo_anlz(db) -> None:
+    """Analysedateien, deren Aenderung nicht gespeichert wurde, zuruecksetzen."""
+    undo = getattr(db, "_anlz_undo", None) or []
+    while undo:
+        target, data = undo.pop()
+        try:
+            _replace_bytes(target, data)
+        except OSError as exc:
+            errlog.log(f"Rekordbox: {target} zurücksetzen", exc)
+
+
+def _replace_bytes(target: Path, data: bytes) -> None:
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _with_malformed_retry(pyrekordbox_mod, fn):
@@ -452,6 +546,7 @@ def _with_malformed_retry(pyrekordbox_mod, fn):
     try:
         result = fn(db)
     except Exception as exc:                          # noqa: BLE001
+        _undo_anlz(db)
         if not _is_stale_cache_error(exc):
             raise
         try:
@@ -462,6 +557,7 @@ def _with_malformed_retry(pyrekordbox_mod, fn):
         db = _open(pyrekordbox_mod, backup=False)     # Sicherung von eben gilt
         result = fn(db)
     finally:
+        _undo_anlz(db)                                 # nach einem commit() ist nichts mehr offen
         try:
             db.close()
         except Exception:                              # noqa: BLE001
@@ -499,7 +595,28 @@ def _live_content(db, path: str):
     for content in db.get_content(FolderPath=path):
         if _live(content):
             return content
+    # Rekordbox und macOS schreiben Umlaute verschieden (NFC/NFD), und auf den ueblichen
+    # Volumes ist Gross/Klein egal. Ohne diesen zweiten Blick entstuende ein Doppelter.
+    index = getattr(db, "_path_index", None)
+    if index is None:
+        from pyrekordbox.masterdb import models as tables
+        index = db._path_index = {}
+        for cid, other in db.query(tables.DjmdContent.ID, tables.DjmdContent.FolderPath):
+            index.setdefault(path_norm_key(other or ""), []).append((str(cid), other or ""))
+    for cid, other in index.get(path_norm_key(path), ()):
+        if _same_file(path, other) and (content := _live_by_id(db, cid)) is not None \
+                and content.FolderPath == other:
+            return content
     return None
+
+
+def _same_file(path: str, other: str) -> bool:
+    if unicodedata.normalize("NFC", path) == unicodedata.normalize("NFC", other):
+        return True
+    try:
+        return os.path.samefile(path, other)
+    except OSError:
+        return False
 
 
 def _live_by_id(db, content_id):
@@ -1578,7 +1695,7 @@ def _write_analysis(db, content, beats: list[list] | None, phrases: list[dict] |
     from pyrekordbox.anlz import AnlzFile
     from pyrekordbox.masterdb import models as tables
 
-    anlz_dir = db.get_anlz_dir(content)
+    anlz_dir = _anlz_dir(db, content)
     if phrases is not None and beats is None:
         grid = AnlzFile.parse_file(anlz_dir / "ANLZ0000.DAT").get_tag("PQTZ").content.entries
         beat_ms = [int(e.time) for e in grid]
@@ -1617,20 +1734,43 @@ def _write_analysis(db, content, beats: list[list] | None, phrases: list[dict] |
     return carried
 
 
+def _share_folder(db, stored: str, kind: str) -> Path | None:
+    """Ordner einer Analyse- ("USBANLZ") oder Cover-Datei ("Artwork"), wie er in der Datenbank
+    steht. None, wenn er nicht mindestens zwei Ebenen unter share/PIONEER/<kind> liegt (so an
+    allen 6.241 Tracks einer echten Sammlung): ein leerer oder verdrehter Pfad meinte sonst
+    share selbst, und Verschieben oder Ersetzen traefe alle Analysen auf einmal."""
+    from pathlib import PurePosixPath
+    parts = PurePosixPath(str(stored or "").replace("\\", "/").strip("/")).parent.parts
+    if len(parts) < 4 or parts[:2] != ("PIONEER", kind) or any(p in ("", ".", "..") or "\0" in p for p in parts):
+        return None
+    folder = Path(db._share_dir).joinpath(*parts)
+    return None if folder.is_symlink() or folder.parent.is_symlink() else folder
+
+
+def _anlz_dir(db, content) -> Path:
+    folder = _share_folder(db, content.AnalysisDataPath, "USBANLZ")
+    if folder is None:
+        raise RuntimeError(f"Unerwarteter Analyse-Pfad in Rekordbox: {content.AnalysisDataPath}")
+    return folder
+
+
 def _replace_anlz_files(db, content, anlz_dir: Path, built: list[tuple[str, bytes]], now) -> list[str]:
     """Fertige ANLZ-Dateien ablegen: Kopie der alten nach backup/rekordbox/anlz/, dann
     ueber eine Temp-Datei ersetzen und MD5/Groesse in contentFile nachziehen."""
     import hashlib
     from pyrekordbox.masterdb import models as tables
 
-    backup_dir = cfgmod.resolve("backup") / "rekordbox" / "anlz" / time.strftime("%Y%m%d-%H%M%S") / content.UUID
+    backup_dir = cfgmod.resolve("backup") / "rekordbox" / "anlz" / time.strftime("%Y%m%d-%H%M%S") / \
+        re.sub(r"[^\w-]", "_", str(content.UUID))
     backup_dir.mkdir(parents=True, exist_ok=True)
     for name, data in built:
         target = anlz_dir / name
-        shutil.copy2(target, backup_dir / name)
-        tmp = target.with_suffix(target.suffix + ".tmp")
-        tmp.write_bytes(data)
-        os.replace(tmp, target)
+        if not (backup_dir / name).exists():            # zweimal in einer Sekunde: der aelteste Stand gilt
+            shutil.copy2(target, backup_dir / name)
+        undo = getattr(db, "_anlz_undo", None)
+        if undo is not None:
+            undo.append((target, target.read_bytes()))
+        _replace_bytes(target, data)
 
     model = getattr(tables, "ContentFile", None)
     if model is not None:
@@ -1654,7 +1794,7 @@ def _write_vocals(db, content, levels: bytes, now) -> list[str]:
     schreiben. Laenge wie Rekordbox' eigenes PVDI, sonst aus der Tracklaenge."""
     from pyrekordbox.anlz import AnlzFile
 
-    anlz_dir = db.get_anlz_dir(content)
+    anlz_dir = _anlz_dir(db, content)
     two_path = anlz_dir / "ANLZ0000.2EX"
     if not two_path.is_file():
         raise RuntimeError("Rekordbox hat für diesen Track keine 2EX-Datei (Vocals)")
@@ -1662,6 +1802,8 @@ def _write_vocals(db, content, levels: bytes, now) -> list[str]:
     old = next((data[pos + 20:pos + 24] for tag, pos, lh, _lt in _anlz_sections(data)
                 if tag == "PVDI" and lh == 24), None)
     count = struct.unpack(">I", old)[0] if old else int(round((content.Length or 0) * PVDI_RATE)) or len(levels)
+    if count > 24 * 3600 * PVDI_RATE:                   # die Laenge steht nur im Kopf der Datei
+        raise RuntimeError("Die Vocal-Daten in Rekordbox sind beschädigt")
     new = pvdi_replace(data, _fit_vocals(levels, count))
     AnlzFile.parse(new)                    # was nicht lesbar ist, geht nicht auf die Platte
     return _replace_anlz_files(db, content, anlz_dir, [("ANLZ0000.2EX", new)], now)
@@ -1689,7 +1831,8 @@ def _grid_from_start(beats: list[list], audio_start_ms: int = 0) -> list[list]:
         return beats
     ms, num, bpm = beats[0]
     period = 60000.0 / bpm if bpm else 0
-    if period <= 0:
+    # Ohne sinnvolles Tempo oder mit einem Anfang nach Stunden endete die Schleife (fast) nie.
+    if not 10 <= period <= 60_000 or not audio_start_ms <= ms <= audio_start_ms + 3_600_000:
         return beats
     head: list[list] = []
     t, n = float(ms), int(num)
@@ -1698,8 +1841,8 @@ def _grid_from_start(beats: list[list], audio_start_ms: int = 0) -> list[list]:
         n = n - 1 or 4
         if t < audio_start_ms - _GRID_START_TOLERANCE_MS:
             break
-        head.insert(0, [max(audio_start_ms, int(round(t))), n, bpm])
-    return head + beats
+        head.append([max(audio_start_ms, int(round(t))), n, bpm])
+    return head[::-1] + beats
 
 
 def _update_mytags(db, content, mytags: dict, now, cache: dict) -> dict:
@@ -1937,7 +2080,7 @@ def _cover_files(path: str) -> dict[str, bytes]:
         got = tags_mod.read_cover(path)
         if not got:
             return {}
-        image = Image.open(io.BytesIO(got[0])).convert("RGB")
+        image = tags_mod.open_image(got[0]).convert("RGB")
 
         def jpeg(picture) -> bytes:
             buf = io.BytesIO()
@@ -2017,7 +2160,7 @@ def _attach_authored(db, content, row, prep: dict, made: list[Path]) -> list[str
     if prep.get("vocals"):
         content.ContentLink = int(content.ContentLink or 0) | _CONTENT_LINK_PVDI
     db.flush()
-    anlz_dir = Path(db.get_anlz_dir(content))
+    anlz_dir = _anlz_dir(db, content)
     if anlz_dir.exists() and any(anlz_dir.iterdir()):
         raise RuntimeError(f"Analyse-Ordner von Rekordbox ist schon belegt: {anlz_dir}")
     anlz_dir.mkdir(parents=True, exist_ok=True)
@@ -2473,7 +2616,6 @@ def bpm_half_double(a: float, b: float) -> bool:
 
 
 def _tag_norm(value) -> str:
-    import unicodedata
     return unicodedata.normalize("NFC", str(value or "")).strip()
 
 
@@ -2953,7 +3095,8 @@ def _smart_contents(db, node):
 
 
 def _smart_query(db, xml: str):
-    """Tracks, die ein Regelwerk trifft (auch geloeschte Zeilen, siehe _smart_contents())."""
+    """Tracks, die ein Regelwerk trifft (auch geloeschte Zeilen, siehe _smart_contents()).
+    ValueError bei Regeln, die sich nicht nachrechnen lassen (rbsmart.NOT_COMPUTABLE)."""
     from datetime import datetime
     from dateutil.relativedelta import relativedelta
     from sqlalchemy import and_, func, or_
@@ -2962,6 +3105,9 @@ def _smart_query(db, xml: str):
 
     sl = SmartList()
     sl.parse(xml)
+    for cond in sl.conditions:
+        if cond.property in rbsmart.NOT_COMPUTABLE:
+            raise ValueError(f"Regel nicht nachrechenbar: {cond.property}")
     now = datetime.now()
     own = []
     for cond in list(sl.conditions):
@@ -3427,11 +3573,21 @@ def _node_by_id(db, node_id: str):
     node = db.get_playlist(ID=str(node_id))
     if node is not None and hasattr(node, "first"):
         node = node.first()
-    if node is None or not _live(node):
+    if node is None or not _live(node) or _internal_list(node):
         raise PlaylistNotFound(
             "Die Playlist existiert in Rekordbox nicht mehr. "
             "Playlist-Ansicht neu laden und erneut versuchen.")
     return node
+
+
+def _node_name(name) -> str:
+    """Name fuer einen Playlist-Knoten. ValueError mit lesbarem Text."""
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("Kein Name angegeben.")
+    if len(name) > 255 or any(unicodedata.category(c) in ("Cc", "Cs") for c in name):
+        raise ValueError("Der Name ist zu lang oder enthält unzulässige Zeichen.")
+    return name
 
 
 def _parent_folder(db, parent_id: str | None):
@@ -3471,9 +3627,7 @@ def create_playlist(name: str, parent_id: str | None = None, folder: bool = Fals
     """Legt eine normale Playlist oder einen Ordner an, am Ende der Ebene (oberste
     Ebene oder Ordner 'parent_id'). Smart Playlists: create_smart_playlist().
     Liefert {"id", "name", "kind"}."""
-    name = str(name or "").strip()
-    if not name:
-        raise ValueError("Kein Name angegeben.")
+    name = _node_name(name)
     _check_writable()
     pyrekordbox_mod = _import_pyrekordbox()
 
@@ -3521,8 +3675,8 @@ def smart_options() -> dict:
 
 def smart_match_count(rules: dict) -> int | None:
     """Wie viele Tracks der Sammlung trifft dieses (gepruefte) Regelwerk? Nur lesend.
-    None bei Regeln, deren Werteformat nicht belegt ist (rbsmart.UNCONFIRMED)."""
-    if any(c["prop"] in rbsmart.UNCONFIRMED for c in rules["conditions"]):
+    None bei Regeln, die sich nicht nachrechnen lassen (rbsmart.NOT_COMPUTABLE)."""
+    if any(c["prop"] in rbsmart.NOT_COMPUTABLE for c in rules["conditions"]):
         return None
     xml = rbsmart.build(rules, 0)
     return _query_cached(_import_pyrekordbox(), lambda db: _count_live(_smart_query(db, xml)))
@@ -3538,9 +3692,7 @@ def _smart_node(db, node_id: str):
 def create_smart_playlist(name: str, parent_id: str | None, rules: dict) -> dict:
     """Legt eine Smart Playlist am Ende der Ebene an. Den Inhalt berechnet Rekordbox
     selbst aus den Regeln (rbsmart.clean()). Liefert {"id", "name", "kind"}."""
-    name = str(name or "").strip()
-    if not name:
-        raise ValueError("Kein Name angegeben.")
+    name = _node_name(name)
     rules = rbsmart.clean(rules)
     _check_writable()
     pyrekordbox_mod = _import_pyrekordbox()
@@ -3588,9 +3740,7 @@ def set_smart_rules(node_id: str, rules: dict, base: dict) -> dict:
 def rename_playlist(node_id: str, name: str, expect: str | None = None) -> dict:
     """Benennt eine Playlist, einen Ordner oder eine Smart Playlist um. expect: Name, den sie
     noch tragen muss (vorgemerktes Umbenennen), sonst PlaylistChanged."""
-    name = str(name or "").strip()
-    if not name:
-        raise ValueError("Kein Name angegeben.")
+    name = _node_name(name)
     _check_writable()
     pyrekordbox_mod = _import_pyrekordbox()
 
@@ -3622,10 +3772,11 @@ def move_playlist(node_id: str, parent_id: str | None = None, before_id: str | N
         parent = _parent_folder(db, parent_id)
         new_pid = str(parent.ID) if parent is not None else "root"
         # Kein Ordner in sich selbst oder einen seiner Unterordner.
-        probe = parent
+        probe, seen = parent, {str(node.ID)}
         while probe is not None:
-            if str(probe.ID) == str(node.ID):
+            if str(probe.ID) in seen:                   # auch, wenn die Ordner schon im Kreis liegen
                 raise ValueError("Ein Ordner kann nicht in sich selbst verschoben werden.")
+            seen.add(str(probe.ID))
             up = probe.ParentID
             probe = None if up in (None, "", "root") else _node_by_id(db, up)
         old_pid = str(node.ParentID or "root")
@@ -3661,6 +3812,8 @@ def _copy_node(db, src, name: str, parent, now, ids: dict[str, str]):
     Liefert (Knoten, Anzahl kopierter Eintraege). Speichert nicht."""
     if src.Attribute not in _RB_KIND:
         raise ValueError(f"„{src.Name}“ hat eine unbekannte Art und lässt sich nicht duplizieren.")
+    if str(src.ID) in ids:
+        raise ValueError(f"Der Ordner „{src.Name}“ enthält sich in Rekordbox selbst.")
     # Vor dem Anlegen lesen.
     children = _live_children(db, src.ID) if src.Attribute == _RB_FOLDER else []
     count = 0
@@ -3700,9 +3853,7 @@ def duplicate_playlist(node_id: str, name: str) -> dict:
     nicht angefasst.
     Liefert {"id", "name", "kind", "parent", "tracks", "ids"}; "tracks" ist bei einer
     smarten None, "ids" die Knoten im Ordner (Original -> Kopie), ohne den Ordner selbst."""
-    name = str(name or "").strip()
-    if not name:
-        raise ValueError("Kein Name angegeben.")
+    name = _node_name(name)
     _check_writable()
     pyrekordbox_mod = _import_pyrekordbox()
 
@@ -3741,9 +3892,12 @@ def delete_playlist(node_id: str) -> dict:
         import datetime
         now = datetime.datetime.now()
         node = _node_by_id(db, node_id)
-        nodes, todo = [], [node]
+        nodes, todo, seen = [], [node], set()
         while todo:
             current = todo.pop()
+            if str(current.ID) in seen:                 # Ordner im Kreis
+                continue
+            seen.add(str(current.ID))
             nodes.append(current)
             todo.extend(c for c in db.get_playlist(ParentID=str(current.ID)) if _live(c))
         songs = [s for n in nodes for s in db.get_playlist_songs(PlaylistID=str(n.ID)) if _live(s)]
@@ -3767,7 +3921,6 @@ def resolve_content_ids(paths: list[str]) -> dict[str, str]:
     Vergleich ohne Gross-/Kleinschreibung und Unicode-Form zurueck --
     macOS-Volumes sind case-insensitiv, Rekordbox' FolderPath und unser Scan
     koennen dieselbe Datei verschieden schreiben."""
-    import unicodedata
     pyrekordbox_mod = _import_pyrekordbox()
 
     def norm(p: str) -> str:
@@ -3839,7 +3992,14 @@ def _content_tables():
     return out
 
 
-def remove_from_collection(content_ids: list[str]) -> dict:
+def _file_there(content) -> bool:
+    """Ob die Datei einer Sammlungszeile da ist. Wer Zeilen "ohne Datei" bearbeitet, prueft
+    das direkt vorher: seit der Liste im Popup kann eine Platte wieder angesteckt sein."""
+    path = content.FolderPath or ""
+    return bool(path) and os.path.exists(path)
+
+
+def remove_from_collection(content_ids: list[str], missing_only: bool = False) -> dict:
     """
     Entfernt Tracks aus der Rekordbox-Sammlung -- wie Rekordbox' eigener
     Befehl "Von der Sammlung entfernen" (an echtem Material abgelesen):
@@ -3854,6 +4014,8 @@ def remove_from_collection(content_ids: list[str]) -> dict:
     master.db-Backup desselben Vorgangs (_open()) laesst sich so alles
     vollstaendig zurueckspielen. Verschoben wird erst NACH dem commit():
     scheitert der Datenbankteil, bleibt die Analyse an ihrem Platz.
+
+    missing_only: nur Zeilen, deren Datei jetzt noch fehlt, andere kommen nach "skipped".
 
     Liefert {"removed": [{"content_id", "path"}], "skipped": [...],
     "anlz_backup": pfad|None, "anlz_errors": {...}}.
@@ -3871,7 +4033,7 @@ def remove_from_collection(content_ids: list[str]) -> dict:
         dep_tables = _content_tables()
         for cid in wanted:
             content = db.query(tables.DjmdContent).filter_by(ID=cid).first()
-            if content is None or not _live(content):
+            if content is None or not _live(content) or (missing_only and _file_there(content)):
                 skipped.append(cid)
                 continue
             touched_playlists |= _retire_content(db, content, dep_tables, now, anlz_dirs, art_dirs)
@@ -3902,12 +4064,8 @@ def _retire_content(db, content, dep_tables, now, anlz_dirs: list, art_dirs: lis
         if table is tables.DjmdSongPlaylist:
             touched.update(str(r.PlaylistID) for r in rows)
         _soft_delete(db, rows, now)
-    try:
-        if content.AnalysisDataPath:
-            anlz_dirs.append((cid, Path(db.get_anlz_dir(content))))
-    except Exception as exc:                                    # noqa: BLE001
-        _quiet("rekordbox.retire_content", exc)
-        pass
+    if content.AnalysisDataPath:
+        anlz_dirs.append((cid, content.AnalysisDataPath))
     if content.ImagePath:
         art_dirs.append((cid, content.ImagePath))
     _soft_delete(db, [content], now)
@@ -3919,14 +4077,21 @@ def _stash_analysis(db, anlz_dirs: list, art_dirs: list) -> tuple[str | None, di
     Ordner) nach backup/rekordbox/anlz/<zeit>/ verschieben. (Ordner|None, Fehler)."""
     anlz_backup = None
     anlz_errors: dict[str, str] = {}
-    existing = [(cid, d) for cid, d in anlz_dirs if d.is_dir()]
-    if art_dirs:
-        in_use = {Path(c.ImagePath).parent for c in db.get_content() if _live(c) and c.ImagePath}
-        for cid, image in art_dirs:
-            rel = Path(image.lstrip("/")).parent
-            folder = Path(db._share_dir) / rel
-            if Path("/" + str(rel)) not in in_use and folder.is_dir():
-                existing.append((f"{cid}-artwork", folder))
+    existing: list[tuple[str, Path]] = []
+    if anlz_dirs or art_dirs:
+        from pyrekordbox.masterdb import models as tables
+        in_use = set()
+        for dead, anlz, image in db.query(tables.DjmdContent.rb_local_deleted, tables.DjmdContent.AnalysisDataPath,
+                                          tables.DjmdContent.ImagePath):
+            if not dead:
+                in_use |= {_share_folder(db, anlz, "USBANLZ"), _share_folder(db, image, "Artwork")}
+        for group, kind, mark in ((anlz_dirs, "USBANLZ", ""), (art_dirs, "Artwork", "-artwork")):
+            for cid, stored in group:
+                folder = _share_folder(db, stored, kind)
+                if folder is None:
+                    _quiet("rekordbox.stash_analysis", ValueError(f"unerwarteter Pfad: {stored}"))
+                elif folder not in in_use and folder.is_dir():
+                    existing.append((f"{cid}{mark}", folder))
     if existing:
         anlz_backup = cfgmod.resolve("backup") / "rekordbox" / "anlz" / time.strftime("%Y%m%d-%H%M%S")
         anlz_backup.mkdir(parents=True, exist_ok=True)
@@ -3969,8 +4134,6 @@ def replace_track(old_id, path: str, row, cues: list[dict] | None, *,
     "moved": {tabelle: n}, "anlz_backup"} oder {"status": "missing"} (alter Eintrag
     nicht mehr da) bzw. {"status": "duplicate", "live_id"} (fuer 'path' fuehrt
     Rekordbox schon einen anderen Eintrag -- das entscheidet der Abgleich)."""
-    import unicodedata
-
     _check_writable()
     pyrekordbox_mod = _import_pyrekordbox()
     prep = _prepare_new_track(path, beats=beats, phrases=phrases, lead=lead,
@@ -4324,7 +4487,7 @@ def _clone_analysis(db, source, content, stem_path: str,
     orig = (source.AnalysisDataPath or "").strip()
     if not orig:
         raise RuntimeError("Haupttrack hat in Rekordbox keine Analyse")
-    src_dir = db.get_anlz_dir(source)
+    src_dir = _anlz_dir(db, source)
     files = [src_dir / n for n in _STEM_ANLZ_FILES if (src_dir / n).is_file()]
     if not files:
         raise RuntimeError("ANLZ-Dateien des Haupttracks nicht gefunden")
@@ -4387,8 +4550,8 @@ def _clone_artwork(db, source, content) -> list[tuple[str, Path]]:
     if not image:
         return []
     img_posix = PurePosixPath(image.replace("\\", "/"))
-    src_dir = db._share_dir / str(img_posix.parent).strip("/")
-    if not src_dir.is_dir():
+    src_dir = _share_folder(db, image, "Artwork")
+    if src_dir is None or not src_dir.is_dir():
         return []
     rel_dir = img_posix.parent.parent.parent / _uuid_dir(content.UUID)
     dest_dir = src_dir.parent.parent / _uuid_dir(content.UUID)
@@ -4697,7 +4860,8 @@ def merge_duplicate_contents(pairs: list[dict]) -> dict:
         for stale_id, live_id in todo:
             stale = db.query(tables.DjmdContent).filter_by(ID=stale_id).first()
             live = db.query(tables.DjmdContent).filter_by(ID=live_id).first()
-            if stale is None or live is None or not _live(stale) or not _live(live):
+            if stale is None or live is None or not _live(stale) or not _live(live) \
+                    or _file_there(stale):
                 skipped.append(stale_id)
                 continue
             # Ohne Cues der toten Zeile gibt es nichts zu uebernehmen -- eine leere

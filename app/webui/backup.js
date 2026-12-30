@@ -8,7 +8,8 @@ var FB_QUIET = false;            // Lauf aus einem anderen Fenster: nur die Zeil
 var FB_SEQ = null;               // zuletzt ausgewerteter Lauf (job.seq)
 var FB_PLAN = null;              // offener Dialog: {id, once, folder (Nummer vom Server), path}
 var FB_ASK = null;               // offene Nachfrage vor einem faelligen Backup: {plan, name, until (Date.now()), timer}
-var FB_UNSEEN = null;            // [Meldung, Fehler, Ort] eines Laufs, der bei geschlossenen Einstellungen endete
+var FB_NOTICE = null;            // [Meldung, Fehler, Ort, Plan]: Ergebnis eines Laufs, bleibt bis zum Klick auf OK. Plan nur, wenn es dessen last_error ist
+var FB_HISTORY = null;           // Set der Plaene mit aufgeklapptem Verlauf, ueberlebt das Neuzeichnen
 var MOVE = null;                 // letzte Antwort von /api/migrate/status
 var MOVE_ACTIVE = false;
 var MOVE_PICK = null;            // gewaehltes, noch nicht eingelesenes Backup
@@ -93,6 +94,11 @@ function fbPart(name, ok = true, size = 0) {
   return `<span class="badge ${ok ? "UNKLAR" : "FAKE"}">${fbIcon(ok ? FB_PART_ICONS[name] : "circle-x")}${
     esc(t(name === "db" ? "mv.only_db" : "fb.part_" + name))}${size ? " " + fbSize(size) : ""}</span>`;
 }
+// OK unter einer Meldung, die stehen bleibt, bis sie bestaetigt ist (Nutzervorgabe).
+function fbOk(act, plan) {
+  return `<div class="fbok"><button type="button" class="act small" data-fb="${act}"${
+    plan ? ` data-plan="${esc(plan)}"` : ""}>${esc(t("fb.ok"))}</button></div>`;
+}
 function fbParts(parts) {
   return ["tracktab", "rekordbox", "music"].filter(k => parts[k]).map(k =>
     fbPart(k, parts[k].ok, parts[k].ok ? parts[k].size || parts[k].bytes : 0)).join("");
@@ -108,6 +114,7 @@ function fbJobText(job) {
 function fbJobSub(job) {
   const out = [];
   if (job.files) out.push(t("fb.files", {done: fbNum(job.files[0]), total: fbNum(job.files[1])}));
+  if (job.files && job.files[2]) out.push(t("fb.kept", {count: fbNum(job.files[2])}));
   if (job.rest != null) out.push(t("fb.rest", {time: fbDuration(job.rest)}));
   else if (job.kind === "backup" && !job.files) {
     const p = FB_STATUS && FB_STATUS.plans.find(x => x.id === job.plan);
@@ -167,8 +174,11 @@ function wireFullBackup() {
       if (b) fbAction(b.dataset.fb, b.dataset.plan || "", b.dataset.name || "");
     };
   }
-  fbLoad(...(FB_UNSEEN || []));
-  FB_UNSEEN = null;
+  document.getElementById("fbPlans").addEventListener("toggle", ev => {
+    const plan = ev.target.dataset && ev.target.dataset.history;
+    if (plan) (FB_HISTORY = FB_HISTORY || new Set())[ev.target.open ? "add" : "delete"](plan);
+  }, true);
+  fbLoad();
 }
 
 // Privater Ordner als ~, der volle Pfad steht im Tooltip und in der Zwischenablage.
@@ -197,14 +207,32 @@ function fbPlanSub(p) {
     ["tracktab", "rekordbox", "music"].filter(k => k === "tracktab" || p[k] && (k !== "rekordbox" || FB_STATUS.has_rekordbox)).map(k => fbPart(k)).join("")}</span>`;
 }
 
+// Verlauf eines Plans: jeder Lauf mit Ergebnis, auch wenn sein Stand laengst weg ist.
+var FB_RESULT_ICONS = {complete: ["circle-check", "ok"], partial: ["triangle-alert", "warn"], cancelled: ["circle-x", ""],
+  failed: ["circle-alert", "bad"], interrupted: ["circle-alert", "bad"]};
+function fbHistory(p) {
+  const list = p.history || [];
+  if (!list.length) return "";
+  const rows = list.map(e => {
+    const [icon, tone] = FB_RESULT_ICONS[e.result] || FB_RESULT_ICONS.failed;
+    const more = [e.copied != null ? t("fb.copied_kept", {copied: fbNum(e.copied), kept: fbNum(e.kept)}) : "",
+      e.secs >= 60 ? fbDuration(e.secs) : "", e.times > 1 ? t("fb.times", {count: e.times}) : ""].filter(Boolean).join(" · ");
+    const why = (e.result === "failed" || e.result === "partial") ? fbErrorText({code: e.code, message: e.message, info: e.info}) : "";
+    return `<li><span class="fbmark ${tone}">${fbIcon(icon)}</span><div><b>${esc(fbDate(e.ts))}</b> ${
+      esc(t("fb.result_" + e.result))}${more ? `<small>${esc(more)}</small>` : ""}${why ? `<small>${esc(why)}</small>` : ""}</div></li>`;
+  }).join("");
+  return `<details class="fbhist" data-history="${esc(p.id)}"${FB_HISTORY && FB_HISTORY.has(p.id) ? " open" : ""}><summary>${
+    esc(t("fb.history", {count: list.length}))}</summary><ul>${rows}</ul></details>`;
+}
+
 function fbPlanRow(p, busy, spot, note, job) {
   const state = p.target.state, away = state === "missing";
   const broken = !away && state !== "ok";
   const data = ` data-plan="${esc(p.id)}"`;
   const warn = [];
   if (broken) warn.push(["bad", fbErrorText({code: state, info: p.target})]);
-  else if (p.last_error && !(note && spot === p.id)) {
-    warn.push(["bad", t("fb.last_error", {date: fbDate(p.last_error.ts), error: fbErrorText(p.last_error)})]);
+  else if (p.last_error && !p.last_error.seen && !(note && spot === p.id)) {
+    warn.push(["bad", t("fb.last_error", {date: fbDate(p.last_error.ts), error: fbErrorText(p.last_error)}), !busy && fbOk("seen", p.id)]);
   }
   if (p.target.same_disk) warn.push(["warn", t("fb.same_disk")]);
   const tip = p.target.free ? `${p.folder} (${t("fb.free", {size: fbSize(p.target.free)})})` : p.folder;
@@ -215,14 +243,15 @@ function fbPlanRow(p, busy, spot, note, job) {
       (state === "ok" ? `<button type="button" class="act iconbtn" data-fb="reveal"${data} title="${esc(t("fb.reveal"))}" aria-label="${
         esc(t("fb.reveal"))}">${fbIcon("folder-open")}</button>` : "")) +
     (job && job.at === p.id ? fbJobHtml(job) : "") + (spot === p.id ? note : "") +
-    warn.map(([tone, text]) => fbNote(tone, esc(text))).join("");
+    warn.map(([tone, text, ok]) => fbNote(tone, esc(text) + (ok || ""))).join("") + fbHistory(p);
 }
 
 function fbSetRow(p, x, busy, moving, spot, note, job) {
   const at = p.id + "/" + x.name;
   const data = ` data-plan="${esc(p.id)}" data-name="${esc(x.name)}"`;
   return fbRow(x.complete ? "archive" : "archive-x", x.complete ? "" : "bad", esc(fbDate(x.created)),
-    `<span class="fbparts">${fbParts(x.parts)}${x.complete ? "" : `<span>${esc(t("fb.incomplete"))}</span>`}</span>`,
+    `<span class="fbparts">${fbParts(x.parts)}${x.complete ? "" : `<span>${
+      esc(t((x.parts.music || {}).code === "cancelled" ? "fb.cancelled" : "fb.incomplete"))}</span>`}</span>`,
     busy ? "" : `${fbUsable(x.parts.rekordbox)
       ? fbButton("compare", "git-compare", t("fb.compare_short"), ` title="${esc(t("fb.compare_tip"))}"${data}`) : ""}${
       fbButton("verify", "shield-check", t("fb.verify"), ` title="${esc(t("fb.verify_tip"))}"${data}`)}${
@@ -231,13 +260,16 @@ function fbSetRow(p, x, busy, moving, spot, note, job) {
     (job && job.at === at ? fbJobHtml(job) : "") + (spot === at ? note : "");
 }
 
+// message steht nur bis zum naechsten Zeichnen da, FB_NOTICE bis zum Klick auf OK.
 function fbDraw(message, failed, spot = "") {
   const box = document.getElementById("fbPlans"), s = FB_STATUS;
   if (!box || !s) return;
   const busy = s.job.running;
+  const held = !message && !busy && FB_NOTICE;
+  if (held) [message, failed, spot] = held;
   const job = busy ? {...s.job, at: fbSpot(s.job.plan, s.job.set)} : null;
   spot = fbSpot(...spot.split("/"));               // Plan oder Stand kann inzwischen weg sein
-  const note = message ? fbNote(failed ? "bad" : "ok", message) : "";
+  const note = message ? fbNote(failed ? "bad" : "ok", message + (held ? fbOk("ok") : "")) : "";
   box.innerHTML = (s.plans.map(p => fbPlanRow(p, busy, spot, note, job)).join("") ||
       `<div class="fbempty">${esc(t("fb.no_plans"))}</div>`) +
     (job && !job.at ? fbJobHtml(job) : "") + (spot ? "" : note) +
@@ -292,15 +324,15 @@ function fbWatch(quiet = false) {
     FB_TIMER = null;
     if (job.seq === FB_SEQ) return;
     FB_SEQ = job.seq;
-    if (FB_QUIET && !fbMustTell(job)) { fbDraw(); return; }
+    if ((FB_QUIET || job.noted === "known") && !fbMustTell(job)) { fbDraw(); return; }
     if (job.kind === "migrate") { moveJobDone(job); return; }
     const [text, failed] = fbResultHtml(job);
-    const spot = fbSpot(job.plan, job.set);
-    fbDraw(text, failed, spot);
+    // Die Einzelheiten stehen in den Einstellungen, bis sie mit OK bestaetigt sind.
+    FB_NOTICE = [text, failed, fbSpot(job.plan, job.set), job.noted ? job.plan : ""];
+    fbDraw();
     if (document.getElementById("settingsOverlay").style.display === "flex") return;
-    // Die Einzelheiten zeigt der Dialog beim naechsten Oeffnen (wireFullBackup()). Ein
-    // gelungenes einmaliges Backup meldet nur seinen Abschluss (Nutzervorgabe).
-    FB_UNSEEN = job.kind === "once" && !failed ? null : [text, failed, spot];
+    // Ein gelungenes einmaliges Backup meldet nur seinen Abschluss (Nutzervorgabe).
+    if (job.kind === "once" && !failed) FB_NOTICE = null;
     const [message, bad] = fbResultNote(job);
     note(message, bad);
   }, 1000);
@@ -345,7 +377,9 @@ function fbResultHtml(job) {
       `<li>${esc(t("fb.part_" + k))}: ${esc(fbErrorText({code: p.code, message: p.error, info: p.info}))}${fbFailedFiles(p)}</li>`).join("") +
       "</ul>" + (missing ? fbAnyway(job) : ""), true];
   }
-  return [esc(t(job.kind === "once" ? "fb.once_done" : "fb.done")), false];
+  const music = (r.parts || {}).music;
+  return [esc([t(job.kind === "once" ? "fb.once_done" : "fb.done"), music && music.kept != null && job.kind !== "once"
+    ? t("fb.copied_kept", {copied: fbNum(music.copied), kept: fbNum(music.kept)}) + "." : ""].filter(Boolean).join(" ")), false];
 }
 
 // Vergleich zweier Rekordbox-Staende (rblibrary.compare(), Listen als {count, items}).
@@ -382,6 +416,17 @@ async function fbAction(act, plan, name) {
   const p = FB_STATUS && FB_STATUS.plans.find(x => x.id === plan);
   try {
     if (act === "cancel") { await fbApi("/api/fullbackup/cancel", {}); return; }
+    if (act === "ok") {
+      // Derselbe Fehler steht auch am Plan: ein OK reicht fuer beide.
+      const own = FB_NOTICE && FB_STATUS.plans.find(x => x.id === FB_NOTICE[3]);
+      FB_NOTICE = null;
+      if (!own) { fbDraw(); return; }
+      if (own.last_error) own.last_error.seen = true;
+      fbDraw();
+      await fbApi("/api/fullbackup/seen", {plan: own.id});
+      return;
+    }
+    if (act === "seen") { await fbApi("/api/fullbackup/seen", {plan}); await fbLoad(); return; }
     if (act === "move") { openMove(); return; }
     if (act === "add") { openBackupPlan(null); return; }
     if (act === "once") { openBackupPlan(null, true); return; }
@@ -396,6 +441,7 @@ async function fbAction(act, plan, name) {
       await fbLoad(esc(t("fb.deleted", {date: fbDate(x.created)})), false, plan);
       return;
     }
+    FB_NOTICE = null;
     if (act === "verify" || act === "compare") {
       await fbApi("/api/fullbackup/" + act, {plan, name});
     } else {
@@ -404,7 +450,8 @@ async function fbAction(act, plan, name) {
     }
     await fbLoad();
   } catch (err) {
-    await fbLoad(esc(fbErrorText(err)), true, name ? plan + "/" + name : plan);
+    FB_NOTICE = [esc(fbErrorText(err)), true, name ? plan + "/" + name : plan];
+    await fbLoad();
   }
 }
 
@@ -528,7 +575,8 @@ async function fbSavePlan() {
 // Bewusst nicht /api/fullbackup/status: das liest die Sicherungsplatte und hielte sie wach.
 var FB_POLL_MS = 60000;
 // Nur was der Zeitplan gestartet hat und was scheiterte: den Rest zeigt das Fenster, aus dem er kam.
-function fbMustTell(job) { return !!job.scheduled && !!(job.error || !(job.result || {}).complete); }
+// noted "known": derselbe Fehler, den der Nutzer schon bestaetigt hat (Job._remember()).
+function fbMustTell(job) { return !!job.scheduled && job.noted !== "known" && !!(job.error || !(job.result || {}).complete); }
 async function fbPollJob() {
   if (FB_TIMER || MOVE_ACTIVE) return;
   let job, ask;
@@ -623,7 +671,7 @@ async function initFullBackup() {
   const waiting = s.plans.filter(p => p.interval !== "off" && p.due && p.target.state !== "ok");
   if (waiting.length) note(t("fb.due_unavailable", {plans: waiting.map(p => t("fb.due_plan", {name: p.name,
     last: p.last_ok ? fbDate(p.last_ok) : t("fb.never_short")})).join(", ")}), "soft");
-  const broken = s.plans.filter(p => p.interval !== "off" && p.last_error && !waiting.includes(p) && !s.job.running &&
+  const broken = s.plans.filter(p => p.interval !== "off" && p.last_error && !p.last_error.seen && !waiting.includes(p) && !s.job.running &&
     !(p.due && p.last_error.code === "interrupted"));       // das sagt gleich die Nachfrage
   if (broken.length) note(broken.map(p => t("fb.plan_failed", {name: p.name, date: fbDate(p.last_error.ts),
     error: fbErrorText(p.last_error)})).join(" "), true);

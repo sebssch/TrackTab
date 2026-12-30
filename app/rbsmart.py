@@ -12,7 +12,7 @@ Operatoren 3/4/5, "in den letzten" (6) mit ValueUnit "month", key als Text in Re
 eigener Schreibweise, duration in Sekunden, counter als Zahl. Aus einer dafuer angelegten
 Liste: bpm mal 100 (128,11 = 12811) mit ValueUnit und leerem ValueRight als "0", rating als
 Sterne 0-5 (leeres ValueRight ebenfalls "0"), grouping als Farb-ID (0 = keine Farbe),
-dateReleased wie stockDate, myTag als ID.
+dateReleased und dateCreated wie stockDate, mixName als Text, myTag als ID.
 """
 from __future__ import annotations
 
@@ -30,24 +30,24 @@ _DATE = (EQ, NE, GT, LT, RANGE, LAST, NOT_LAST)
 FIELDS: dict[str, tuple[str, tuple[int, ...]]] = {
     **{p: ("text", _TEXT) for p in (
         "name", "artist", "album", "albumArtist", "originalArtist", "remixedBy", "producer",
-        "genre", "label", "comments", "fileName")},
+        "genre", "label", "comments", "fileName", "mixName")},
     "year": ("num", _NUM), "duration": ("num", _NUM), "counter": ("num", _NUM),
     "bpm": ("bpm", _NUM), "rating": ("rating", _NUM), "grouping": ("color", (EQ, NE)),
     "stockDate": ("date", _DATE), "dateReleased": ("date", _DATE),
+    "dateCreated": ("date", _DATE),
     "key": ("text", (EQ, NE)),
     "myTag": ("mytag", (HAS, HAS_NOT)),
 }
 # Wie Rekordbox ein ungenutztes (ValueUnit, ValueRight) schreibt, wo es nicht leer ist.
 _REST = {"bpm": ("0", "0"), "rating": ("", "0")}
-# Rekordbox kennt diese Felder, aber wie es ihre Werte ablegt, ist an keiner echten Liste
-# belegt. Geraten entstuende still eine falsche Playlist, deshalb legt TrackTab sie nicht an.
-# Vorhandene bleiben unveraendert. Freigeben: Feld nach FIELDS und in RB_SMART_FIELDS
-# (rbsmart.js) von "open" befreien.
-UNCONFIRMED = ("mixName", "dateCreated")
+# Schreiben ja, nachrechnen nein: mit welcher Spalte Rekordbox diese Felder vergleicht, ist
+# nicht belegt (mixName kennt pyrekordbox gar nicht und liesse die Regel still weg). Statt
+# eines geratenen Inhalts zeigt TrackTab bei solchen Listen keinen.
+NOT_COMPUTABLE = ("mixName", "dateCreated")
 
 UNITS = ("day", "month")
 _MAX_RULES = 50
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL = re.compile("[\x00-\x1f\x7f\ud800-\udfff\ufffe\uffff]")     # in XML nicht erlaubt
 
 
 def parse(xml: str) -> dict:
@@ -89,11 +89,16 @@ def build(rules: dict, playlist_id, old_xml: str | None = None) -> str:
     out = ["<NODE " + " ".join(f'{k}="{_attr(v)}"' for k, v in head.items()) + ">"]
     for c in rules["conditions"]:
         left = c["left"]
-        if c["prop"] == "myTag" and left.isdigit():
+        if c["prop"] == "myTag" and re.fullmatch(r"[0-9]+", left):
             left = signed_id(left)
         out.append(f'<CONDITION PropertyName="{_attr(c["prop"])}" Operator="{int(c["op"])}" '
                    f'ValueUnit="{_attr(c["unit"])}" ValueLeft="{_attr(left)}" ValueRight="{_attr(c["right"])}"/>')
-    return "".join(out) + "</NODE>"
+    xml = "".join(out) + "</NODE>"
+    # Ein nicht lesbares Regelwerk machte die Liste in Rekordbox unbrauchbar.
+    if any(_CONTROL.search(str(c[k])) for c in rules["conditions"] for k in ("prop", "unit", "left", "right")) \
+            or len(parse(xml)["conditions"]) != len(rules["conditions"]):
+        raise ValueError("Ungültiger Text in einer Regel.")
+    return xml
 
 
 def _condition(raw) -> dict:
@@ -116,7 +121,7 @@ def shape(rules) -> dict:
 
 
 def _number(text: str) -> int:
-    if not re.fullmatch(r"\d{1,9}", text):
+    if not re.fullmatch(r"[0-9]{1,9}", text):
         raise ValueError(f"„{text}“ ist keine ganze Zahl." if text else "In einer Regel fehlt der Wert.")
     return int(text)
 
@@ -129,7 +134,7 @@ def _stars(text: str) -> int:
 
 def _date(text: str) -> datetime.date:
     try:
-        if not re.fullmatch(r"\d{4}-\d\d-\d\d", text):
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
             raise ValueError
         return datetime.date.fromisoformat(text)
     except ValueError:
@@ -139,7 +144,7 @@ def _date(text: str) -> datetime.date:
 def clean(rules, keep: dict | None = None) -> dict:
     """Regelwerk aus einer Anfrage, geprueft. ValueError mit lesbarem Text.
     keep: bisheriges Regelwerk; was daraus unveraendert stammt, darf auch enthalten, was
-    TrackTab selbst nicht schreibt (UNCONFIRMED, unbekannte Felder)."""
+    TrackTab selbst nicht schreibt (unbekannte Felder, Operatoren, Einheiten)."""
     out = shape(rules)
     if not out["conditions"]:
         raise ValueError("Mindestens eine Regel angeben.")
@@ -170,8 +175,8 @@ def clean(rules, keep: dict | None = None) -> dict:
             raise ValueError("In einer Regel fehlt der Wert.")
         elif len(c["left"]) > 255 or _CONTROL.search(c["left"]):
             raise ValueError("Ungültiger Text in einer Regel.")
-        elif kind == "mytag" and not (c["left"].isdigit() and int(c["left"]) < 2**32):
+        elif kind == "mytag" and not (re.fullmatch(r"[0-9]{1,10}", c["left"]) and int(c["left"]) < 2**32):
             raise ValueError("Ungültiges My Tag.")
-        elif kind == "color" and not re.fullmatch(r"\d{1,2}", c["left"]):
+        elif kind == "color" and not re.fullmatch(r"[0-9]{1,2}", c["left"]):
             raise ValueError("Ungültige Farbe.")
     return out

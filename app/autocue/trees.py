@@ -18,6 +18,8 @@ load() die daraus erzeugte .npz (Laufzeit, ein Bruchteil der Ladezeit).
 """
 from __future__ import annotations
 
+import zipfile
+
 import numpy as np
 
 
@@ -93,9 +95,23 @@ def save(model: dict, path: str) -> None:
     np.savez_compressed(path, **model)
 
 
-def load(path: str) -> dict:
-    with np.load(path) as z:
-        return {k: z[k] for k in z.files}
+_MAX_UNPACKED = 64 * 1024 * 1024
+_MAX_FEATURES = 100_000
+
+
+def load(source) -> dict:
+    """Modell aus einer .npz (Pfad oder Dateiobjekt). Auch die entpackte Groesse ist gedeckelt:
+    Modelle kommen von anderen Rechnern, und wenige KB koennen zu vielen GB werden."""
+    with zipfile.ZipFile(source) as zf:
+        if sum(info.file_size for info in zf.infolist()) > _MAX_UNPACKED:
+            raise ValueError("Modell ist entpackt zu gross")
+    if hasattr(source, "seek"):
+        source.seek(0)
+    with np.load(source) as z:
+        model = {k: z[k] for k in z.files}
+    if not 0 <= int(model["n_features"]) <= _MAX_FEATURES:       # bestimmt die Groesse der Eingabe
+        raise ValueError("Modell mit unplausibler Merkmalszahl")
+    return model
 
 
 def raw_score(model: dict, X: np.ndarray) -> np.ndarray:
@@ -113,7 +129,11 @@ def raw_score(model: dict, X: np.ndarray) -> np.ndarray:
     r_idx = np.arange(n_rows)[None, :]
     node = np.repeat(model["root"][:, None], n_rows, axis=1)
     active = node >= 0
-    while active.any():
+    # Ein Baum mit n Knoten endet nach hoechstens n Schritten. Ohne die Grenze rechnete ein
+    # beschaedigtes Modell, dessen Kinder zurueckzeigen, endlos.
+    for _ in range(feat.shape[1]):
+        if not active.any():
+            break
         cur = np.where(active, node, 0)
         f = feat[t_idx, cur]
         v = X[r_idx, f]
@@ -121,6 +141,8 @@ def raw_score(model: dict, X: np.ndarray) -> np.ndarray:
         nxt = np.where(go_left, left[t_idx, cur], right[t_idx, cur])
         node = np.where(active, nxt, node)
         active = node >= 0
+    if active.any():
+        raise ValueError("Modell ist beschaedigt (Baum ohne Ende)")
     return leaf[t_idx, ~node].sum(axis=0)
 
 

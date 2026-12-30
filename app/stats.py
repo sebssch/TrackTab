@@ -392,6 +392,22 @@ def _bucket(counter: dict, key) -> None:
     counter[key] = counter.get(key, 0) + 1
 
 
+def _origins(conn: sqlite3.Connection) -> list[dict]:
+    """Tracks je Herkunft (track_source), haeufigster zuerst.
+
+    Freitext: Gross-/Kleinschreibung zaehlt zusammen, angezeigt wird die
+    haeufigste Schreibweise. Nur Tracks, die noch in 'files' stehen.
+    """
+    spellings: dict[str, dict[str, int]] = {}
+    for r in conn.execute("SELECT s.source FROM track_source s JOIN files f ON f.path = s.path"):
+        name = (r["source"] or "").strip()
+        if name:
+            _bucket(spellings.setdefault(name.casefold(), {}), name)
+    out = [{"source": min(names, key=lambda k: (-names[k], k)), "tracks": sum(names.values())}
+           for names in spellings.values()]
+    return sorted(out, key=lambda o: (-o["tracks"], o["source"].casefold()))
+
+
 def library(cfg: dict, conn: sqlite3.Connection) -> dict:
     """Kennzahlen und Verteilungen ueber den gesamten Bestand (Tabelle 'files').
 
@@ -495,6 +511,8 @@ def library(cfg: dict, conn: sqlite3.Connection) -> dict:
             y, m = y - 1, 12
     month_axis.reverse()
 
+    origins = _origins(conn)
+
     in_music = conn.execute(
         "SELECT COUNT(*) FROM music_added m WHERE m.path IN (SELECT path FROM files)").fetchone()[0]
 
@@ -510,6 +528,8 @@ def library(cfg: dict, conn: sqlite3.Connection) -> dict:
         "duration_s": round(dur_sum),
         "avg_duration_s": round(dur_sum / dur_n) if dur_n else 0,
         "formats": sorted(formats.values(), key=lambda f: -f["tracks"]),
+        "origins": origins,
+        "without_origin": total - sum(o["tracks"] for o in origins),
         "years": [{"year": k, "tracks": v} for k, v in sorted(years.items())],
         "bpm": [{"from": b, "tracks": bpm.get(b, 0)}
                 for b in range(_BPM_MIN, _BPM_MAX + 1, _BPM_STEP)],

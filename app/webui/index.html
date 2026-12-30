@@ -136,7 +136,7 @@
       <button class="act" id="dropPick">Dateien öffnen</button>
       <button class="act" id="dropRename" disabled>Dateien automatisch umbenennen</button>
       <button class="act" id="dropRules" disabled style="display:none"></button>
-      <button class="act" id="dropAddLib" disabled>In Music-Bibliothek importieren</button>
+      <button class="act" id="dropAddLib" disabled>In die Bibliothek aufnehmen</button>
       <button class="act" id="btnDropCols" disabled><span class="btnicon"><svg viewBox="0 0 24 24" width="15" height="15"
           fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
           aria-hidden="true"><path d="M15 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/></svg></span> <span data-i18n="cols.button">Spalten ▾</span></button>
@@ -1024,6 +1024,9 @@
             <span class="moodaddpill"><span data-i18n="tags.mood_add">+ Stimmung hinzufügen</span><select id="tagsMoodAdd" data-i18n-title="tags.mood_add" title="+ Stimmung hinzufügen"></select></span>
             <input type="text" id="tagsUserTagInput" autocomplete="off">
             <button type="button" class="linkbtn" id="tagsMoodMeasured" hidden data-i18n="tags.mood_measured">Messung übernehmen</button></div></div>
+        <!-- Nur Datenbank, nie in der Datei (rating.js). -->
+        <div class="setfield full" id="tagsSourceField" hidden><label for="tagsSource" data-i18n="field.source">Herkunft</label>
+          <input type="text" id="tagsSource" maxlength="200" autocomplete="off"></div>
       </div>
     </div>
     </div>

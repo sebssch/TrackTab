@@ -3,6 +3,7 @@
 //   node tools/screenshots/shoot.mjs 005 013      nur Szenen, deren Name so beginnt
 //   node tools/screenshots/shoot.mjs --eval "js"  Ausdruck in der Seite auswerten (zum Bauen neuer Szenen)
 // --out <ordner> legt die Bilder woanders ab (Standard: docs/).
+// --lang en nimmt die englische Oberflaeche auf (Standard dann: docs/en/, fuer die englische README).
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,7 +20,8 @@ const view = s => ({ ...(s.clip ? PART : FULL), ...(s.height ? { height: s.heigh
 
 const args = process.argv.slice(2);
 const take = flag => { const i = args.indexOf(flag); return i < 0 ? null : args.splice(i, 2)[1]; };
-const outDir = path.resolve(take('--out') || path.join(ROOT, 'docs'));
+const lang = take('--lang') || 'de';
+const outDir = path.resolve(take('--out') || path.join(ROOT, 'docs', lang === 'de' ? '' : lang));
 const expr = take('--eval');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -69,6 +71,8 @@ try {
   await send('Runtime.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: FULL.width, height: FULL.height, deviceScaleFactor: FULL.scale, mobile: false });
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
+  if (lang !== 'de') await send('Page.addScriptToEvaluateOnNewDocument', { source:
+    `Object.defineProperty(navigator, 'language', { get: () => ${JSON.stringify(lang)} });` });
   await send('Page.navigate', { url: await freshUrl() });
   await sleep(2500);                                   // setzt das Zugriffs-Cookie
   const home = await evaluate('location.origin + location.pathname');
@@ -81,6 +85,9 @@ try {
     await evaluate('localStorage.clear(); sessionStorage.clear()');
     await send('Page.navigate', { url: home });
     await sleep(2200);
+    // Namen der Demo-Playlisten (make_demo.py) sind deutsch.
+    if (lang !== 'de') await evaluate(`(() => { const en = { 'demo-fav': 'Favourites', 'demo-smart': 'New in 6 months' };
+      PLAYLISTS.forEach(n => { if (en[n.id]) n.name = en[n.id]; }); renderTree(); })()`);
   };
 
   if (expr) {

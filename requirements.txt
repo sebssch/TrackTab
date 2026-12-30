@@ -6,7 +6,10 @@
 # Installation:
 #   python3 -m venv .venv
 #   source .venv/bin/activate
-#   pip install -r requirements.txt
+#   pip install --require-hashes --only-binary :all: -r requirements.lock
+#
+# Hier stehen die Mindestversionen, in requirements.lock der gepruefte Stand mit
+# Pruefsummen (lock_requirements.py).
 
 numpy>=1.24        # FFT und Spektral-Statistik
 mutagen>=1.47      # MP3-Header: Bitraten-Modus, Encoder-Info

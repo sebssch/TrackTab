@@ -679,9 +679,10 @@ def defaults() -> dict:
         "bpmkey_max_minutes": 10,
         # Erkannte Tonart in das Tonart-Feld schreiben: yes (immer, ueberschreibt)
         # | if_empty (nur wenn dort noch keine Tonart steht) | no.
-        "bpmkey_write_key": "yes",
+        # Vorgabe if_empty (Nutzervorgabe): vorhandene Werte, etwa aus Mixed In Key, bleiben.
+        "bpmkey_write_key": "if_empty",
         # Dasselbe fuer die BPM im BPM-Feld.
-        "bpmkey_write_bpm": "yes",
+        "bpmkey_write_bpm": "if_empty",
         # Kommentar-Feld nach Muster (commentfield.py), leer = TrackTab schreibt keinen
         # Kommentar. Platzhalter: commentfield.PLACEHOLDERS.
         "comment_pattern": "",

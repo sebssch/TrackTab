@@ -1,5 +1,7 @@
 """Komplettes Backup (fullbackup.py): Staende, Musikkopie, Ziel, Zeitplan."""
 import atexit
+import errno
+import hashlib
 import json
 import os
 import shutil
@@ -48,11 +50,11 @@ class FullBackup(unittest.TestCase):
         return fb.run(self.cfg, {**OPTS, **opts})
 
     def copy(self):
-        base = fb.machine_dir(self.cfg) / "Musik" / "library"
+        base = fb.machine_dir(self.cfg) / "Files" / "library"
         return {p.relative_to(base).as_posix(): p.read_text() for p in base.rglob("*") if p.is_file()}
 
     def archive(self):
-        base = fb.machine_dir(self.cfg) / "Musik-Archiv"
+        base = fb.machine_dir(self.cfg) / "Files-Archive"
         return sorted(p.name for p in base.rglob("*") if p.is_file())
 
     # ── Stand ─────────────────────────────────────────────────────────────
@@ -67,7 +69,22 @@ class FullBackup(unittest.TestCase):
         self.assertEqual(manifest["library"], [{"path": str(LIBRARY), "music_dir": "library"}])
         self.assertEqual(self.copy(), {f"a/{n}.mp3": f"inhalt {n}" for n in range(3)})
         self.assertTrue(fb.verify(folder)["ok"])
-        self.assertFalse(list(folder.parent.glob(".unfertig-*")))
+        self.assertFalse(list(folder.parent.glob(".unfinished-*")))
+
+    def test_space_counts_only_what_is_really_written(self):
+        big = 20_000_000
+        for n in range(3):
+            self.song(f"a/{n}.mp3", "x" * big)
+        machine = Path(self.run_backup()["folder"]).parent
+        (machine / fb.LEDGER).unlink()
+        for n in range(3):
+            os.utime(LIBRARY / f"a/{n}.mp3", (1, 1))     # nur die Zeit ist anders: wird verglichen
+        with mock.patch.object(fb.shutil, "disk_usage", return_value=mock.Mock(free=fb._RESERVE + 30_000_000)):
+            music = self.run_backup()["parts"]["music"]
+            self.assertEqual((music["ok"], music["copied"]), (True, 0))
+            for n in (5, 6):
+                self.song(f"a/{n}.mp3", "y" * big)
+            self.assertEqual(self.run_backup()["parts"]["music"]["code"], "space")
 
     def test_unreadable_owner_never_starts_over(self):
         machine = Path(self.run_backup()["folder"]).parent
@@ -96,7 +113,7 @@ class FullBackup(unittest.TestCase):
         raw = bytearray((folder / "TrackTab.zip").read_bytes())
         raw[len(raw) // 2] ^= 0xFF
         (folder / "TrackTab.zip").write_bytes(raw)
-        (folder.parent / "Musik" / "library" / "a" / "0.mp3").unlink()
+        (folder.parent / "Files" / "library" / "a" / "0.mp3").unlink()
         self.assertEqual([p["part"] for p in fb.verify(folder)["problems"]], ["tracktab", "music"])
 
     def outsider(self):
@@ -108,7 +125,7 @@ class FullBackup(unittest.TestCase):
     def test_music_index_never_points_out_of_the_copy(self):
         folder = self.outsider()
         machine = Path(self.run_backup()["folder"]).parent
-        for bad in (os.path.relpath(folder, machine / "Musik"), str(folder), "a/../../..", "", None, 7):
+        for bad in (os.path.relpath(folder, machine / "Files"), str(folder), "a/../../..", "", None, 7):
             (machine / fb.MUSIC_INDEX).write_text(json.dumps({"format": 1, "roots": {str(LIBRARY): bad}}))
             self.assertEqual(fb.load_music_index(machine)["roots"], {})
             self.assertTrue(self.run_backup()["complete"])
@@ -119,7 +136,7 @@ class FullBackup(unittest.TestCase):
     def test_linked_copy_folder_is_refused(self):
         folder = self.outsider()
         machine = Path(self.run_backup()["folder"]).parent
-        for n, link in enumerate((machine / "Musik" / "library", machine / "Musik", machine / "Musik-Archiv")):
+        for n, link in enumerate((machine / "Files" / "library", machine / "Files", machine / "Files-Archive")):
             if link.exists():
                 link.rename(machine / f"beiseite-{n}")
             link.symlink_to(folder)
@@ -155,7 +172,7 @@ class FullBackup(unittest.TestCase):
         with self.assertRaises(fb.Cancelled):
             fb.run(self.cfg, OPTS, cancelled=lambda: True)
         self.assertEqual(fb.list_sets(fb.machine_dir(self.cfg)), [])
-        self.assertFalse(list(fb.machine_dir(self.cfg).glob(".unfertig-*")))
+        self.assertFalse(list(fb.machine_dir(self.cfg).glob(".unfinished-*")))
 
     def test_incomplete_never_replaces_complete(self):
         machine = Path(self.run_backup()["folder"]).parent
@@ -184,6 +201,47 @@ class FullBackup(unittest.TestCase):
                          [("2099-01-04", False), ("2099-01-03", False), ("2099-01-01", False)])
         self.assertTrue(fb.list_sets(machine)[3]["complete"])
 
+    def test_a_wrong_clock_never_costs_the_new_set(self):
+        machine = Path(self.run_backup(music=False)["folder"]).parent
+        old = machine / "2099-01-01-0000"
+        old.mkdir()
+        fb._write_manifest(old, {"format": 1, "created": time.time() + 9e8, "complete": True, "parts": {}})
+        self.cfg["fullbackup_keep"] = 1
+        self.assertTrue(Path(self.run_backup(music=False)["folder"]).is_dir())
+        self.cfg["fullbackup_interval"] = "daily"
+        far = time.time() + 9e8
+        self.assertLessEqual(fb._due_at(self.cfg, {"last_ok": far, "retry_at": far}), time.time())
+
+    def test_a_broken_manifest_stops_nothing(self):
+        machine = Path(self.run_backup()["folder"]).parent
+        for n, text in enumerate(('{"format": 1, "created": NaN, "parts": [1]}', '{"format": "x", "created": "gestern"}',
+                                  '{"format": 1, "created": 1e999, "complete": true, "parts": {"music": {"ok": true, "dirs": [1]}}}',
+                                  '{"format": 1, "parts": {"music": {"ok": true, "dirs": {"library": "x"}}, "tracktab": 3}}',
+                                  "[" * 100_000, "[]")):
+            folder = machine / f"2020-01-0{n + 1}-0000"
+            folder.mkdir()
+            (folder / fb.MANIFEST).write_text(text)
+        (machine / "2020-02-01-0000").mkdir()
+        os.mkfifo(machine / "2020-02-01-0000" / fb.MANIFEST)
+        fb.list_sets(machine)
+        self.assertTrue(self.run_backup()["complete"])
+
+    def test_links_in_the_copy_never_lead_outside(self):
+        folder = self.outsider()
+        machine = Path(self.run_backup()["folder"]).parent
+        inner = machine / "Files" / "library" / "neu"
+        inner.symlink_to(folder)
+        self.song("neu/0.txt", "aus der Bibliothek")
+        self.assertEqual(self.run_backup()["parts"]["music"]["code"], "outside")
+        inner.unlink()
+        # Der vorlaeufige Name ist vorhersagbar.
+        goal = machine / "Files" / "library" / "neu" / "0.txt"
+        goal.parent.mkdir()
+        part = goal.with_name("." + hashlib.sha1(b"0.txt").hexdigest()[:20] + fb._PART_SUFFIX)
+        part.symlink_to(folder / "0.txt")
+        fb._copy(LIBRARY / "neu/0.txt", goal)
+        self.assertEqual((goal.read_text(), (folder / "0.txt").read_text()), ("aus der Bibliothek", "wichtig"))
+
     def test_only_one_run_at_a_time(self):
         with fb._run_lock(self.cfg), self.assertRaises(fb.BackupError) as caught:
             self.run_backup()
@@ -198,16 +256,16 @@ class FullBackup(unittest.TestCase):
         self.assertEqual([p.name for p in first.iterdir()], ["notiz.txt"])
 
     # ── Musik ─────────────────────────────────────────────────────────────
-    def test_only_changes_are_copied_and_old_files_archived(self):
+    def test_only_new_files_are_copied_and_changed_ones_overwritten(self):
         self.run_backup()
         self.assertEqual(self.run_backup()["parts"]["music"]["copied"], 0)
         self.song("a/0.mp3", "andere Tags")
         (LIBRARY / "a" / "1.mp3").unlink()
         self.song("b/neu.mp3", "neu")
         music = self.run_backup()["parts"]["music"]
-        self.assertEqual((music["copied"], music["archived"]), (2, 2))
+        self.assertEqual((music["copied"], music["replaced"], music["archived"], music["kept"]), (2, 1, 1, 1))
         self.assertEqual(self.copy(), {"a/0.mp3": "andere Tags", "a/2.mp3": "inhalt 2", "b/neu.mp3": "neu"})
-        self.assertEqual(self.archive(), ["0.mp3", "1.mp3"])
+        self.assertEqual(self.archive(), ["1.mp3"])                 # nur das Geloeschte
 
     def test_mass_loss_stops_the_copy(self):
         for n in range(40):
@@ -286,7 +344,7 @@ class FullBackup(unittest.TestCase):
         self.assertEqual(manifest["parts"]["music"]["dirs"][fb.EXTRA_DIR], [2, 18])
         folder = Path(manifest["folder"])
         self.assertEqual(fb.verify(folder)["problems"], [])
-        next((folder.parent / "Musik" / fb.EXTRA_DIR).rglob("b.mp3")).unlink()
+        next((folder.parent / "Files" / fb.EXTRA_DIR).rglob("b.mp3")).unlink()
         self.assertFalse(fb.verify(folder)["ok"])
 
     def test_one_broken_file_does_not_stop_the_rest(self):
@@ -303,7 +361,7 @@ class FullBackup(unittest.TestCase):
             music = self.run_backup()["parts"]["music"]
         self.assertEqual((music["ok"], music["copied"], len(music["failed"])), (False, 2, 1))
         self.assertEqual(self.copy(), {"a/0.mp3": "inhalt 0", "a/1.mp3": "inhalt 1, neu", "a/2.mp3": "inhalt 2, neu"})
-        self.assertEqual(self.archive(), ["1.mp3", "2.mp3"])
+        self.assertEqual(self.archive(), [])
 
     def test_vanished_target_stops_the_run(self):
         with mock.patch.object(fb, "_copy", side_effect=OSError(5, "weg")) as copy, \
@@ -312,12 +370,12 @@ class FullBackup(unittest.TestCase):
         self.assertEqual(copy.call_count, 1)
 
     def test_verify_ignores_folders_of_other_sets(self):
-        extra = fb.machine_dir(self.cfg, create=True) / "Musik" / "_Rekordbox" / "Users"
+        extra = fb.machine_dir(self.cfg, create=True) / "Files" / "_Rekordbox" / "Users"
         extra.mkdir(parents=True)
         (extra / "alt.mp3").write_text("aus einem frueheren Backup")
         folder = Path(self.run_backup()["folder"])
         self.assertTrue(fb.verify(folder)["ok"])
-        (folder.parent / "Musik/library/a/1.mp3").unlink()
+        (folder.parent / "Files/library/a/1.mp3").unlink()
         self.assertEqual([p["part"] for p in fb.verify(folder)["problems"]], ["music"])
 
     def test_long_multibyte_name(self):
@@ -349,7 +407,7 @@ class FullBackup(unittest.TestCase):
                 manifest = self.run_backup()
                 self.assertEqual((manifest["parts"]["music"]["copied"], manifest["complete"]), (0, True))
                 machine = first.parent
-                self.assertEqual([p.name for p in (machine / "Musik").iterdir()], ["library"])
+                self.assertEqual([p.name for p in (machine / "Files").iterdir()], ["library"])
                 self.assertEqual(self.copy(), {f"a/{n}.mp3": f"inhalt {n}" for n in range(3)})
                 # Aeltere Staende finden ihre Musik ueber den Index wieder.
                 self.assertEqual(fb.load_music_index(machine)["roots"][str(inner)], "library/a")
@@ -455,9 +513,9 @@ class FullBackup(unittest.TestCase):
         self.run_backup()
         machine = fb.machine_dir(self.cfg)
         for day in ("2020-01-01", time.strftime("%Y-%m-%d"), "eigenes"):
-            (machine / "Musik-Archiv" / day).mkdir(parents=True)
+            (machine / "Files-Archive" / day).mkdir(parents=True)
         fb._prune_archive(machine)
-        self.assertEqual({p.name for p in (machine / "Musik-Archiv").iterdir()},
+        self.assertEqual({p.name for p in (machine / "Files-Archive").iterdir()},
                          {time.strftime("%Y-%m-%d"), "eigenes"})
 
     # ── Ziel ──────────────────────────────────────────────────────────────
@@ -635,15 +693,15 @@ class FullBackup(unittest.TestCase):
         class Crash(BaseException):
             pass
 
-        def copy(src, dst, make_room=None):
+        def copy(src, dst):
             if len(copies) == 2:
                 raise Crash
             copies.append(src)
-            return real(src, dst, make_room)
+            return real(src, dst)
         update = fb.update_state
 
         def dead(cfg, **values):                                    # nach dem Absturz schreibt niemand mehr
-            return {} if values == {"running": None} else update(cfg, **values)
+            return {} if values.get("running", 1) is None else update(cfg, **values)
         with mock.patch.object(fb, "_copy", side_effect=copy), mock.patch.object(fb, "update_state", side_effect=dead), \
                 self.assertRaises(Crash):
             fb.run(plan, OPTS)
@@ -653,12 +711,199 @@ class FullBackup(unittest.TestCase):
         self.assertIsNone(fb.load_state(plan).get("last_error"))
         fb.note_interrupted(cfg)
         self.assertEqual(fb.load_state(plan)["last_error"]["code"], "interrupted")
+        self.assertEqual([e["result"] for e in fb.load_state(plan)["history"]], ["interrupted"])
         self.assertTrue(fb.plan_status(plan)["due"])
         manifest = fb.run(plan, OPTS)
         self.assertEqual((manifest["complete"], manifest["parts"]["music"]["copied"]), (True, 1))
         state = fb.load_state(plan)
         self.assertEqual((state["last_error"], state["running"]), (None, None))
         self.assertGreaterEqual(state["last_secs"], 0)
+
+    # ── Nur Neues kopieren ────────────────────────────────────────────────
+    def forget_times(self):
+        """Ein Laufwerk, das die Zeit der Dateien nicht behaelt."""
+        for path in fb.music_dir(fb.machine_dir(self.cfg)).rglob("*.mp3"):
+            os.utime(path, (1e9, 1e9))
+
+    def music(self, **opts):
+        part = self.run_backup(**opts)["parts"]["music"]
+        return part["copied"], part["kept"]
+
+    def test_a_drive_that_loses_file_times_does_not_copy_everything_again(self):
+        self.assertEqual(self.music(), (3, 0))
+        self.forget_times()
+        self.song("a/1.mp3", "INHALT 1")                            # gleich gross, anderer Inhalt
+        self.assertEqual(self.music(), (1, 2))
+        self.assertEqual(self.copy()["a/1.mp3"], "INHALT 1")
+        self.assertEqual(self.archive(), [])
+        self.forget_times()
+        self.assertEqual(self.music(), (0, 3))
+
+    def test_an_older_backup_without_the_ledger_is_taken_over(self):
+        for proof in (True, False):                                 # ctime zaehlt, sonst der Inhalt
+            with self.subTest(proof=proof):
+                self.run_backup()
+                (fb.machine_dir(self.cfg) / fb.LEDGER).unlink()
+                self.forget_times()
+                time.sleep(0.01)
+                self.song("a/2.mp3", "ANDERS 2")
+                with mock.patch.object(fb._Proof, "holds", return_value=False) if not proof else \
+                        mock.patch.object(fb, "_same_content", return_value=None):
+                    self.assertEqual(self.music(), (1, 2))
+                self.assertEqual(self.copy()["a/2.mp3"], "ANDERS 2")
+                self.song("a/2.mp3", "inhalt 2")
+
+    def test_ctime_reveals_a_changed_file_with_an_old_date(self):
+        self.run_backup()
+        (fb.machine_dir(self.cfg) / fb.LEDGER).unlink()
+        self.forget_times()
+        path = self.song("a/0.mp3", "ANDERS 0")
+        os.utime(path, (5e8, 5e8))
+        self.assertEqual(self.music(), (1, 2))
+        self.assertEqual(self.copy()["a/0.mp3"], "ANDERS 0")
+
+    def test_cancelling_keeps_what_was_already_copied(self):
+        real, copies = fb._copy, []
+        with mock.patch.object(fb, "_copy", side_effect=lambda *a: copies.append(a) or real(*a)):
+            fb.run(self.cfg, OPTS, None, lambda: len(copies) >= 2)
+        self.forget_times()
+        self.assertEqual(self.music(), (1, 2))
+
+    def test_an_unreadable_copy_is_never_copied_again(self):
+        self.run_backup()
+        folder = fb.machine_dir(self.cfg) / "Files" / "library" / "a"
+        for locked in (folder, folder.parents[1]):
+            locked.chmod(0)
+            self.addCleanup(locked.chmod, 0o755)
+            with mock.patch.object(fb, "_copy") as copy:
+                part = self.run_backup()["parts"]["music"]
+            locked.chmod(0o755)
+            self.assertFalse(part["ok"])
+            self.assertEqual(copy.call_count, 0)
+        self.assertEqual((self.music(), self.archive()), ((0, 3), []))
+
+    def test_a_shortened_listing_is_not_believed(self):
+        """Ein Netzlaufwerk zeigt nicht alle Dateien, meldet aber keinen Fehler."""
+        self.run_backup()
+        real = fb._listing
+
+        def short(base, copy=False, errors=None):
+            return {} if copy else real(base, copy, errors)
+        for ledger in (True, False):
+            self.forget_times()
+            if not ledger:
+                (fb.machine_dir(self.cfg) / fb.LEDGER).unlink()
+            with mock.patch.object(fb, "_listing", side_effect=short):
+                self.assertEqual(self.music(), (0, 3))
+
+    def test_a_name_the_target_rejects_does_not_stop_the_rest(self):
+        self.run_backup()
+        self.song("a/lang.mp3", "zu lang")
+        self.song("a/neu.mp3", "neu")
+        real = os.stat
+
+        def stat(path, *args, **kw):
+            if str(path).endswith("Files/library/a/lang.mp3"):
+                raise OSError(errno.ENAMETOOLONG, "File name too long", str(path))
+            return real(path, *args, **kw)
+        with mock.patch.object(fb.os, "stat", side_effect=stat):
+            music = self.run_backup()["parts"]["music"]
+            self.assertEqual((music["ok"], music["copied"], len(music["failed"])), (False, 1, 1))
+            self.assertEqual(self.copy()["a/neu.mp3"], "neu")
+            with mock.patch.object(fb, "_target_alive", return_value=False):
+                self.assertNotIn("failed", self.run_backup()["parts"]["music"])
+
+    def test_a_failed_overwrite_keeps_the_previous_copy(self):
+        self.run_backup()
+        self.song("a/0.mp3", "neue laengere Fassung")
+        with mock.patch.object(fb.os, "utime", side_effect=OSError(5, "Input/output error")):
+            self.assertFalse(self.run_backup()["parts"]["music"]["ok"])
+        self.assertEqual(self.copy()["a/0.mp3"], "inhalt 0")
+
+    def test_a_damaged_ledger_only_costs_a_comparison(self):
+        self.run_backup()
+        for text in ("{kaputt", '{"files": [1]}', '{"files": {"library/a/0.mp3": null}}'):
+            (fb.machine_dir(self.cfg) / fb.LEDGER).write_text(text)
+            self.forget_times()
+            self.assertEqual(self.music(), (0, 3))
+
+    def test_a_backup_with_the_old_names_is_renamed_not_copied(self):
+        first = Path(self.run_backup()["folder"])
+        machine = first.parent
+        (machine / "Files-Archive" / "eigenes").mkdir(parents=True)
+        (machine / fb.LEDGER).unlink()
+        for new, old in fb._OLD_NAMES.items():
+            (machine / new).rename(machine / old)
+        self.assertTrue(fb.verify(first)["ok"])                     # lesbar auch vor dem Umbenennen
+        self.assertEqual(fb.music_dir(machine), machine / "Musik")
+        self.assertEqual(fb.load_music_index(machine)["roots"], {str(LIBRARY): "library"})
+        self.forget_times()
+        self.assertEqual(self.music(), (0, 3))
+        names = {p.name for p in machine.iterdir()}
+        self.assertFalse(names & set(fb._OLD_NAMES.values()))
+        self.assertLessEqual({"Files", "Files-Archive", "music.json", "copied.json", "README.txt"}, names)
+        self.assertTrue((machine / "Files-Archive" / "eigenes").is_dir())
+
+    # ── Verlauf ───────────────────────────────────────────────────────────
+    def test_history_keeps_every_outcome(self):
+        cfg = self.with_plans(("a", TARGET, {}))
+        plan = fb.plan_cfg(cfg, "a")
+        fb.run(plan, OPTS)
+        with self.assertRaises(fb.Cancelled):
+            fb.run(plan, OPTS, None, lambda: True)                  # vor dem ersten Stand
+        with mock.patch.object(fb, "_sync_music", side_effect=fb.Cancelled()):
+            fb.run(plan, OPTS)
+        with mock.patch.object(fb, "_sync_music", side_effect=OSError(5, "kaputt")):
+            fb.run(plan, OPTS)
+        for _ in range(3):                                          # stuendlich derselbe Grund
+            with mock.patch.object(fb, "_require_target", side_effect=fb.BackupError("space", "voll")), \
+                    self.assertRaises(fb.BackupError):
+                fb.run(plan, OPTS)
+        history = fb.plan_status(plan)["history"]
+        self.assertEqual([e["result"] for e in history], ["failed", "partial", "cancelled", "cancelled", "complete"])
+        self.assertEqual((history[0]["code"], history[0]["times"]), ("space", 3))
+        self.assertEqual((history[-1]["copied"], history[-1]["kept"]), (3, 0))
+        for _ in range(fb._HISTORY_MAX + 2):
+            fb.update_state(plan, history=fb._with_entry(plan, {"ts": 1, "result": "complete"}))
+        self.assertEqual(len(fb.load_state(plan)["history"]), fb._HISTORY_MAX)
+        json.dumps(history)
+
+    def test_an_error_stays_until_it_is_confirmed(self):
+        plan = fb.plan_cfg(self.with_plans(("a", TARGET, {})), "a")
+        fb.acknowledge(plan)                                        # nichts zu bestaetigen
+        fb.update_state(plan, last_error={"code": "space", "message": "voll", "ts": 1})
+        fb.acknowledge(plan)
+        self.assertEqual(fb.plan_status(plan)["last_error"], {"code": "space", "message": "voll", "ts": 1, "seen": True})
+
+    def test_a_confirmed_error_does_not_come_back_every_hour(self):
+        def attempt(error, scheduled=True, by_user=False):
+            job = fb.Job()
+            with mock.patch.object(fb, "run", side_effect=error):
+                job.start("backup", lambda p, c: fb.run(self.cfg, OPTS, p, c), self.cfg, scheduled, by_user=by_user)
+                job._thread.join(30)
+            json.dumps(job.snapshot())
+            return job.state["noted"], bool(fb.load_state(self.cfg)["last_error"].get("seen"))
+
+        missing = lambda n: fb.BackupError("mass_missing", f"Es fehlen {n} Dateien", missing=n)
+        self.assertEqual([attempt(missing(5)), attempt(missing(5))], [("new", False)] * 2)   # noch nicht bestaetigt
+        fb.acknowledge(self.cfg)
+        self.assertEqual([attempt(missing(5)), attempt(missing(6))], [("known", True)] * 2)
+        # Selbst gestartet, ueber den Knopf oder "jetzt" in der Nachfrage: immer melden.
+        for how in ({"scheduled": False}, {"by_user": True}):
+            self.assertEqual(attempt(missing(6), **how), ("new", False))
+            fb.acknowledge(self.cfg)
+        self.assertEqual(attempt(fb.BackupError("space", "voll")), ("new", False))           # anderes Problem
+        # Sammelkennung: gleicher Text = gleiches Problem.
+        self.assertEqual(attempt(ValueError("eins")), ("new", False))
+        fb.acknowledge(self.cfg)
+        self.assertEqual([attempt(ValueError("eins")), attempt(ValueError("zwei"))], [("known", True), ("new", False)])
+
+    def test_another_failed_part_is_a_new_error(self):
+        old = {"code": "space", "codes": ["space"], "message": "", "seen": True}
+        self.assertTrue(fb._acknowledged(old, {"code": "space", "codes": ["space"], "message": ""}))
+        self.assertFalse(fb._acknowledged(old, {"code": "space", "codes": ["space", "music"], "message": ""}))
+        self.assertTrue(fb._acknowledged({"code": "space", "seen": True}, {"code": "space", "codes": ["space"]}))
+        self.assertFalse(fb._acknowledged({**old, "seen": False}, old))
 
     # ── Restzeit ──────────────────────────────────────────────────────────
     def test_time_left_follows_the_recent_speed(self):
@@ -714,7 +959,7 @@ class FullBackup(unittest.TestCase):
     def test_one_folder_belongs_to_one_plan(self):
         cfg = self.with_plans(("a", TARGET, {}))
         fb.run(fb.plan_cfg(cfg, "a"), OPTS)
-        inside = str(fb.machine_dir(self.cfg) / "Musik")
+        inside = str(fb.machine_dir(self.cfg) / "Files")
         for folder, plan, once, code in ((TARGET, "b", False, "plan_folder"), (inside, "a", False, "in_backup"),
                                          (inside, None, True, "in_backup"), (LIBRARY, None, True, "in_library")):
             with self.assertRaises(fb.BackupError) as caught:
@@ -771,7 +1016,7 @@ class FullBackup(unittest.TestCase):
             self.assertTrue(manifest["complete"])
             self.assertEqual(manifest["parts"]["music"]["copied"], 3)
             self.assertTrue(fb.verify(Path(manifest["folder"]))["ok"])
-        self.assertEqual((Path(first["folder"]).parent / "Musik/library/a/0.mp3").read_text(), "danach geaendert")
+        self.assertEqual((Path(first["folder"]).parent / "Files/library/a/0.mp3").read_text(), "danach geaendert")
 
     def test_one_time_backup_that_fails(self):
         with self.assertRaises(fb.Cancelled):
@@ -785,7 +1030,7 @@ class FullBackup(unittest.TestCase):
             manifest = self.once(self.cfg)
         self.assertFalse(manifest["complete"])
         self.assertTrue(Path(manifest["folder"]).is_dir())
-        self.assertEqual([n.endswith("(unvollständig)") for n in self.names()], [True])
+        self.assertEqual([n.endswith("(incomplete)") for n in self.names()], [True])
 
     def test_leftover_of_a_one_time_backup_is_removed_only_if_ours(self):
         mine, other = (TARGET / f"{fb.ONCE_NAME} 2020-01-0{n} 1200{fb._UNFINISHED}" for n in (1, 2))
@@ -823,10 +1068,10 @@ class FullBackup(unittest.TestCase):
         state = fb.load_state(self.cfg)
         self.assertIsNone(state["last_ok"])
         self.assertEqual(state["retry_at"], fb.next_due("daily", time.time()))
-        for name in (first.name, "../" + fb.machine_dir(self.cfg).name, "Musik", ""):
+        for name in (first.name, "../" + fb.machine_dir(self.cfg).name, "Files", ""):
             with self.assertRaises(fb.BackupError) as caught:
                 fb.delete_set(self.cfg, name)
-            self.assertEqual(caught.exception.code, "no_backup")
+            self.assertEqual(caught.exception.code, "no_set")
 
     def test_a_new_folder_starts_its_own_schedule(self):
         first = self.run_backup()["name"]

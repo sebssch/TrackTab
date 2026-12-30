@@ -12,6 +12,7 @@ jeweiligen Leiter in cfg["cutoff_classes"] zusammengesetzt.
 from __future__ import annotations
 
 import functools
+import math
 import os
 import threading
 import time
@@ -938,6 +939,10 @@ def _clean_list(raw, newline_only: bool = False) -> list[str]:
     return [str(x).strip() for x in raw if str(x).strip()]
 
 
+# Der Scan liefe durch das ganze System, und jede Audiodatei dort waere freigegeben.
+_NO_LIBRARY = ("/", "/System", "/Library", "/Users", "/Volumes", "/private")
+
+
 def validate(incoming: dict) -> dict:
     """Prueft die Eingaben und liefert die zu speichernden Werte."""
     clean: dict = {}
@@ -993,6 +998,11 @@ def validate(incoming: dict) -> dict:
         clean["rename_pattern"] = rename_mod.validate_pattern(clean["rename_pattern"])
     if "comment_pattern" in clean:
         clean["comment_pattern"] = commentfield_mod.validate_pattern(clean["comment_pattern"])
+
+    bad = [p for p in clean.get("library_paths") or []
+           if not p.startswith(("/", "~")) or os.path.normpath(p) in _NO_LIBRARY]
+    if bad:
+        raise ValueError(f"Musikordner: „{bad[0]}“ geht nicht. Bitte den Ordner mit der Musik selbst auswählen.")
 
     if clean.get("external_daw_template"):
         template = Path(clean["external_daw_template"]).expanduser()
@@ -1279,7 +1289,7 @@ def delete_backup_plan(plan_id: str) -> None:
 
 # Gehoeren zu diesem Mac und wandern beim Einlesen eines Backups nicht mit.
 MACHINE_KEYS = ("db_path", "report_path", "csv_path", "m3u_path", "stats_path", "logs_path",
-                "backup_path", "fullbackup_plans", "fullbackup_folder")
+                "backup_path", "fullbackup_plans", *cfgmod.LEGACY_BACKUP_KEYS)
 
 
 # Hier liegen installierte Programme, /System/Applications gehoert macOS.
@@ -1291,20 +1301,137 @@ def _is_installed(app: str) -> bool:
     return any(path.startswith(os.path.expanduser(root) + os.sep) for root in _APP_ROOTS)
 
 
+def _flag(raw) -> bool:
+    if not isinstance(raw, bool):
+        raise ValueError("kein Schalter")
+    return raw
+
+
+def _like(default, raw):
+    """Messparameter ohne Feld im Dialog: dieselbe Art und Groessenordnung wie die Vorgabe.
+    Ein Abstand von 0 oder eine Blockgroesse von Milliarden legte jede Analyse lahm."""
+    if isinstance(default, list):
+        if not isinstance(raw, list) or len(raw) != len(default):
+            raise ValueError("andere Liste")
+        return [_like(d, r) for d, r in zip(default, raw)]
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+        raise ValueError("keine Zahl")
+    if default and not 0.1 <= raw / default <= 10:
+        raise ValueError("ausserhalb des Bereichs")
+    return int(raw) if isinstance(default, int) else float(raw)
+
+
+def _clean_ladders(raw) -> dict:
+    """cutoff_classes, auch in der alten flachen Form."""
+    out = {}
+    for name, ladder in ({"mp3": raw} if isinstance(raw, list) else dict(raw)).items():
+        steps = [{"min_khz": float(c["min_khz"]), "kbps": int(c["kbps"])} for c in ladder]
+        if name not in _LADDER_KEYS or not 0 < len(steps) <= 20 \
+                or not all(0 <= c["min_khz"] <= 200 and 0 < c["kbps"] <= 10_000 for c in steps):
+            raise ValueError("Klassengrenzen")
+        out[name] = steps
+    return out
+
+
+def _short_text(raw, limit: int = 60) -> str:
+    if not isinstance(raw, str) or len(raw) > limit or not raw.isprintable():
+        raise ValueError("Text")
+    return raw
+
+
+def _within(lo: int, hi: int):
+    def check(raw) -> int:
+        if isinstance(raw, bool) or not lo <= int(raw) <= hi:
+            raise ValueError("ausserhalb des Bereichs")
+        return int(raw)
+    return check
+
+
+def _layouts(raw) -> dict:
+    return {k: _clean_keys(v) for k, v in _as_layout_map(raw).items()}
+
+
+def _clean_autocue_model(raw) -> str:
+    from .autocue import library
+    if raw and not library.valid_id(raw):
+        raise ValueError("Modell")
+    return str(raw or "")
+
+
+# Schluessel ohne Feld im Dialog: wer sie im Programm schreibt, prueft sie hiermit auch.
+_IMPORT_CHECKS = {
+    "cutoff_classes": _clean_ladders,
+    "backup_keep": _within(1, 100), "backup_keep_days": _within(0, 365),
+    "column_order": _layouts, "hidden_columns": _layouts,
+    "column_widths": lambda raw: {k: _clean_widths(v) for k, v in _as_width_map(raw).items()},
+    "column_views": lambda raw: validate_column_views(raw),
+    "column_view_assign": lambda raw: _as_assign_map(raw),
+    "column_view_default": _short_text, "column_view_music_default": _short_text,
+    "column_view_drop": _short_text, "column_view_edit": _short_text, "column_view_player": _short_text,
+    "drop_column_order": lambda raw: _clean_keys(raw), "drop_hidden_columns": lambda raw: _clean_keys(raw),
+    "drop_column_widths": lambda raw: _clean_widths(raw),
+    "generator_curves": lambda raw: validate_generator_curves(raw),
+    "replace_rules": lambda raw: validate_replace_rules(raw),
+    "replace_rules_std": _within(0, 1), "status_column_movable": _flag,
+    "autocue_slots": lambda raw: validate_autocue_slots(raw), "autocue_model": _clean_autocue_model,
+    "update_ignore_version": _short_text,
+    # Namen frueherer Fassungen, config.load() uebersetzt sie.
+    **{k: _short_text for k in cfgmod.OLD_COMMENT_KEYS},
+    **{k: _flag for k in cfgmod._OLD_AUTO_DROPS},
+    "rekordbox_waveform_style": lambda raw: validate({"waveform_style": raw})["waveform_style"],
+}
+_OLD_VALUES = {("genremood_write_mood", "tag"), ("dj_waveform_source", "rekordbox")}
+
+
+def _clean_one(key: str, raw):
+    """Ein Wert aus einem Backup, geprueft. Wirft, wenn er nicht gelten darf."""
+    field = _FIELDS.get(key)
+    if key in _IMPORT_CHECKS:
+        return _IMPORT_CHECKS[key](raw)
+    if field is None:
+        default = cfgmod.defaults().get(key)
+        if isinstance(default, bool) or not isinstance(default, (int, float, list)):
+            raise ValueError("unbekannte Einstellung")
+        return _like(default, raw)
+    if field["type"] == "bool":
+        return _flag(raw)
+    if (key, raw if isinstance(raw, str) else None) in _OLD_VALUES:
+        return raw
+    if key.startswith("autocue_conf_") and not isinstance(raw, str):
+        return round(_like(1.0, raw or 0.1), 4)       # frueher eine Zahl je Rolle
+    if field["type"] == "button":
+        raise ValueError("keine Einstellung")
+    if field["type"] == "model":
+        return _short_text(raw)
+    if field["type"] == "text" and not isinstance(raw, str):
+        raise ValueError("Text")
+    value = validate({key: raw})[key]
+    # Ein Programm auf der Backup-Platte selbst ist nie gemeint.
+    if field["type"] == "app" and value and not _is_installed(value):
+        raise ValueError(key)
+    for text in value if isinstance(value, list) else [value]:
+        if isinstance(text, str) and (len(text) > 2000 or "\0" in text):
+            raise ValueError("zu lang")
+    return value
+
+
 def clean_imported(values: dict) -> tuple[dict, list[str]]:
-    """Einstellungen aus einem Backup, bevor sie gelten: dieselben Pruefungen wie im Dialog
-    fuer alles, was ausgefuehrt oder verlinkt wird oder bestimmt, welche Dateien TrackTab
-    ausliefert. Ein Backup kann von einer fremden Platte kommen. Liefert (Werte, [entfallene
-    Angaben]); was durchfaellt, steht danach auf der Vorgabe."""
-    clean, dropped = dict(values), []
+    """Einstellungen aus einem Backup, bevor sie gelten: dieselben Pruefungen wie im Dialog.
+    Ein Backup kann von einer fremden Platte kommen, deshalb gilt nur, was hier bekannt ist
+    und besteht: eine unpassende Art (Text statt Zahl) laesst TrackTab sonst nicht mehr
+    starten. Liefert (Werte, [entfallene Angaben]); was durchfaellt, steht danach auf der Vorgabe."""
+    clean, dropped = {}, []
     for key, raw in values.items():
-        field = _FIELDS.get(key) or {}
-        if key == "extensions":
+        if raw is None or key == "version" or key in cfgmod.LEGACY_BACKUP_KEYS:
+            continue
+        if key == "library_paths":                      # hat new_settings() zugeordnet
+            clean[key] = _clean_list(raw, newline_only=True)
+        elif key == "extensions":
             wanted = raw if isinstance(raw, list) else [raw]
             dropped += [str(e) for e in wanted if not cfgmod.allowed_extensions({key: [e]})]
-            clean[key] = cfgmod.allowed_extensions({key: wanted})
-            if not clean[key]:
-                del clean[key]
+            good = cfgmod.allowed_extensions({key: wanted})
+            if good:
+                clean[key] = good
         elif key == "shops":
             kept: list[dict] = []
             for shop in raw if isinstance(raw, list) else []:
@@ -1313,18 +1440,16 @@ def clean_imported(values: dict) -> tuple[dict, list[str]]:
                 except (ValueError, AttributeError):
                     dropped.append(str(shop.get("name") or shop.get("url")) if isinstance(shop, dict)
                                    else str(shop))
-            clean[key] = kept
-            if not kept and raw != []:      # leere Liste = alle Shops bewusst geloescht
-                del clean[key]
-        elif field.get("type") == "app" or key in ("external_daw_template", "rename_pattern", "comment_pattern"):
+            if kept or raw == []:       # leere Liste = alle Shops bewusst geloescht
+                clean[key] = kept
+        else:
             try:
-                clean[key] = validate({key: raw})[key]
-                # Ein Programm auf der Backup-Platte selbst ist nie gemeint.
-                if field.get("type") == "app" and clean[key] and not _is_installed(clean[key]):
-                    raise ValueError(key)
-            except (ValueError, KeyError):
-                dropped.append(str(raw))
-                del clean[key]
+                clean[key] = _clean_one(str(key), raw)
+            except (ValueError, TypeError, KeyError, AttributeError, OverflowError, IndexError):
+                if key not in _FIELDS and key not in _IMPORT_CHECKS and key not in cfgmod.defaults():
+                    continue                            # Rest einer frueheren Fassung, wirkte schon dort nicht mehr
+                shown = isinstance(raw, str) and (_FIELDS.get(key) or {}).get("type") in ("app", "text")
+                dropped.append((raw if shown else f"{key}: {raw}")[:200])
     return clean, dropped
 
 
@@ -1340,8 +1465,18 @@ def import_local(values: dict, merge: bool = False) -> None:
             path.with_name(f"{path.name}.vor-umzug-{time.strftime('%Y%m%d-%H%M%S')}"),
             path.read_text("utf-8"))
     keep = stored if merge else {k: v for k, v in stored.items() if k in MACHINE_KEYS}
-    _dump_local({**values, **keep} if not merge else {**keep, **values})
-    cfgmod.reload()
+    before = path.read_bytes() if path.exists() else None
+    try:
+        _dump_local({**values, **keep} if not merge else {**keep, **values})
+        cfgmod.reload()
+    except Exception:
+        # Mit einer nicht lesbaren Konfiguration startete TrackTab nicht mehr.
+        if before is None:
+            path.unlink(missing_ok=True)
+        else:
+            cfgmod.atomic_write_text(path, before.decode("utf-8", "replace"))
+        cfgmod.reload()
+        raise
 
 
 def _clean_keys(values) -> list[str]:
@@ -1705,7 +1840,7 @@ def validate_column_views(items: list) -> list[dict]:
 # haengt ihn normalizeColumnStore() im Client sichtbar hinten an.
 _ALL_COLUMNS = ["v", "po", "co", "kb", "fm", "sr", "mk", "cf", "st", "lu", "tp", "du", "sz", "rb", "im",
                 "da", "mt", "cv", "al", "tn", "aa", "cp", "rx", "lb", "ge", "yr", "bp", "ky", "eg", "mm",
-                "cm", "rt", "pr", "pt", "lh", "ta", "a", "t", "n", "ti"]
+                "cm", "rt", "pu", "pr", "pt", "lh", "ta", "a", "t", "n", "ti"]
 
 # Feste Spaltenansichten: bearbeitbar, nie loeschbar. Bearbeiten/Player gelten
 # fuer jede Liste ohne (geerbte) Zuordnung im jeweiligen Layout, Pruefliste
@@ -1727,6 +1862,7 @@ _FIXED_VIEW_NAMES = {STD_EDIT_VIEW: "Bearbeiten",
                      STD_DROP_VIEW: "Einzelprüfung",
                      STD_ISSUES_VIEW: "Auffälligkeiten"}
 _PLAY_COLUMNS = ["pr", "pt", "lh"]
+_LEAD_COLUMNS = ["v", "po", "cv", "ta", "a", "t"]
 _CHECK_COLUMNS = ["v", "cv", "a", "t", "co", "kb", "mk", "cf", "st", "du", "n"]
 _ISSUES_COLUMNS = ["ti", "cv", "ta"]
 
@@ -1747,13 +1883,17 @@ def _default_fixed_view(ident: str) -> dict:
     if ident == STD_ISSUES_VIEW:
         return _view_from_visible(ident, _ISSUES_COLUMNS)
     if ident == STD_DROP_VIEW:
-        # Wie state.dropColumns in app.js: alles sichtbar ausser Bewertung und Plays, die es
+        # Wie state.dropColumns in app.js: alles sichtbar ausser Bewertung, Herkunft und Plays, die es
         # nur in der Bibliothek gibt ("#" blendet dropVisibleCols() ohnehin aus).
         return {"id": ident, "name": _FIXED_VIEW_NAMES[ident],
-                "order": list(_ALL_COLUMNS), "hidden": ["rt", *_PLAY_COLUMNS], "widths": {}}
-    hidden = [*(["ta"] if ident == STD_EDIT_VIEW else ["t", "a", "n"]), *_PLAY_COLUMNS]
+                "order": list(_ALL_COLUMNS), "hidden": ["rt", "pu", *_PLAY_COLUMNS], "widths": {}}
+    # Cover, Interpret und Titel vorn (Nutzervorgabe): sonst standen sie bei einer neuen
+    # Installation hinter allen Messspalten ausserhalb des Fensters. Gespeicherte
+    # Ansichten bestehender Installationen bleiben, wie sie sind.
+    hidden = [*(["ta"] if ident == STD_EDIT_VIEW else ["t", "a", "n"]), "pu", *_PLAY_COLUMNS]
+    order = [*_LEAD_COLUMNS, *(k for k in _ALL_COLUMNS if k not in _LEAD_COLUMNS)]
     return {"id": ident, "name": _FIXED_VIEW_NAMES[ident],
-            "order": list(_ALL_COLUMNS), "hidden": hidden, "widths": {}}
+            "order": order, "hidden": hidden, "widths": {}}
 
 
 def _with_fixed_views(views: list[dict]) -> list[dict]:
@@ -2027,15 +2167,12 @@ def save_shops(items: list) -> list[dict]:
 
 
 @_locked
-def reset(group_id: str | None = None) -> dict:
-    """Eine Gruppe (oder alles) auf die Vorgabe zuruecksetzen."""
+def reset(group_id: str) -> dict:
+    """Eine Gruppe auf die Vorgabe zuruecksetzen. Nie alles auf einmal: in derselben Datei
+    stehen Musikordner, Backup-Plaene und Spalten."""
     path = cfgmod.local_config_path()
     if not path.exists():
         return cfgmod.reload()
-    if group_id is None:
-        path.unlink()
-        return cfgmod.reload()
-
     group = next((g for g in GROUPS if g["id"] == group_id), None)
     if group is None and group_id != "shops":
         raise ValueError("Unbekannte Gruppe")

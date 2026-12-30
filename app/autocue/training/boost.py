@@ -32,7 +32,7 @@ def lightgbm():
     except (ImportError, OSError) as exc:          # OSError: libomp nicht ladbar
         raise MissingLightGBM(
             "LightGBM fehlt oder laesst sich nicht laden -- im Entwicklungsordner: "
-            ".venv/bin/pip install -r requirements.txt") from exc
+            ".venv/bin/pip install --require-hashes --only-binary :all: -r requirements.lock") from exc
     return lgb
 
 

@@ -164,8 +164,8 @@ class Library(unittest.TestCase):
         self.add("/mix.mp3", "", duration=5000)
         self.conn.execute("INSERT INTO ignored (path) VALUES ('/weg.mp3')")
         plans = cf.plan_map(self.conn, CFG)
-        self.assertEqual(plans, {"/a.mp3": {"old": "8A - 128", "new": "8A - 128 - E7"},
-                                 "/mix.mp3": {"old": "", "new": "---MIXTAPE", "mark": 1}})
+        self.assertEqual(plans, {"/a.mp3": {"old": "8A - 128", "new": "8A - 128 - E7"}},
+                         "lange Aufnahme ohne Kommentar: weder Eintrag noch Markierung")
         self.assertEqual(list(cf.plan_map(self.conn, CFG, ["/a.mp3"])), ["/a.mp3"])
         self.assertEqual(cf.plan_map(self.conn, {**CFG, "comment_pattern": ""}), {})
 

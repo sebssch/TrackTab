@@ -94,6 +94,10 @@ def _need(cfg: dict, *phases: str) -> dict:
 def finish(cfg: dict) -> None:
     """Sitzung beenden (fertig oder abgebrochen) und die Arbeitskopie entfernen."""
     base = folder(cfg)
+    data = session(cfg) or {}
+    if data.get("phase") == "swapped":
+        # Die neue Datenbank gilt schon: ohne ihre Musikordner hielte der naechste Scan alles fuer fehlend.
+        _take_settings(cfg, data)
     (base / "session.json").unlink(missing_ok=True)      # zuerst: sie haelt den Umzugsmodus
     shutil.rmtree(base, ignore_errors=True)
 
@@ -152,8 +156,8 @@ def inspect(source: str) -> dict:
             out[key] = str(path / name)
     if out["tracktab"] is None:
         raise MoveError("no_backup", "TrackTab.zip fehlt in diesem Backup.")
-    if (path.parent / fb.MUSIC_DIR).is_dir() and fb.load_music_index(path.parent):
-        out["music"] = str(path.parent / fb.MUSIC_DIR)
+    if fb.music_dir(path.parent).is_dir() and fb.load_music_index(path.parent):
+        out["music"] = str(fb.music_dir(path.parent))
     return out
 
 
@@ -185,8 +189,13 @@ def _safe_extract(zf: zipfile.ZipFile, name: str, base: Path) -> None:
     if not goal.is_relative_to(base.resolve()):
         raise MoveError("damaged", f"Ungültiger Pfad im Backup: {name}")
     goal.parent.mkdir(parents=True, exist_ok=True)
+    room = shutil.disk_usage(goal.parent).free - fb._RESERVE
     with zf.open(name) as src, open(goal, "wb") as dst:
-        shutil.copyfileobj(src, dst, 1 << 20)
+        while block := src.read(1 << 20):
+            room -= len(block)
+            if room < 0:                                 # die Groesse im ZIP ist nur eine Angabe
+                raise MoveError("space", "Auf diesem Mac ist zu wenig Platz zum Entpacken.")
+            dst.write(block)
 
 
 def prepare(cfg: dict, info: dict, progress=None, cancelled=None) -> dict:
@@ -364,12 +373,16 @@ def copy_music(cfg: dict, index: int, target: str, progress=None, cancelled=None
         goal = Path(target)                             # "Music" gewaehlt, "Music" gemeint
     unread: list[OSError] = []
     todo = [(p, goal / p.relative_to(source / name)) for p in fb._walk(source / name, unread)
-            if not p.name.endswith(fb._PART_SUFFIX)]
+            if not p.name.endswith(fb._PART_SUFFIXES)]
+    # TrackTab legt im Backup keine Verweise an: ihr Ziel gehoert nicht zur Musik.
+    links = [src for src, _dst in todo if src.is_symlink()]
     pairs = [(src, dst, src.stat().st_size) for src, dst in todo if not dst.exists()]
     extra = _extra_files(data, source, unread)
     # Was aus dem Backup kommt, bestimmt nie allein, wo es landet.
     refused = [src for src, dst in todo + extra if not _may_write(dst, data["home"][1])]
-    refused += [src for src, _dst in extra if src.suffix.lower() not in cfgmod.AUDIO_EXTENSIONS]
+    refused += [src for src, _dst in extra if src.is_symlink() or
+                src.suffix.lower() not in cfgmod.AUDIO_EXTENSIONS]
+    refused += links
     blocked = set(refused)
     todo, extra = ([p for p in part if p[0] not in blocked] for part in (todo, extra))
     pairs = [p for p in pairs if p[0] not in blocked]
@@ -830,9 +843,22 @@ def _merge_log(src: Path, dst: Path) -> None:
         cfgmod.atomic_write_text(dst, "\n".join(old + have) + "\n")
 
 
+def _known_file(name: str, rel: Path) -> bool:
+    """Legt TrackTab so eine Datei in diesem Ordner selbst an? Alles andere im Backup bleibt dort."""
+    if name == "favicons":
+        return len(rel.parts) == 1 and rel.suffix == ".ico"
+    if name == "models":                                # die Stimmentrennung laedt ihr Modell geprueft selbst
+        from .autocue import library, package
+        return len(rel.parts) == 3 and rel.parts[0] == "autocue-library" and library.valid_id(rel.parts[1]) \
+            and rel.name in package.ALLOWED
+    return rel.suffix in (".npz", ".json", ".log")
+
+
 def _add_tree(src: Path, dst: Path) -> None:
     """Nur fehlende Dateien kopieren."""
     for path in fb._walk(src) if src.is_dir() else ():
+        if path.is_symlink() or not _known_file(src.name, path.relative_to(src)):
+            continue
         goal = dst / path.relative_to(src)
         if not goal.exists():
             goal.parent.mkdir(parents=True, exist_ok=True)
@@ -892,55 +918,73 @@ def _new_root(root: dict) -> str:
     return root.get("new") or root["old"]
 
 
+def _take_settings(cfg: dict, data: dict) -> tuple[list[str], list[str]]:
+    """Einstellungen und Musikordner zur eingesetzten Datenbank, danach Phase "applied".
+    Liefert (entfallene Angaben, Probleme)."""
+    problems: list[str] = []
+    dropped: list[str] = []
+    done = False
+    if data.get("with_settings", True) and data["parts"]["settings"]:
+        try:
+            values, dropped = new_settings(
+                cfg, (folder(cfg) / "daten" / "config.local.yaml").read_text("utf-8"), data["roots"], data["home"])
+            settings_mod.import_local(values)
+            done = True
+        except Exception as exc:                             # noqa: BLE001
+            errlog.log("Umzug: Einstellungen", exc)
+            problems.append(f"Einstellungen: {exc}")
+    if not done:                                             # die Ordner gehoeren zur Datenbank, nicht zur Auswahl
+        try:
+            settings_mod.import_local({"library_paths": [_new_root(r) for r in data["roots"]]}, merge=True)
+        except Exception as exc:                             # noqa: BLE001
+            errlog.log("Umzug: Ordner eintragen", exc)
+            problems.append(f"Einstellungen: {exc}")
+    _save(cfg, phase="applied")
+    return dropped, problems
+
+
+def _swap_database(cfg: dict, confirm_missing: bool, with_settings: bool, hashes: dict[str, str]) -> dict:
+    """Datenbank austauschen, Phase "swapped"."""
+    data = _need(cfg, "matched")
+    result = data["result"]
+    open_ = result["missing"] + sum(
+        1 for r in details(cfg, 10 ** 9)["review"] if not (data.get("decided") or {}).get(r["path"]))
+    if open_ > max(1, 0.01 * result["total"]) and not confirm_missing:
+        raise MoveError("many_missing", f"{open_} von {result['total']} Tracks haben keine Datei.",
+                        missing=open_, total=result["total"])
+    ready, moves, rules_open, remeasure = build(cfg, hashes)
+    cfgmod.atomic_write_text(folder(cfg) / "moves.json", json.dumps(moves, ensure_ascii=False))
+    try:
+        safety = backup_mod.restore_backup(ready, cfg)
+    except db_mod.DatabaseInUse as exc:
+        raise MoveError("db_in_use", str(exc)) from exc
+    return _save(cfg, phase="swapped", safety=str(safety or ""), with_settings=with_settings,
+                 remeasure=remeasure, open=open_, rules_open=rules_open)
+
+
 def apply(cfg: dict, progress=None, cancelled=None, confirm_missing: bool = False,
           with_settings: bool = True, lock=None) -> dict:
     """Arbeitskopie einsetzen. Sichert den bisherigen Stand (backup.restore_backup()).
     lock = Server-Lock: er umschliesst nur den Austausch der Datenbank samt Einstellungen,
-    das Kopieren von Protokollen und Modellen laeuft ohne ihn."""
+    das Kopieren von Protokollen und Modellen laeuft ohne ihn. Brach der letzte Versuch
+    zwischen Datenbank und Einstellungen ab ("swapped"), geht es dort weiter."""
     progress = progress or (lambda *a: None)
-    hashes = chosen_hashes(cfg)
+    resumed = _need(cfg, "matched", "swapped")["phase"] == "swapped"
+    hashes = {} if resumed else chosen_hashes(cfg)
     with lock or contextlib.nullcontext():
-        data = _need(cfg, "matched")
-        result = data["result"]
-        open_ = result["missing"] + sum(
-            1 for r in details(cfg, 10 ** 9)["review"] if not (data.get("decided") or {}).get(r["path"]))
-        if open_ > max(1, 0.01 * result["total"]) and not confirm_missing:
-            raise MoveError("many_missing", f"{open_} von {result['total']} Tracks haben keine Datei.",
-                            missing=open_, total=result["total"])
         progress("database", 0, 0)
-        ready, moves, rules_open, remeasure = build(cfg, hashes)
-        base, work = folder(cfg), folder(cfg) / "daten"
-        cfgmod.atomic_write_text(base / "moves.json", json.dumps(moves, ensure_ascii=False))
-        try:
-            safety = backup_mod.restore_backup(ready, cfg)
-        except db_mod.DatabaseInUse as exc:
-            raise MoveError("db_in_use", str(exc)) from exc
+        data = _need(cfg, "swapped") if resumed else _swap_database(cfg, confirm_missing, with_settings, hashes)
         # Ab hier gilt der neue Stand; was jetzt noch scheitert, kommt in den Bericht.
-        data = _save(cfg, phase="applied", safety=str(safety or ""), with_settings=with_settings,
-                     remeasure=remeasure)
-        problems: list[str] = []
-        dropped: list[str] = []
-        if with_settings and data["parts"]["settings"]:
-            try:
-                values, dropped = new_settings(
-                    cfg, (work / "config.local.yaml").read_text("utf-8"), data["roots"], data["home"])
-                settings_mod.import_local(values)
-            except Exception as exc:                         # noqa: BLE001
-                errlog.log("Umzug: Einstellungen", exc)
-                problems.append(f"Einstellungen: {exc}")
-        else:
-            try:
-                settings_mod.import_local({"library_paths": [_new_root(r) for r in data["roots"]]}, merge=True)
-            except Exception as exc:                         # noqa: BLE001
-                errlog.log("Umzug: Ordner eintragen", exc)
-                problems.append(f"Einstellungen: {exc}")
+        dropped, problems = _take_settings(cfg, data)
+    result, open_, work = data["result"], data["open"], folder(cfg) / "daten"
+    moves, rules_open = _read_json(folder(cfg) / "moves.json", {}), data["rules_open"]
     progress("logs", 0, 0)
     cfg = cfgmod.load()
     try:
         logs = audit_log.log_dir(cfg)
         if (work / "logs").is_dir():
             for path in sorted((work / "logs").iterdir()):
-                if path.is_file():
+                if path.is_file() and not path.is_symlink() and re.fullmatch(r"[\w-]+\.(json|log(\.1)?)", path.name):
                     _merge_log(path, logs / path.name)
         for old, new in moves.items():
             audit_log.log("verschoben", new, f"vorher {old}", cfg)
@@ -955,12 +999,18 @@ def apply(cfg: dict, progress=None, cancelled=None, confirm_missing: bool = Fals
     return report
 
 
+def clean_browser(items) -> dict[str, str]:
+    """Nur die eigenen Schluessel der Oberflaeche, nur Text."""
+    return {k: v for k, v in (items.items() if isinstance(items, dict) else ())
+            if isinstance(v, str) and len(v) <= 5_000_000 and (k.startswith("tracktab.") or k == "stemsQuality")}
+
+
 def browser_state(cfg: dict) -> dict:
     """Oberflaechen-Einstellungen aus dem Backup; leer, wenn der Nutzer die Einstellungen
     dieses Macs behalten wollte."""
     if not (session(cfg) or {}).get("with_settings", True):
         return {}
-    return _read_json(folder(cfg) / "daten" / "browser.json", {})
+    return clean_browser(_read_json(folder(cfg) / "daten" / "browser.json", {}))
 
 
 # ── 6. Rekordbox ──────────────────────────────────────────────────────────

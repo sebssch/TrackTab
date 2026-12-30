@@ -3,9 +3,14 @@ data/
 backup/
 # Auto-Cue-Training: Datensatz und Laeufe (app/autocue/training/)
 autocue-training/
-autocue-train.yaml
+autocue-train.yaml*
 logs/
-config.local.yaml
+config.local.yaml*
+.config.local.yaml*
+# Schluessel fuer den Zugriff aus dem Netz, Zugangsdaten
+access.key
+.env
+.env.*
 # Zwischenspeicher der Shop-Favicons (lookup.fetch_favicon())
 favicons/
 
@@ -20,6 +25,7 @@ __pycache__/
 # Build-Artefakte
 build/
 dist/
+*.dmg
 vendor/
 build_assets/appicon.iconset/
 build_assets/icon-1024.png

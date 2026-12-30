@@ -162,7 +162,7 @@ function djRenumberPhrases(ed) {
   }
 }
 function djPhraseLabel(p) { return t("phrase." + p.kind) + (p.num ? " " + p.num : ""); }
-function djRgb(c) { return `rgb(${c[0]},${c[1]},${c[2]})`; }
+function djRgb(c) { return rgbCss(c); }
 function djNewId() { DJ_NEXT_ID = (DJ_NEXT_ID || 0) + 1; return DJ_NEXT_ID; }
 
 // ── Wiedergabe ──────────────────────────────────────────

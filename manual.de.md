@@ -7,7 +7,7 @@ Dieses Handbuch erklärt, wie du TrackTab benutzt — ohne technische Details. E
 Andere Dokumente:
 
 - **[readme.de.md](readme.de.md)** — kurzer Einstieg mit Screenshots.
-- **[quickstart.de.md](quickstart.de.md)** — die ersten Schritte in fünf Punkten.
+- **[quickstart.de.md](quickstart.de.md)** — einfacher Start bis zur ersten Playlist, danach die Messungen.
 - **[installation.de.md](installation.de.md)** — Einrichtung: fertige App, eigener Build oder Terminal.
 - **[Technische Funktionen](technical_functions.de.md)** — Detailwissen für Weiterentwicklung: Analyse-Algorithmen, Formeln, Systemarchitektur.
 - **[changelog.de.md](changelog.de.md)** — was sich von Version zu Version geändert hat.
@@ -225,7 +225,7 @@ Der Button „Bitrate korrigieren" erscheint an drei Stellen:
 
 *Der Dialog „Bitrate korrigieren".*
 
-Im sich öffnenden Dialog steht die gemessene Bitrate bereits als Vorschlag im Feld, lässt sich aber frei auf einen Wert zwischen 32 und 320 kbps ändern. Ein Klick auf „Neu kodieren" kodiert die Datei mit dieser Bitrate neu und ersetzt die bestehende Datei unter demselben Namen; das Original wandert vorher in den Papierkorb und lässt sich von dort wiederherstellen. Tags, Cover und Cue-Punkte (z. B. von Serato oder Rekordbox) bleiben dabei erhalten.
+Im sich öffnenden Dialog steht die gemessene Bitrate bereits als Vorschlag im Feld, lässt sich aber frei auf einen Wert zwischen 32 und 320 kbps ändern. Ein Klick auf „Neu kodieren" kodiert die Datei mit dieser Bitrate neu und ersetzt die bestehende Datei unter demselben Namen; das Original wandert vorher in den Papierkorb und lässt sich von dort wiederherstellen. Tags, Cover und Cue-Punkte (z. B. von Serato oder Rekordbox) bleiben dabei erhalten. Die [Herkunft](#herkunft) wird geleert, denn die Datei ist danach kein Original mehr.
 
 ## Lautheit der Tracks
 
@@ -333,7 +333,7 @@ Das Prüfen der Bibliothek dauert rund eine halbe Minute. Danach zeigt eine Vors
 
 ![Vorschau „Music.app aufräumen“](docs/053-music-aufraeumen.png)
 
-Legst du einen Track in TrackTab in den Papierkorb, entfernt TrackTab ihn auch aus Music.app. Findet es ihn dort nicht, etwa weil Music.app einen in TrackTab geänderten Titel nie übernommen hat, erscheint ein Hinweis. Mit „Einträge ohne Datei entfernen“ lässt sich ein solcher Eintrag später wegräumen.
+Legst du einen Track in TrackTab in den Papierkorb, entfernt TrackTab ihn auch aus Music.app. Findet es ihn dort nicht, etwa weil Music.app einen in TrackTab geänderten Titel nie übernommen hat, erscheint ein Hinweis. Mit „Einträge ohne Datei entfernen“ lässt sich ein solcher Eintrag später wegräumen. Antwortet Music.app nicht, wartet dort vielleicht eine Rückfrage. Wird dabei ein Albumordner leer, bleibt er liegen; „Verwaiste Ordner“ in den Einstellungen räumt ihn weg.
 
  > [!tip] 
 > Fehlt der Ast „Music“, wähle zuerst unter **Einstellungen → Music.app** die Music App aus.
@@ -473,7 +473,7 @@ Bis zu vier eigene Playlisten lassen sich als Merkliste markieren — zum Beispi
 
 ## Smart Playlists
 
-Eine Smart Playlist hat keinen festen Inhalt, sondern Regeln. Im Regel-Editor legst du fest, ob **allen** oder **beliebigen** Regeln entsprochen werden muss, und baust die Zeilen mit **+** und **−** auf. Das Wertfeld richtet sich nach dem gewählten Feld: bei „Status" bekommst du die Verdikte zur Auswahl, bei „BPM" ein Zahlenfeld, bei „Tonart" die 24 Tonarten in deiner gewählten Schreibweise (die Regel bleibt auch nach einem Wechsel der Schreibweise gültig), bei „Energie" die Stufen 1–10 (ist, ist nicht, mindestens, höchstens — verglichen wird die gerundete Stufe aus der Energie-Spalte), bei „Tags" alle Stimmungen und eigenen Tags, die in deiner Bibliothek vorkommen (hat / hat nicht), bei „In Music.app", „In Rekordbox", „Cover" und „Tempowechsel" ja/nein (dieselben Regeln wie die Schalter `/Cover`, `/HotCues` und `/Tempowechsel` der Suche), bei „Hot Cues" und „Memory Cues" ist ja/nein oder mehr als / weniger als / genau eine Anzahl (Memory Cues zählen Memory-Loops mit; es gelten deine Cues aus der DJ-Ansicht vor denen aus Rekordbox), bei „Playlist" alle deiner Listen im Baum (ist in / ist nicht in). Damit baust du z. B. „Genre ist House und Playlist ist nicht in Set Freitag". Auch Merklisten, andere Smart Playlists und Ordner (= alles in den Listen darunter) lassen sich wählen. Die Feldliste ist alphabetisch sortiert.
+Eine Smart Playlist hat keinen festen Inhalt, sondern Regeln. Im Regel-Editor legst du fest, ob **allen** oder **beliebigen** Regeln entsprochen werden muss, und baust die Zeilen mit **+** und **−** auf. Bei Vergleichen steht das Zeichen in Klammern dahinter, z. B. „ist ungleich (≠)“ oder „kleiner als (<)“. Das Wertfeld richtet sich nach dem gewählten Feld: bei „Status" bekommst du die Verdikte zur Auswahl, bei „BPM" ein Zahlenfeld, bei „Tonart" die 24 Tonarten in deiner gewählten Schreibweise (die Regel bleibt auch nach einem Wechsel der Schreibweise gültig), bei „Energie" die Stufen 1–10 (ist, ist nicht, mindestens, höchstens — verglichen wird die gerundete Stufe aus der Energie-Spalte), bei „Tags" alle Stimmungen und eigenen Tags, die in deiner Bibliothek vorkommen (hat / hat nicht), bei „In Music.app", „In Rekordbox", „Cover" und „Tempowechsel" ja/nein (dieselben Regeln wie die Schalter `/Cover`, `/HotCues` und `/Tempowechsel` der Suche), bei „Hot Cues" und „Memory Cues" ist ja/nein oder mehr als / weniger als / genau eine Anzahl (Memory Cues zählen Memory-Loops mit; es gelten deine Cues aus der DJ-Ansicht vor denen aus Rekordbox), bei „Playlist" alle deiner Listen im Baum (ist in / ist nicht in). Damit baust du z. B. „Genre ist House und Playlist ist nicht in Set Freitag". Auch Merklisten, andere Smart Playlists und Ordner (= alles in den Listen darunter) lassen sich wählen. Die Feldliste ist alphabetisch sortiert.
 
 ![Regel-Editor einer Smart Playlist](docs/007-playlist-smart-regeln.png)
 
@@ -560,16 +560,15 @@ Danach meldet TrackTab, was passiert ist. **Rot** heißt immer: Der Track ist ni
 Für alle drei Aktionen gilt: **Rekordbox muss geschlossen sein**, ebenso der Hintergrunddienst „rekordboxAgent" (Menüleisten-Symbol). Vor jeder Aktion legt TrackTab ein vollständiges Backup der Rekordbox-Bibliothek an, bei einer Sammelaktion über viele Tracks einmal für die ganze Aktion (`backup/rekordbox/`, zu öffnen über ⚙ Einstellungen → Rekordbox → „Rekordbox-Backup-Ordner öffnen“); beim Entfernen aus der Sammlung wandert auch die Rekordbox-Analyse des Tracks (Beatgrid, Wellenform) dorthin, sodass sich alles vollständig zurückspielen lässt.
 
 <a id="rekordbox-smart"></a>
-**Smart Playlists in Rekordbox:** Über „…“ am Rekordbox-Ast oder an einem Ordner legst du mit **Neue Smart Playlist** eine Playlist an, deren Inhalt Rekordbox selbst aus Regeln berechnet. **Regeln bearbeiten …** ändert die Regeln einer vorhandenen. Der Dialog ist derselbe wie bei eigenen Smart Playlists, die Auswahl der Regeln ist aber dreigeteilt:
-- **Regeln in Rekordbox:** Titel, Künstler, Album, Albumkünstler, Komponist, Genre, Kommentar, Jahr, Dauer, Tonart, Hinzugefügt, Veröffentlicht, Original-Interpret, Remixer, Label, Dateiname, BPM (mit bis zu zwei Nachkommastellen), Bewertung, Farbe, Plays Rekordbox und My Tag. „Hinzugefügt“ meint das Datum in Rekordbox. Tonarten stehen so da, wie Rekordbox sie schreibt. Bewertung und Farbe vergleicht Rekordbox mit seinem eigenen Stand: Sterne aus TrackTab zählen erst, wenn sie [nach Rekordbox geschrieben](#bewertung-und-plays) sind.
-- **Gibt es in Rekordbox nicht (gesperrt):** Status, Cutoff, Energie, Lautheit, Hot Cues, Playlist, Plays TrackTab und die übrigen Regeln, die nur TrackTab kennt. Auch eine Begrenzung gibt es in Rekordbox nicht. Brauchst du sie trotzdem, leg die Smart Playlist in TrackTab an und verknüpfe sie mit einer Rekordbox-Playlist (siehe „Playlisten verknüpfen“).
-- **Format noch nicht geprüft (gesperrt):** Mix-Name und Erstelldatum. Rekordbox kennt diese Regeln, TrackTab legt sie aber noch nicht an.
+**Smart Playlists in Rekordbox:** Über „…“ am Rekordbox-Ast oder an einem Ordner legst du mit **Neue Smart Playlist** eine Playlist an, deren Inhalt Rekordbox selbst aus Regeln berechnet. **Regeln bearbeiten …** ändert die Regeln einer vorhandenen. Der Dialog ist derselbe wie bei eigenen Smart Playlists, die Auswahl zeigt aber alle Regeln in einer alphabetischen Liste. Gesperrte sind grau, der Grund steht in Klammern dahinter:
+- **Wählbar:** Titel, Künstler, Album, Albumkünstler, Komponist, Genre, Kommentar, Jahr, Dauer, Tonart, Hinzugefügt, Veröffentlicht, Erstelldatum, Original-Interpret, Mix-Name, Remixer, Label, Dateiname, BPM (mit bis zu zwei Nachkommastellen), Bewertung, Farbe, Plays Rekordbox und My Tag. „Hinzugefügt“ meint das Datum in Rekordbox. Tonarten stehen so da, wie Rekordbox sie schreibt. Bewertung und Farbe vergleicht Rekordbox mit seinem eigenen Stand: Sterne aus TrackTab zählen erst, wenn sie [nach Rekordbox geschrieben](#bewertung-und-plays) sind.
+- **Gesperrt, „kennt Rekordbox nicht“:** Status, Cutoff, Energie, Lautheit, Hot Cues, Playlist, Plays TrackTab und die übrigen Regeln, die nur TrackTab kennt. Auch eine Begrenzung gibt es in Rekordbox nicht. Brauchst du sie trotzdem, leg die Smart Playlist in TrackTab an und verknüpfe sie mit einer Rekordbox-Playlist (siehe „Playlisten verknüpfen“).
 
 ![Regeln einer Smart Playlist in Rekordbox](docs/059-rekordbox-smart-regeln.png)
 
 *Regeln einer Rekordbox-Smart-Playlist in TrackTab bearbeiten.*
 
-Regeln aus Rekordbox, die TrackTab nicht bearbeiten kann, stehen mit Schloss in der Liste und bleiben beim Speichern unverändert. Die Trefferzahl im Dialog rechnet TrackTab nach, maßgeblich ist, was Rekordbox zeigt. Ist Rekordbox geöffnet, wird die Änderung vorgemerkt. Wurden die Regeln dort inzwischen geändert, überschreibt TrackTab sie nicht, sondern meldet es.
+Regeln aus Rekordbox, die TrackTab nicht bearbeiten kann, stehen mit Schloss in der Liste und bleiben beim Speichern unverändert. Die Trefferzahl im Dialog rechnet TrackTab nach, maßgeblich ist, was Rekordbox zeigt. Bei Mix-Name und Erstelldatum kann TrackTab nicht nachrechnen: Solche Playlisten stehen ohne Trefferzahl und ohne Inhalt da, in Rekordbox funktionieren sie normal. Ist Rekordbox geöffnet, wird die Änderung vorgemerkt. Wurden die Regeln dort inzwischen geändert, überschreibt TrackTab sie nicht, sondern meldet es.
 
 Einzelne Rekordbox-Smart-Playlists verwenden Zeitregeln, die nur Rekordbox selbst auswerten kann. Sie erscheinen im Baum, ihr Inhalt bleibt aber leer — TrackTab sagt das beim Öffnen.
 
@@ -605,6 +604,7 @@ Das Suchfeld über der Tabelle durchsucht standardmäßig Künstler, Titel, Albu
 | `/Album (=Pop OR =Rock)` | eines von beiden exakt |
 | `/Album =` oder `/Album =""` | Feld ist **leer** — geht ebenso bei `/Genre`, `/Jahr`, `/BPM`, `/Komponist` … |
 | `/Label Spinnin` · `/Remixer SGT` | Label bzw. Remixer |
+| `/Herkunft Beatport` · `/Herkunft =""` | woher der Track stammt; `=""` findet Tracks ohne Angabe |
 | `/Bewertung 5` · `/Bewertung >=4` · `/Bewertung 0` | Sterne; `0` findet Tracks ohne Bewertung |
 | `/Plays 0` · `/PlaysTrackTab >5` | wie oft in Rekordbox bzw. in TrackTab gespielt |
 | `/Gespielt <2025` · `/Gespielt >2026` | zuletzt in Rekordbox gespielt, mit Datum wie bei `/Add` |
@@ -641,7 +641,7 @@ Jede Spalte lässt sich in der Breite ziehen und in der Reihenfolge verschieben 
 
 **Eine Ansicht speichern.** `Ansicht speichern` im Spalten-Menü legt die aktuelle Zusammenstellung — welche Spalten sichtbar sind, in welcher Reihenfolge und wie breit — unter einem Namen ab. Vergibst du einen Namen, den es schon gibt, wird diese Ansicht überschrieben; ein neuer Name legt eine neue an. Die gespeicherte Ansicht übernimmt sofort die gerade geöffnete Liste. Bis zu 20 Ansichten sind möglich.
 
-**Die fünf Standard-Ansichten.** „Bearbeiten“ und „Player“ gelten in ihrer Ansicht für jede Liste, die nichts anderes bekommt. „Prüfliste“ ist dem Ordner Prüflisten zugewiesen und gilt damit für die Status-Listen und Duplikate. „Auffälligkeiten“ (Auffälligkeiten, Cover, Titel – Interpret) gilt für die Liste Auffälligkeiten, „Einzelprüfung“ für die Einzelprüfung. Alle fünf lassen sich bearbeiten, aber nicht löschen.
+**Die fünf Standard-Ansichten.** „Bearbeiten“ und „Player“ gelten in ihrer Ansicht für jede Liste, die nichts anderes bekommt. Ab Werk stehen dort Status, Cover, Künstler und Titel vorn, dahinter die Messwerte. „Prüfliste“ ist dem Ordner Prüflisten zugewiesen und gilt damit für die Status-Listen und Duplikate. „Auffälligkeiten“ (Auffälligkeiten, Cover, Titel – Interpret) gilt für die Liste Auffälligkeiten, „Einzelprüfung“ für die Einzelprüfung. Alle fünf lassen sich bearbeiten, aber nicht löschen.
 
 **Pfad.** Die Spalte „Titel – Interpret (Pfad)“ zeigt den Pfad ab dem Bibliotheksordner aus den Einstellungen, davor steht „…“ (etwa „…/Music/Künstler/Album/Titel.mp3“). Ein Klick kopiert trotzdem den vollständigen Pfad, beim Überfahren steht er im Tooltip. Die Spalte „Titel – Interpret (Format, Bitrate, Pfad, Ordner)“ zeigt Titel und Interpret in einer Zelle, darunter Format und Bitrate mit Knöpfen zum Pfad kopieren und für den Ordner im Finder. Die DJ-Ansicht hat eine feste Spaltenliste und ist davon ausgenommen.
 
@@ -739,7 +739,7 @@ Die Spalte **Tonart** zeigt jede Tonart als farbige Bubble. Die Farben folgen de
 - **Ändern:** im Tags-Dialog (Stift-Symbol), einzeln oder für mehrere Tracks zugleich. Tippen kannst du in jeder Schreibweise. Die Änderung steht danach in der Datei und in TrackTab.
 - **Sortieren und Suchen:** Die Spalte sortiert nach der Position auf dem Rad (1A, 1B, 2A …), Tracks ohne Tonart stehen immer am Ende. Suche: `/Key 8A`, `/Key Am` oder `/Key 8`.
 - **BPM und Tonart analysieren:** TrackTab kann Tempo und Tonart selbst aus dem Audio messen — ohne Mixed In Key und ohne Internet. Über das Menü ⋮ einer Zeile oder in der Sammelleiste über das Wellenform-Symbol „BPM/Tonart analysieren“ (immer sichtbar, sobald die Analyse verfügbar ist) wird die Analyse für die gewählten Tracks gestartet, in den Einzelprüfungen genauso; je Track dauert sie etwa 2–4 Sekunden. Neu hinzugefügte Dateien der Einzelprüfungen werden auf Wunsch automatisch analysiert (⚙ Einstellungen → BPM, Tonart und Genre → „Tonart automatisch messen“ und „BPM automatisch messen“, einzeln schaltbar). Dateien, die länger als die eingestellte Grenze sind (Standard 10 Minuten, z. B. DJ-Mixe), werden übersprungen. Welche Felder beschrieben werden, legst du auf derselben Seite fest:
-  - **Tonart-Feld** und **BPM-Feld:** „In … schreiben“ mit **Ja** (überschreibt einen vorhandenen Wert), **Ja, nur wenn leer** (ein vorhandener Wert bleibt stehen) oder **Nein**. Die BPM werden als ganze Zahl gespeichert.
+  - **Tonart-Feld** und **BPM-Feld:** „In … schreiben“ mit **Ja** (überschreibt einen vorhandenen Wert), **Ja, nur wenn leer** (Vorgabe, ein vorhandener Wert bleibt stehen) oder **Nein**. Die BPM werden als ganze Zahl gespeichert.
   - **Kommentar-Feld:** Was in den Kommentar kommt, legst du an einer Stelle für alle Analysen fest, siehe [Kommentar-Feld](#kommentar-feld).
   - Die Tonart steht überall in der Schreibweise, die du im Abschnitt Tonart gewählt hast (Camelot, Open Key oder Notennamen).
   - Die Messung ist eine Einschätzung, kein Urteil: Beim Tempo kommt gelegentlich die halbe oder doppelte BPM heraus, bei der Tonart manchmal die parallele Dur-/Moll-Tonart. Die Funktion ist nur auf Macs mit Apple Silicon verfügbar; auf anderen Macs erscheinen die Knöpfe nicht, und die zugehörigen Einstellungen sind ausgegraut (mit Hinweis auf den Grund).
@@ -1050,7 +1050,7 @@ TrackTab kann einen Track in **Gesang (Acapella)** und **Begleitung (Instrumenta
 
 ## Tags bearbeiten
 
-Über das Stift-Symbol öffnest du einen Dialog für Titel, Interpret, Album, Albumkünstler, Komponist, Remixer, Label, Genre, Jahr, BPM, Tonart, Cover, Kommentar und Bewertung. Änderungen werden direkt in die Datei geschrieben, unter demselben Namen am selben Ort. Nur die Bewertung bleibt in TrackTab (siehe [Bewertung und Plays](#bewertung-und-plays)). Beim Tippen schlägt das Feld bereits in der Bibliothek vorhandene Werte vor, damit keine Mehrfachschreibweisen entstehen (z. B. „Rock" und „rock").
+Über das Stift-Symbol öffnest du einen Dialog für Titel, Interpret, Album, Albumkünstler, Komponist, Remixer, Label, Genre, Jahr, BPM, Tonart, Cover, Kommentar, Bewertung und „Herkunft“. Änderungen werden direkt in die Datei geschrieben, unter demselben Namen am selben Ort. Nur die Bewertung und „Herkunft“ bleiben in TrackTab (siehe [Bewertung und Plays](#bewertung-und-plays) und [Herkunft](#herkunft)). Beim Tippen schlägt das Feld bereits in der Bibliothek vorhandene Werte vor, damit keine Mehrfachschreibweisen entstehen (z. B. „Rock" und „rock").
 
 ![Dialog zum Bearbeiten der Metadaten](docs/006-metadaten-edit.png)
 
@@ -1060,11 +1060,11 @@ Oben stehen Dateiname und Ordner, daneben **Pfad kopieren**, **Im Finder zeigen*
 
 Mit den Pfeilen zum vorherigen oder nächsten Track bleiben deine Änderungen erhalten: Sie werden vorgemerkt und stehen wieder da, wenn du zurückblätterst. Der Knopf **Speichern** zählt mit, wie viele Tracks Änderungen haben (z. B. „Speichern (3)“), und schreibt sie alle auf einmal. **Abbrechen** (oder Escape) verwirft alle vorgemerkten Änderungen, gespeichert wird dann nichts.
 
-Ist eine Datei schreibgeschützt (im Finder unter „Informationen“ als „Geschützt“ markiert) oder fehlen dir die Schreibrechte, zeigt der Dialog oben einen Hinweis mit Schloss. Felder, Cover, Online-Suche und Umbenennen sind dann gesperrt und ausgegraut. Eigene Tags kannst du trotzdem vergeben, die speichert TrackTab nicht in der Datei. Im Mehrfach-Modus werden geschützte Dateien beim Speichern übersprungen; der Hinweis nennt, wie viele es sind.
+Ist eine Datei schreibgeschützt (im Finder unter „Informationen“ als „Geschützt“ markiert) oder fehlen dir die Schreibrechte, zeigt der Dialog oben einen Hinweis mit Schloss. Felder, Cover, Online-Suche und Umbenennen sind dann gesperrt und ausgegraut. Eigene Tags, Bewertung und „Herkunft“ kannst du trotzdem ändern, die speichert TrackTab nicht in der Datei. Im Mehrfach-Modus werden geschützte Dateien beim Speichern übersprungen; der Hinweis nennt, wie viele es sind.
 
-**Online suchen** unten links klappt die Online-Suche rechts neben den Feldern aus und sucht gleich los; in schmalen Fenstern (unter 980 Pixel) erscheint sie unter den Feldern. Ein zweiter Klick oder das × klappt sie wieder ein, die Treffer bleiben. In großen Fenstern (ab 1.280 Pixel) ist sie von Anfang an aufgeklappt und sucht erst, wenn du auf **Suchen** klickst oder Enter drückst. Ob du sie auf- oder zugeklappt hast, merkt sich TrackTab, getrennt für große und kleinere Fenster. Interpret und Titel sind im Suchfeld schon eingetragen, auch nach dem Blättern; die Suche fragt damit iTunes, Deezer und MusicBrainz ab — ganz ohne Konto. Den Suchbegriff kannst du vorher ändern. Treffer von Deezer bringen meist auch das Label mit. Ein Klick auf einen Vorschlag füllt nur die Formularfelder; gespeichert wird erst durch den Klick auf „Speichern". Lange Trefferlisten scrollen für sich, die Felder und „Speichern“ bleiben stehen.
+**Online suchen** unten links klappt die Online-Suche rechts neben den Feldern aus und sucht gleich los; in schmalen Fenstern (unter 980 Pixel) erscheint sie unter den Feldern. Ein zweiter Klick oder das × klappt sie wieder ein, die Treffer bleiben. In großen Fenstern (ab 1.280 Pixel) ist sie von Anfang an aufgeklappt und sucht erst, wenn du auf **Suchen** klickst oder Enter drückst. Ob du sie auf- oder zugeklappt hast, merkt sich TrackTab, getrennt für große und kleinere Fenster. Interpret und Titel sind im Suchfeld schon eingetragen, auch nach dem Blättern; die Suche fragt damit iTunes, Deezer und MusicBrainz ab — ganz ohne Konto. Den Suchbegriff kannst du vorher ändern. Treffer von Deezer bringen meist auch das Label mit. Ein Klick auf den Text eines Vorschlags übernimmt alle Angaben samt Cover, ein Klick auf das Cover oder auf **Nur Cover** darunter nur das Bild. Beides füllt nur das Formular; gespeichert wird erst durch den Klick auf „Speichern“. Lange Trefferlisten scrollen für sich, die Felder und „Speichern“ bleiben stehen.
 
-Sind mehrere Tracks ausgewählt, öffnet sich derselbe Dialog im Mehrfach-Modus: Nur die Felder, die du tatsächlich änderst, werden bei allen ausgewählten Dateien überschrieben. Das gilt auch für die Bewertung.
+Sind mehrere Tracks ausgewählt, öffnet sich derselbe Dialog im Mehrfach-Modus: Nur die Felder, die du tatsächlich änderst, werden bei allen ausgewählten Dateien überschrieben. Das gilt auch für die Bewertung und „Herkunft“.
 
 ### Bewertung und Plays
 
@@ -1080,9 +1080,21 @@ Sind mehrere Tracks ausgewählt, öffnet sich derselbe Dialog im Mehrfach-Modus:
 
 *Abweichende Bewertungen einzeln oder gesammelt entscheiden.*
 
-**Plays:** TrackTab führt zwei Zähler getrennt. **Plays Rekordbox** ist der Zähler aus Rekordbox, TrackTab liest ihn nur. **Plays TrackTab** zählt, was du in TrackTab mindestens 30 Sekunden lang hörst. **Zuletzt gespielt** kommt aus dem Verlauf in Rekordbox. Alle drei stehen im Metadaten-Dialog und als Spalten bereit.
+**Plays:** TrackTab führt zwei Zähler getrennt. **Plays Rekordbox** ist der Zähler aus Rekordbox, TrackTab liest ihn nur. **Plays TrackTab** zählt, was du in TrackTab mindestens 30 Sekunden lang hörst. Im Metadaten-Dialog hat jede Seite eine eigene Box, mit den Plays und dem Tag, an dem der Track dort zuletzt lief. Beide Zähler gibt es auch als Spalten, dazu **Zuletzt gespielt** mit dem Datum aus dem Verlauf in Rekordbox.
 
-In bereits gespeicherten Ansichten sind die Spalten Remixer, Label, Bewertung, Plays und Zuletzt gespielt zunächst ausgeblendet. Du schaltest sie über das Spalten-Symbol ein (siehe [Spalten anpassen](#spalten-anpassen)). Alle Felder gibt es auch in der Suche und als Regeln für Smart Playlists.
+In bereits gespeicherten Ansichten sind die Spalten Remixer, Label, Bewertung, Herkunft, Plays und Zuletzt gespielt zunächst ausgeblendet. Du schaltest sie über das Spalten-Symbol ein (siehe [Spalten anpassen](#spalten-anpassen)). Alle Felder gibt es auch in der Suche und als Regeln für Smart Playlists.
+
+### Herkunft
+
+Ganz unten im Metadaten-Dialog steht, woher ein Track stammt, zum Beispiel Beatport, iTunes, Amazon, Volumo oder SoundCloud. Das Feld ist freier Text.
+
+Dateien aus dem iTunes Store erkennt TrackTab selbst und trägt „iTunes“ ein, sobald sie neu in die Bibliothek kommen, auch auf einem neuen Rechner. Mit welchem Apple-Konto sie gekauft wurden, spielt keine Rolle und wird nicht gespeichert. Tracks, die schon in der Bibliothek waren, ergänzt TrackTab nach dem Update einmal. Was du selbst einträgst oder leerst, bleibt so.
+
+Bei Beatport, Beatsource, Volumo und Amazon liest TrackTab den Kaufvermerk im Kommentar, zum Beispiel „Purchased at Beatport“, „Volumo - purchased at volumo.com“ oder „Amazon.com Song ID: …“. Das gilt für MP3, AIFF, WAV und FLAC. Der Name eines Shops allein reicht nicht. Ist der Kommentar schon überschrieben, etwa von Mixed In Key, erkennt TrackTab MP3, AIFF und WAV dieser Shops an unsichtbaren Angaben, die der Shop zusätzlich in die Datei schreibt. Bei FLAC klappt das nur mit Dateien von Volumo. Bei allen anderen Shops trägst du die Herkunft von Hand ein.
+
+Räumst du den Kommentar mit einer Regel oder dem Quick Fix auf, bleibt die Herkunft erhalten. TrackTab liest sie, sobald der Track in die Bibliothek kommt. Bei Einzelprüfungen geschieht das schon beim Öffnen der Datei, also vor jeder Änderung: Die Herkunft steht dann gleich im Metadaten-Dialog, du kannst sie dort ändern, und beim Aufnehmen kommt sie mit in die Bibliothek. Findet TrackTab in der Datei keinen Hinweis auf den Shop, bleibt das Feld leer.
+
+Die Herkunft gilt nur für die Originaldatei. Korrigierst du die Bitrate oder konvertierst du das Format, leert TrackTab das Feld und übernimmt auch die Kaufdaten von Apple (Konto, Name, Kaufdatum) und die Amazon-Kennung nicht in die neue Datei. Tags und Cover zu ändern hat darauf keinen Einfluss. Es schlägt die Shops vor, die in deiner Bibliothek schon vorkommen, dazu einige gängige. Die Angabe steht nur in der Datenbank von TrackTab, nie in der Musikdatei, und geht nicht nach Rekordbox oder Music.app. Bei Einzelprüfungen, die du nicht aufnimmst, vergisst TrackTab sie beim Beenden. Wie viele Tracks aus welchem Shop stammen, zeigt die [Statistik](#statistik) im Reiter „Bibliothek“.
 
 ## Suchen & Ersetzen
 
@@ -1110,7 +1122,7 @@ Vor dem Schreiben fragt TrackTab nach und nennt die Zahl der Dateien, die Felder
 
 - **Auffälligkeiten:** Jede aktive Regel erscheint als **eigene Kategorie** (Bubble „Regel: ft … → feat.“, in einer eigenen Zeile hinter dem Label „Ersetzungsregeln“; „Ignorierte Auffälligkeiten“ steht an erster Stelle) mit Quick Fix, einzeln oder für alle Tracks über die Bubble. Das Auge ignoriert die Meldung für einen Track; der Quick Fix wendet eine ignorierte Regel dort nicht an. Ändert man in den Einstellungen Suchbegriff oder Ersatz einer Regel, gilt sie als neue Regel: ihre Ignorierungen verfallen, alle betroffenen Tracks erscheinen wieder. Beim Löschen einer Regel werden ihre Ignorierungen mitgelöscht. An-/Abschalten, Felder und Optionen ändern daran nichts.
 - **Tags-Dialog:** Unter dem betroffenen Feld erscheint „Vorschlag übernehmen“ mit dem Wert nach allen Regeln, auch während du tippst. Der Tooltip nennt die Regel.
-- **Einzelprüfungen:** „Regeln & Auffälligkeiten“ (vor „In Music-Bibliothek importieren“) zeigt für die ausgewählten Dateien eine Vorschau mit allen Regeltreffern und den beim Import geprüften [Auffälligkeiten](#auffälligkeiten-metadaten-probleme) und benennt die Dateien auf Wunsch danach automatisch um.
+- **Einzelprüfungen:** „Regeln & Auffälligkeiten“ (vor „In die Bibliothek aufnehmen“) zeigt für die ausgewählten Dateien eine Vorschau mit allen Regeltreffern und den beim Import geprüften [Auffälligkeiten](#auffälligkeiten-metadaten-probleme) und benennt die Dateien auf Wunsch danach automatisch um.
 
 #### Standardregeln
 
@@ -1231,9 +1243,9 @@ Der Bereich „Einzelprüfungen" ist zunächst ausgeblendet. Er erscheint, sobal
 Für eine Datei, die noch nicht in der Bibliothek liegt, gibt es zwei unterschiedliche Wege — beide landen **nicht** in der Datenbank und beeinflussen weder Statistik noch Export, unterscheiden sich aber deutlich im Funktionsumfang:
 
 - **Drag & Drop** — ziehst du eine Audiodatei auf die Seite, wird sie sofort gemessen und angezeigt: eine reine Schnellanalyse. In der Zeile stehen dafür nur eingeschränkte Aktionen zur Verfügung (Abspielen, Löschen, Shop-Suche).
-- **„Dateien öffnen"** — das Symbol „Datei öffnen" in der Kopfzeile (bzw. der Button im Bereich Einzelprüfungen) öffnet einen Auswahl-Dialog. Dort wählst du Dateien, ganze Ordner oder beides zusammen; Ordner werden samt Unterordnern durchsucht. Bei mehr als 100 Dateien fragt TrackTab vorher nach, mehr als 2.000 auf einmal gehen nicht. Jeder Track erscheint in der Liste, sobald er gemessen ist; mit „Abbrechen“ in der Meldung hörst du früher auf, das bis dahin Gemessene bleibt stehen. Nur auf diesem Weg erhältst du den vollen Funktionsumfang: Metadaten bearbeiten, neu messen, konvertieren, automatisch umbenennen und — über „In Music-Bibliothek importieren" — den Track anschließend in deine Music.app-Bibliothek aufnehmen (der Button erscheint nur, wenn die Music App in den Einstellungen ausgewählt ist); TrackTab übernimmt den neuen Speicherort automatisch.
+- **„Dateien öffnen"** — das Symbol „Datei öffnen" in der Kopfzeile (bzw. der Button im Bereich Einzelprüfungen) öffnet einen Auswahl-Dialog. Dort wählst du Dateien, ganze Ordner oder beides zusammen; Ordner werden samt Unterordnern durchsucht. Bei mehr als 100 Dateien fragt TrackTab vorher nach, mehr als 2.000 auf einmal gehen nicht. Jeder Track erscheint in der Liste, sobald er gemessen ist; mit „Abbrechen“ in der Meldung hörst du früher auf, das bis dahin Gemessene bleibt stehen. Nur auf diesem Weg erhältst du den vollen Funktionsumfang: Metadaten bearbeiten, neu messen, konvertieren, automatisch umbenennen und den Track anschließend [in die Bibliothek aufnehmen](#in-die-bibliothek-aufnehmen).
 
-Vor „In Music-Bibliothek importieren“ steht der Knopf **Regeln & Auffälligkeiten**. Er prüft die ausgewählten Dateien mit den aktiven [Ersetzungsregeln](#ersetzungsregeln) und den [Auffälligkeiten](#auffälligkeiten-metadaten-probleme), die vor dem Import Sinn ergeben: alle automatisch behebbaren (Steuerzeichen, Leerzeichen, Unicode, doppelte Tags, Genre-Code, ID3-Version, Webadressen, mehrfache Leerzeichen, Tonart-Schreibweise) und die unter ⚙ Einstellungen → Titel bereinigen → Weitere Titel-Prüfungen eingeschalteten (Tracknummer oder Interpret im Titel, Remix-Schreibweise, Groß-/Kleinschreibung, Anführungszeichen). Die Vorschau zeigt jede Änderung mit Vorher und Nachher, einzeln abwählbar; mit dem Haken „Dateien danach automatisch umbenennen“ werden sie anschließend nach dem Muster aus den Einstellungen umbenannt. Was nur von Hand zu beheben ist (z. B. „Künstler fehlt“, falsche Umlaute) und alle Cover-Prüfungen kommen erst in der Bibliothek dran. Dieselben Auffälligkeiten zeigt die Spalte „Auffälligkeiten“ der Einzelprüfung, und im Tags-Dialog steht unter dem betroffenen Feld „Vorschlag übernehmen“ mit dem bereinigten Wert (der Tooltip nennt den Grund).
+Vor „In die Bibliothek aufnehmen“ steht der Knopf **Regeln & Auffälligkeiten**. Er prüft die ausgewählten Dateien mit den aktiven [Ersetzungsregeln](#ersetzungsregeln) und den [Auffälligkeiten](#auffälligkeiten-metadaten-probleme), die vor dem Import Sinn ergeben: alle automatisch behebbaren (Steuerzeichen, Leerzeichen, Unicode, doppelte Tags, Genre-Code, ID3-Version, Webadressen, mehrfache Leerzeichen, Tonart-Schreibweise) und die unter ⚙ Einstellungen → Titel bereinigen → Weitere Titel-Prüfungen eingeschalteten (Tracknummer oder Interpret im Titel, Remix-Schreibweise, Groß-/Kleinschreibung, Anführungszeichen). Die Vorschau zeigt jede Änderung mit Vorher und Nachher, einzeln abwählbar; mit dem Haken „Dateien danach automatisch umbenennen“ werden sie anschließend nach dem Muster aus den Einstellungen umbenannt. Was nur von Hand zu beheben ist (z. B. „Künstler fehlt“, falsche Umlaute) und alle Cover-Prüfungen kommen erst in der Bibliothek dran. Dieselben Auffälligkeiten zeigt die Spalte „Auffälligkeiten“ der Einzelprüfung, und im Tags-Dialog steht unter dem betroffenen Feld „Vorschlag übernehmen“ mit dem bereinigten Wert (der Tooltip nennt den Grund).
 
 **Schon in der Bibliothek?** Jede geöffnete Datei wird gleich mit der Bibliothek verglichen, nach denselben Regeln wie die Liste [Duplikate](#die-seitenleiste). Gibt es dort schon eine Kopie, bekommt die Zeile einen lila Rahmen mit dem Etikett **Bereits in Bibliothek** (gleicher Ton) bzw. **Bereits in Bibliothek?** (nur Interpret, Titel und Länge passen). Der Hinweis beim Überfahren des Etiketts nennt die Treffer mit Format und Bitrate. Ein Klick zeigt sie in der Bibliothek. Nach dem Bearbeiten der Tags oder einem erneuten Messen wird neu verglichen.
 
@@ -1246,6 +1258,18 @@ Der Unterschied auf einen Blick — dieselbe Datei einmal per Drag & Drop (einge
 ![Vergleich Drag & Drop vs. „Dateien öffnen"](docs/019-einzelpruefung-drag-and-drop-vs-datei-oeffnen.png)
 
 *Drag & Drop (unten) im Vergleich zu „Dateien öffnen" (oben).*
+
+### In die Bibliothek aufnehmen
+
+„In die Bibliothek aufnehmen“ kopiert die ausgewählten Dateien in den Ordner **TrackTab** in deinem Bibliotheksordner (bei mehreren in den obersten der Liste in den Einstellungen). TrackTab legt ihn beim ersten Mal an. Die Originale bleiben, wo sie sind.
+
+- **Mit Music.app:** Was Music.app abspielen kann, gibt TrackTab dorthin weiter. Music.app legt die Datei in seinem Medienordner ab und sortiert sie nach Interpret und Album. TrackTab übernimmt den neuen Speicherort und legt seine Zwischenkopie in den Papierkorb.
+- **FLAC:** Music.app unterstützt das Format nicht. Die Datei bleibt im Ordner „TrackTab“ und lässt sich in TrackTab und Rekordbox normal verwenden. In eine Playlist von Music.app kommt sie nicht; bei verknüpften Playlisten lässt TrackTab sie dort aus.
+- **Ohne Music.app:** Alle Dateien bleiben im Ordner „TrackTab“.
+
+Liegt derselbe Ton schon in der Bibliothek, nimmt TrackTab die Datei nicht noch einmal auf und nennt dir den vorhandenen Track. Lehnt Music.app eine Datei ab, bleibt sie im Ordner „TrackTab“; „Details“ in der Meldung nennt den Grund.
+
+Dateien, die du selbst in einen Bibliotheksordner legst, räumt TrackTab nicht um. Sie erscheinen wie gewohnt unter „Neue Dateien“.
 
 ## Kommentar-Feld
 
@@ -1266,13 +1290,15 @@ TrackTab schreibt Tonart, Tempo, Energie und andere Werte nach einem Muster in d
 - **Eigener Text bleibt.** Er steht dort, wo im Muster `{comment}` steht. Ohne `{comment}` lässt TrackTab Tracks mit eigenem Text unverändert. `Energy 7` aus Mixed In Key zählt nicht als eigener Text und entfällt.
 - **Vorhandene Werte:** „Behalten“ lässt stehen, was im Kommentar steht, und fügt nur Fehlendes an. „Aktualisieren“ übernimmt die Werte aus den Tag-Feldern.
 - **Automatisch schreiben:** nach einer Analyse, und beim Scan, wenn zu einem Eintrag von TrackTab ein Wert dazukommt. Ausgeschaltet schreibt TrackTab nur aus der Liste „Auffälligkeiten“.
-- **Markierungen** wie `---` und `---MIXTAPE` bleiben unberührt, ebenso Tracks der **Genres ohne Eintrag** (Vorgabe: Mixtape). Beide Listen kannst du ändern. Langen Aufnahmen ohne Kommentar schlägt die Vorschau `---MIXTAPE` vor, ohne es vorauszuwählen.
+- **Markierungen** wie `---` und `---MIXTAPE` bleiben unberührt, ebenso Tracks der **Genres ohne Eintrag** (Vorgabe: Mixtape). Beide Listen kannst du ändern. Aufnahmen ohne Kommentar, die länger sind als unter ⚙ Einstellungen → BPM, Tonart und Genre → „Längere Dateien überspringen“ erlaubt (Vorgabe: 10 Minuten), bleiben leer.
 
 Unter dem Muster siehst du sofort Beispiele aus deiner Bibliothek und wie viele Tracks abweichen, auch vor dem Speichern.
 
 **Bibliothek ergänzen:** Unter **Auffälligkeiten** steht die Gruppe „Kommentar-Feld“. Die Funken an der Bubble öffnen eine Vorschau mit altem und neuem Kommentar. Haken lassen sich einzeln entfernen, geschrieben wird erst nach einer Rückfrage. Eine Vorschau zeigt höchstens 1.000 Tracks, danach öffnest du sie für die nächsten. Sind Tracks der Liste markiert, gilt sie nur für diese. Tracks, deren BPM noch dem Beatgrid widerspricht, erscheinen erst, wenn das geklärt ist.
 
-**Track ausnehmen:** Das Ignorieren-Symbol am Badge nimmt einen Track vom Muster aus. Auch die Analysen schreiben dann keinen Kommentar mehr hinein, und das gilt auch nach einem neuen Muster. Ausgenommene Tracks findest du über die Bubble „Vom Muster ausgenommen“; in den Einstellungen lassen sich alle auf einmal wieder einbeziehen.
+**Einzelner Track:** Im Tags-Dialog steht der neue Kommentar als Vorschlag unter dem Feld „Kommentare“. Ein Klick übernimmt ihn, geschrieben wird beim Speichern.
+
+**Track ausnehmen:** Das Ignorieren-Symbol am Badge oder neben dem Vorschlag im Tags-Dialog nimmt einen Track vom Muster aus. Auch die Analysen schreiben dann keinen Kommentar mehr hinein, und das gilt auch nach einem neuen Muster. Ausgenommene Tracks findest du über die Bubble „Vom Muster ausgenommen“; in den Einstellungen lassen sich alle auf einmal wieder einbeziehen.
 
 Schreibt Mixed In Key bei dir ebenfalls in den Kommentar, schalte das dort ab, sonst überschreiben sich beide.
 
@@ -1324,7 +1350,7 @@ Der Button „Statistik" in der Kopfzeile zeigt eine Jahres-/Monats-Auswertung: 
 
 *Statistik, Reiter „Bibliothek“: Formate, Tag-Vollständigkeit, Jahrgänge und BPM-Verteilung.*
 
-Der Reiter „Bibliothek" im Statistik-Fenster zeigt stattdessen eine Momentaufnahme des Bestands: Trackzahl, Spielzeit, Speicherbedarf und durchschnittliche Länge, Formate, Tag-Vollständigkeit (wie viele Tracks Cover, Genre, BPM, Tonart, Jahr und Albuminterpret haben), Jahrgänge, BPM- und Tonart-Verteilung sowie die Zugänge pro Monat und Jahr laut Music.app. Dazu kommen die Abdeckung (in Rekordbox, in Playlisten, in Merklisten, ausgeblendet, als korrekt bestätigt) und Pflegehinweise (Tag-Auffälligkeiten, Duplikat-Gruppen). Tracks ohne Hinzufüge-Datum aus Music.app fehlen bei den Zugängen und werden dort ausdrücklich genannt. Dieselben Zahlen gibt `./run.command stats` im Terminal aus.
+Der Reiter „Bibliothek" im Statistik-Fenster zeigt stattdessen eine Momentaufnahme des Bestands: Trackzahl, Spielzeit, Speicherbedarf und durchschnittliche Länge, Formate, Herkunft (siehe [Herkunft](#herkunft); Tracks ohne Eintrag stehen als „Unbekannte Herkunft“), Tag-Vollständigkeit (wie viele Tracks Cover, Genre, BPM, Tonart, Jahr und Albuminterpret haben), Jahrgänge, BPM- und Tonart-Verteilung sowie die Zugänge pro Monat und Jahr laut Music.app. Dazu kommen die Abdeckung (in Rekordbox, in Playlisten, in Merklisten, ausgeblendet, als korrekt bestätigt) und Pflegehinweise (Tag-Auffälligkeiten, Duplikat-Gruppen). Tracks ohne Hinzufüge-Datum aus Music.app fehlen bei den Zugängen und werden dort ausdrücklich genannt. Dieselben Zahlen gibt `./run.command stats` im Terminal aus.
 
 Ein Klick auf einen Balken eines Diagramms (in beiden Reitern) zeigt die genauen Werte: Zeitraum bzw. Bereich, Anzahl und Anteil am Gesamt, bei „Aktionen pro Monat“ zusätzlich die häufigsten Aktionen des Monats. Ein zweiter Klick auf denselben Balken oder ein Klick daneben schließt den Hinweis.
 
@@ -1412,20 +1438,44 @@ Zusätzlich zum täglichen Datenbank-Backup sichert **⚙ Einstellungen → Back
 
 **Einmaliges Backup**
 
-**Einmaliges Backup …** legt im gewählten Ordner einen eigenen Ordner „TrackTab-Backup einmalig“ mit Datum und Uhrzeit an, zum Beispiel vor einem Umzug oder zum Weglegen. Es ist jedes Mal ein ganz neues Backup, mit Musik dauert es also so lange wie beim ersten Mal. Am Ende meldet TrackTab nur den Abschluss. In der Liste der Backups steht es nicht, und deine Pläne ändern sich nicht. Konnte etwas nicht gesichert werden, nennt TrackTab den Grund, und der Ordner trägt den Zusatz „(unvollständig)“. Brichst du ab, bleibt nichts zurück.
+**Einmaliges Backup …** legt im gewählten Ordner einen eigenen Ordner „TrackTab-Backup one-time“ mit Datum und Uhrzeit an, zum Beispiel vor einem Umzug oder zum Weglegen. Es ist jedes Mal ein ganz neues Backup, mit Musik dauert es also so lange wie beim ersten Mal. Am Ende meldet TrackTab nur den Abschluss. In der Liste der Backups steht es nicht, und deine Pläne ändern sich nicht. Konnte etwas nicht gesichert werden, nennt TrackTab den Grund, und der Ordner trägt den Zusatz „(incomplete)“. Brichst du ab, bleibt nichts zurück.
+
+**So sieht der Sicherungsordner aus**
+
+```text
+TrackTab-Backup/<Name deines Macs>/
+  2026-12-31-1900/    ein Ordner je Backup: TrackTab.zip, Rekordbox.zip, manifest.json
+  Files/              deine Musikdateien, nur einmal für alle Backups
+    Music/            je Musikordner ein Unterordner mit dessen Namen
+    _Rekordbox/       nur Tracks aus Rekordbox, die außerhalb deiner Musikordner liegen
+  Files-Archive/      in der Bibliothek gelöschte Dateien, 30 Tage lang
+  music.json          welcher Musikordner wo liegt
+  copied.json         was schon kopiert ist
+  mac.json            zu welchem Mac der Ordner gehört
+  README.txt          erklärt diesen Aufbau
+```
+
+TrackTab, Music.app und Rekordbox nutzen dieselben Dateien, deshalb liegt jeder Track nur einmal im Backup. Ohne Rekordbox fehlen `Rekordbox.zip` und `_Rekordbox`, ohne Musik `Files` und `Files-Archive`. Backups mit den früheren deutschen Namen (`Musik`, `Musik-Archiv`) bleiben lesbar, das nächste Backup mit Musik benennt sie um.
+
+![Backup-Plan mit drei vorhandenen Backups](docs/062-backup-plaene.png)
+
+*Ein Plan mit seinen vorhandenen Backups.*
 
 **Für alle Backups**
 
+- **Nur Neues wird kopiert:** Neue Dateien kommen dazu, geänderte überschreiben die bisherige Kopie, alles andere bleibt unberührt. Beim Kopieren steht neben den neuen und geänderten Dateien, wie viele unverändert sind.
+- **Verlauf:** Jeder Plan listet unter „Verlauf“ seine letzten 30 Läufe mit Ergebnis und Grund, auch abgebrochene. Der Eintrag bleibt, auch wenn das Backup selbst längst durch ein neueres ersetzt ist.
+- **Ergebnis bestätigen:** Wie ein Lauf ausging, steht unter dem Plan, bis du auf **OK** klickst.
 - **Prüfen** liest einen Stand vollständig zurück und vergleicht Prüfsummen, bei der Musik Anzahl und Größe der Dateien. So weißt du, ob das Backup lesbar und vollständig ist. Nach jedem Backup passiert das automatisch.
 - **Löschen:** Der Papierkorb neben einem vorhandenen Backup löscht es nach Rückfrage endgültig. Die Musikkopie bleibt, alle Backups nutzen sie gemeinsam.
 - **Vergleichen** (mit Rekordbox) zeigt, was sich seit dem Backup in Rekordbox geändert hat: Tracks, Playlisten, Cues, Beatgrids und My Tags. Es wird nur gelesen.
-- **Gelöschte Musik:** Was in der Bibliothek gelöscht oder ersetzt wurde, wandert im Backup für 30 Tage nach `Musik-Archiv`. Fehlen auffällig viele Dateien auf einmal, bleibt die Musikkopie unangetastet und TrackTab fragt nach.
+- **Gelöschte Musik:** Was in der Bibliothek gelöscht wurde, wandert im Backup für 30 Tage nach `Files-Archive`. Fehlen auffällig viele Dateien auf einmal, bleibt die Musikkopie unangetastet und TrackTab fragt nach.
 - **Dateien, die sich nicht lesen lassen,** meldet TrackTab und sichert den Rest. Ihre letzte Kopie im Backup bleibt liegen. Das Backup gilt dann als unvollständig, der nächste Versuch folgt am nächsten Tag.
 - **Restzeit:** Beim Kopieren der Musik siehst du, wie viele Dateien fertig sind und wie lange es noch etwa dauert. Die Schätzung erscheint nach rund 10 Sekunden. In den übrigen Schritten steht, wie lange das letzte Backup gedauert hat.
 - **Fortschritt unter dem Titel:** Sind die Einstellungen geschlossen, steht der Fortschritt unter dem TrackTab-Logo, auch neben einem laufenden Scan. Ein Klick darauf führt zum Backup, dort kannst du es abbrechen.
 - **Browser geschlossen:** Das Backup läuft in TrackTab weiter, nicht im Browser. Öffnest du die Seite wieder, siehst du den aktuellen Stand.
 - **Ruhezustand:** Während eines Backups hält TrackTab den Mac wach. Klappst du das MacBook zu, pausiert das Backup und läuft danach weiter. War die Platte inzwischen getrennt, bricht es ab, und TrackTab fragt später erneut nach.
-- **Absturz oder Stromausfall:** Deine Musik und frühere vollständige Backups bleiben unberührt. Beim nächsten Start meldet TrackTab die Unterbrechung. War das Backup fällig, fragt es kurz darauf nach und kopiert nur die Musik, die noch fehlt. Ein einmaliges Backup beginnt von vorn, den Ordner mit dem Zusatz „(unfertig)“ räumt das nächste einmalige Backup am selben Ort weg.
+- **Absturz oder Stromausfall:** Deine Musik und frühere vollständige Backups bleiben unberührt. Beim nächsten Start meldet TrackTab die Unterbrechung. War das Backup fällig, fragt es kurz darauf nach und kopiert nur die Musik, die noch fehlt. Ein einmaliges Backup beginnt von vorn, den Ordner mit dem Zusatz „(unfinished)“ räumt das nächste einmalige Backup am selben Ort weg.
 - **Beenden:** Solange ein Backup oder eine Wiederherstellung läuft, lässt sich TrackTab nicht beenden. Warte, bis der Lauf fertig ist, oder brich ihn ab. Beim Knopf **Beenden** zeigt TrackTab dir den laufenden Vorgang gleich mit **Abbrechen**. Auch das Abmelden oder Ausschalten des Macs hält TrackTab so lange auf.
 - Das Backup ist **nicht verschlüsselt**. Wer die Platte hat, kann alles lesen.
 

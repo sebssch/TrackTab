@@ -1,15 +1,17 @@
-// ── Bewertung (0 bis 5 Sterne) und Plays ─────────────────────────────────
+// ── Bewertung (0 bis 5 Sterne), Plays und Herkunft ───────────────────
 // Laeuft wie replace.js im selben <script> NACH app.js. Der erste render() ruft
 // ratingStarsHtml() auf, bevor diese Datei ausgewertet ist: auf oberster Ebene deshalb nur
 // Funktionsdeklarationen und var OHNE Startwert.
 //
-// Beides steht nur in der Datenbank, nie in der Datei (Nutzervorgabe). Zeilenfelder:
-// rt = Sterne, pr/lh = Plays und letzter Tag in Rekordbox (nur gelesen), pt = Plays in
-// TrackTab. Abgleich der Sterne mit Rekordbox: app/ratings.py.
+// Alles steht nur in der Datenbank, nie in der Datei (Nutzervorgabe). Zeilenfelder:
+// rt = Sterne, pr/lh = Plays und letzter Tag in Rekordbox (nur gelesen), pt/pl = dasselbe
+// in TrackTab, pu = Herkunft (freier Text). Abgleich der Sterne mit Rekordbox: app/ratings.py.
 
 var RATING_GROUPS;        // offene Rueckfragen (/api/rating-changes)
 var RATING_REV;           // zaehlt jedes Speichern, siehe ratingMark()
 var RATING_SAVED;         // {Pfad: RATING_REV beim letzten Speichern}
+var SOURCE_SAVED;         // dasselbe fuer Herkunft
+var TAGS_SOURCE;          // {initial, mixed} im offenen Tags-Dialog, null = nicht moeglich
 var TAGS_RATING;          // {value, initial} im offenen Tags-Dialog, null = keine Bewertung moeglich
 
 function ratingGroups() { return RATING_GROUPS || []; }
@@ -22,15 +24,18 @@ function ratingMark() { return RATING_REV || 0; }
 // mark: ratingMark() von vor der Abfrage.
 function applyTrackStats(stats, mark) {
   if (!stats) return;
-  const saved = RATING_SAVED || {};
-  const stars = stats.ratings || {}, rb = stats.rb_plays || {}, own = stats.plays || {};
+  const saved = RATING_SAVED || {}, savedSource = SOURCE_SAVED || {}, sources = stats.sources || {};
+  const stars = stats.ratings || {}, rb = stats.rb_plays || {}, own = stats.plays || {}, ownLast = stats.plays_last || {};
   for (const r of DATA) {
     const p = rb[r.p];
     if (!(saved[r.p] > mark)) r.rt = stars[r.p] || 0;
+    if (!(savedSource[r.p] > mark)) r.pu = sources[r.p] || "";
     r.pr = p ? p[0] : 0;
     r.lh = p ? p[1] || 0 : 0;
     r.pt = own[r.p] || 0;
+    r.pl = ownLast[r.p] || 0;
   }
+  invalidateFieldValueCache();            // Vorschlaege fuer Herkunft
 }
 
 const ratingText = n => "★".repeat(n);
@@ -113,9 +118,11 @@ function setupTagsRating(rows, draft) {
   const plays = document.getElementById("tagsPlays"), one = rows.length === 1 && own[0];
   plays.hidden = !one;
   if (one) {
-    plays.innerHTML = [[t("col.plays_rekordbox"), one.pr || 0], [t("col.plays_tracktab"), one.pt || 0],
-      [t("col.last_played"), one.lh ? fmtDate(one.lh) : "–"]]
-      .map(([label, v]) => `<div><span>${esc(label)}</span><b>${esc(String(v))}</b></div>`).join("");
+    // Je Quelle eine Box (Nutzervorgabe), Rekordbox oben.
+    plays.innerHTML = [[t("tags.plays_rekordbox"), one.pr, one.lh], [t("tags.plays_tracktab"), one.pt, one.pl]]
+      .map(([title, count, last]) => `<section><h4>${esc(title)}</h4>` +
+        [[t("tags.plays"), count || 0], [t("col.last_played"), last ? fmtDate(last) : "–"]]
+          .map(([label, v]) => `<div><span>${esc(label)}</span><b>${esc(String(v))}</b></div>`).join("") + "</section>").join("");
   }
   renderTagsRating();
 }
@@ -133,6 +140,86 @@ function syncTagsRatingChanged() {
     ? t("tags.multiple_values_placeholder") : ratingLabel(TAGS_RATING.initial) : "", changed ? () => {
     TAGS_RATING.value = TAGS_RATING.initial;
     renderTagsRating();
+    refreshTagsChanged();
+  } : null);
+}
+
+// ── Herkunft im Tags-Dialog ─────────────────────────────────────────
+// Freitext mit Vorschlaegen: was in der Bibliothek schon vorkommt, danach gaengige Shops
+// (gleiche Schreibweise von Anfang an). Kein Feld aus TAGS_BULK_FIELD_MAP: die gehen in
+// die Datei und werden bei Schreibschutz gesperrt.
+function sourceSuggestions(q) {
+  return ["Amazon", "Beatport", "iTunes", "SoundCloud", "Volumo"].filter(v => v.toLowerCase().includes(q));
+}
+// Zeile mit Herkunft: Track der Bibliothek oder Einzelpruefung an ihrem Ort. Deren Angabe
+// steht bis zum Aufnehmen nur im Server (_drop_origins).
+function sourceRow(r) { return ratingRow(r) || (r && r.nativePath ? r : null); }
+// Speichern wie saveRating(): ein Aufruf fuer alle Pfade, ohne zu zeichnen.
+async function saveSource(paths, value) {
+  const res = await fetch("/api/track-source", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({paths, source: value})});
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.error || t("error.unknown"));
+  RATING_REV = ratingMark() + 1;
+  SOURCE_SAVED = SOURCE_SAVED || Object.create(null);
+  for (const p of paths) {
+    SOURCE_SAVED[p] = RATING_REV;
+    const row = ROW_BY_PATH.get(p);
+    if (row) row.pu = data.source;
+    for (const d of drops) if (d.p === p) d.pu = data.source;
+  }
+  invalidateFieldValueCache();
+  recomputeAllSmart();
+}
+// rows wie bei setupTagsRating(). Unterschiedliche Werte: leeres Feld mit Hinweis, der
+// Papierkorb am Label leert dann alle.
+function setupTagsSource(rows, draft) {
+  const own = rows.map(sourceRow).filter(Boolean), input = document.getElementById("tagsSource");
+  const values = new Set(own.map(r => r.pu || "")), mixed = values.size > 1;
+  const initial = values.size === 1 ? [...values][0] : "";
+  TAGS_SOURCE = own.length ? {initial, mixed, clear: false} : null;
+  document.getElementById("tagsSourceField").hidden = !own.length;
+  attachAutocomplete(input, "pu", {extra: {more: sourceSuggestions}});
+  input.disabled = false;
+  input.value = draft === undefined ? initial : draft;
+  input.placeholder = mixed ? t("tags.multiple_values_placeholder") : "";
+  renderTagsSourceClear();
+}
+function renderTagsSourceClear() {
+  const label = document.querySelector("#tagsSourceField > label"), old = label.querySelector(".tagsclear");
+  if (old) old.remove();
+  if (!TAGS_SOURCE || !TAGS_SOURCE.mixed) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "tagsreset tagsclear";
+  btn.innerHTML = ICONS.trash;
+  btn.title = t("tags.clear_all");
+  btn.onclick = ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    const input = document.getElementById("tagsSource");
+    TAGS_SOURCE.clear = true;
+    input.value = "";
+    input.disabled = true;
+    input.placeholder = t("tags.clear_placeholder");
+    refreshTagsChanged();
+  };
+  label.append(btn);
+}
+function tagsSourceValue() { return document.getElementById("tagsSource").value.trim(); }
+function sourceChangePending() {
+  return !!TAGS_SOURCE && (tagsSourceValue() !== TAGS_SOURCE.initial || TAGS_SOURCE.clear);
+}
+// Markierung und Zuruecksetzen-Knopf, von refreshTagsChanged() aufgerufen.
+function syncTagsSourceChanged() {
+  const field = document.getElementById("tagsSourceField"), changed = sourceChangePending();
+  field.classList.toggle("chg", changed);
+  setTagsFieldReset(field, changed ? TAGS_SOURCE.mixed ? t("tags.multiple_values_placeholder")
+    : tagsOriginalLabel([TAGS_SOURCE.initial]) : "", changed ? () => {
+    const input = document.getElementById("tagsSource");
+    TAGS_SOURCE.clear = false;
+    input.disabled = false;
+    input.value = TAGS_SOURCE.initial;
+    input.placeholder = TAGS_SOURCE.mixed ? t("tags.multiple_values_placeholder") : "";
     refreshTagsChanged();
   } : null);
 }

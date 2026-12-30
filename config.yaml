@@ -273,9 +273,9 @@ measure_mood: true
 bpmkey_max_minutes: 10
 # Tonart ins Tonart-Feld schreiben: yes (ueberschreibt) | if_empty (nur wenn
 # dort noch keine Tonart steht) | no.
-bpmkey_write_key: "yes"
+bpmkey_write_key: if_empty
 # Dasselbe fuer die BPM im BPM-Feld.
-bpmkey_write_bpm: "yes"
+bpmkey_write_bpm: if_empty
 # Genre-Vorschlaege, Stimmung und Energie (app/genremood.py, Essentia-Modelle
 # der MTG, Lizenz CC BY-NC-SA 4.0). Ergebnisse stehen immer in der Datenbank.
 # Laengenlimit und Kommentar teilt sie mit der BPM-/Tonart-Analyse oben.

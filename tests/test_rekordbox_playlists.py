@@ -226,16 +226,27 @@ class Rules(unittest.TestCase):
             with self.subTest(args), self.assertRaises(ValueError):
                 self.one(*args)
 
-    def test_unbelegtes_format_wird_nicht_geschrieben_aber_behalten(self):
-        # Werteformat an keiner echten Liste belegt (rbsmart.UNCONFIRMED).
-        for prop in rbsmart.UNCONFIRMED:
-            with self.assertRaises(ValueError):
-                self.one(prop, rbsmart.EQ, "1")
-        old = {"match": "all", "conditions": [{"prop": "mixName", "op": 8, "unit": "", "left": " 1", "right": "2"}]}
-        self.assertEqual(self.one("mixName", 8, " 1", "2", keep=old)["left"], " 1")
+    def test_unbekanntes_feld_wird_nicht_geschrieben_aber_behalten(self):
         with self.assertRaises(ValueError):
-            self.one("mixName", 8, "1", "3", keep=old)
-        self.assertIsNone(rekordbox.smart_match_count(old), "keine geratene Trefferzahl")
+            self.one("discNo", rbsmart.EQ, "1")
+        old = {"match": "all", "conditions": [{"prop": "discNo", "op": 1, "unit": "", "left": " 1", "right": "2"}]}
+        self.assertEqual(self.one("discNo", 1, " 1", "2", keep=old)["left"], " 1")
+        with self.assertRaises(ValueError):
+            self.one("discNo", 1, "1", "3", keep=old)
+
+    def test_mix_name_und_erstelldatum_ohne_geratenen_inhalt(self):
+        # Abgelesen an einer in Rekordbox 7 angelegten Liste.
+        xml = ('<NODE Id="-1439795204" LogicalOperator="1" AutomaticUpdate="0">'
+               '<CONDITION PropertyName="dateCreated" Operator="5" ValueUnit="" ValueLeft="2026-12-21" ValueRight="2026-12-27"/>'
+               '<CONDITION PropertyName="mixName" Operator="8" ValueUnit="" ValueLeft="???" ValueRight=""/></NODE>')
+        rules = rbsmart.clean(rbsmart.parse(xml))
+        self.assertEqual(rbsmart.build(rules, 2855172092), xml)
+        for cond in rules["conditions"]:
+            # pyrekordbox liesse mixName still weg: die Liste zeigte dann die ganze Sammlung.
+            one = {"match": "all", "conditions": [cond]}
+            self.assertIsNone(rekordbox.smart_match_count(one))
+            with self.assertRaises(ValueError):
+                rekordbox._smart_query(None, rbsmart.build(one, 1))
 
 
 class DuplicateEndpoint(unittest.TestCase):

@@ -460,6 +460,15 @@ CREATE TABLE IF NOT EXISTS track_rating (
     ts     REAL
 );
 
+-- Herkunft des Tracks ("Beatport", "iTunes", ...), freier Text aus dem Tags-Dialog; was die
+-- Datei selbst belegt, traegt TrackTab bei neuen Dateien ein (tags.read_origin()). Nur hier, nie in der
+-- Datei. Leer = keine Zeile. Nutzerdaten wie track_rating.
+CREATE TABLE IF NOT EXISTS track_source (
+    path   TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    ts     REAL
+);
+
 -- Bewertung, auf der TrackTab und Rekordbox zuletzt gleich standen (ratings.plan()).
 CREATE TABLE IF NOT EXISTS rating_base (
     path   TEXT PRIMARY KEY,
@@ -902,6 +911,7 @@ def connect(cfg: dict | None = None, path: str | None = None) -> sqlite3.Connect
     # roh ersetzt, muss beide mit entfernen (siehe backup.restore_backup).
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA trusted_schema=OFF")
     conn.execute("PRAGMA busy_timeout=5000")
     _setup_once(conn, str(db_path))
     return conn
@@ -1006,6 +1016,13 @@ def set_audio_hashes(conn: sqlite3.Connection, hashes: dict[str, str]) -> None:
     conn.commit()
 
 
+def clip_text(column: str, value):
+    """Laenge der Tag-Texte in der Datenbank begrenzen (die Datei behaelt alles). Ein Tag
+    mit Megabytes Text ginge sonst in jede ausgelieferte Liste und jede Suche ein."""
+    limit = 10_000 if column == "comment" else 2_000
+    return value[:limit] if isinstance(value, str) else value
+
+
 def save(conn: sqlite3.Connection, rows: list[dict],
          drop_replaced: bool = False) -> list[str]:
     """Zeilen speichern. drop_replaced=True (Scan, Neu-Analyse) verwirft vorher
@@ -1015,29 +1032,43 @@ def save(conn: sqlite3.Connection, rows: list[dict],
         return []
     replaced = drop_replaced_measurements(conn, rows) if drop_replaced else []
     # Neue Pfade mit Inhalt im Mood-Feld: vor dem Einfuegen feststellen, danach einlesen.
+    # Ebenso die Herkunft: ein geleertes Feld fuellt ein spaeterer Scan nicht wieder.
     moods_in = [(r["path"], r["file_mood"]) for r in rows if r.get("file_mood") and r.get("path")]
-    if moods_in:
+    origins_in = {r["path"]: r["file_origin"] for r in rows if r.get("file_origin") and r.get("path")}
+    if moods_in or origins_in:
+        asked = list({p for p, _ in moods_in} | set(origins_in))
         known = {p for (p,) in conn.execute(
-            f"SELECT path FROM files WHERE path IN ({','.join('?' * len(moods_in))})",
-            [p for p, _ in moods_in])}
+            f"SELECT path FROM files WHERE path IN ({','.join('?' * len(asked))})", asked)}
         moods_in = [(p, t) for p, t in moods_in if p not in known]
+        origins_in = {p: o for p, o in origins_in.items() if p not in known}
     now = time.time()
     payload = []
     for r in rows:
         r = dict(r)
         r["analyzed_at"] = now
+        for c in _TAG_FIELDS:
+            r[c] = clip_text(c, r.get(c))
         r["reasons"] = json.dumps(r.get("reasons", []), ensure_ascii=False)
         r["spectrum"] = json.dumps(r.get("spectrum", []))
         r["edge_segments"] = json.dumps(r.get("edge_segments", []))
         r["tag_issues"] = json.dumps(r.get("tag_issues", []), ensure_ascii=False)
         payload.append(tuple(r.get(c) for c in _COLUMNS))
     placeholders = ",".join("?" * len(_COLUMNS))
-    conn.executemany(
-        f"INSERT OR REPLACE INTO files ({','.join(_COLUMNS)}) VALUES ({placeholders})",
-        payload,
-    )
+    insert = f"INSERT OR REPLACE INTO files ({','.join(_COLUMNS)}) VALUES ({placeholders})"
+    try:
+        conn.executemany(insert, payload)
+    except (OverflowError, UnicodeEncodeError, sqlite3.ProgrammingError, sqlite3.InterfaceError):
+        # Ein Wert, den SQLite nicht annimmt: nur diese Zeile faellt aus, nicht der ganze Scan.
+        for values in payload:
+            try:
+                conn.execute(insert, values)
+            except (OverflowError, UnicodeEncodeError, sqlite3.ProgrammingError,
+                    sqlite3.InterfaceError) as exc:
+                from . import errlog
+                errlog.quiet("db.save", exc)
     for p, text in moods_in:
         import_file_moods(conn, p, text)
+    _add_origins(conn, origins_in)
     conn.commit()
     return replaced
 
@@ -1094,7 +1125,7 @@ def update_tags(conn: sqlite3.Connection, path: str, fields: dict) -> None:
     cols = [c for c in _TAG_FIELDS if c in fields]
     if not cols:
         return
-    values = [fields[c] for c in cols] + [path]
+    values = [clip_text(c, fields[c]) for c in cols] + [path]
     conn.execute(
         f"UPDATE files SET {', '.join(c + ' = ?' for c in cols)} WHERE path = ?",
         values,
@@ -1151,6 +1182,12 @@ def fill_labels(conn: sqlite3.Connection, values: dict[str, tuple[str, str]]) ->
         [(lb, rx, p) for p, (lb, rx) in values.items()])
     conn.commit()
     return sum(1 for v in values.values() if any(v))
+
+
+def labels_map(conn: sqlite3.Connection) -> dict[str, list]:
+    """Pfad -> [Label, Remixer], nur Tracks mit mindestens einem der beiden."""
+    return {r["path"]: [r["label"] or "", r["remixer"] or ""] for r in conn.execute(
+        "SELECT path, label, remixer FROM files WHERE COALESCE(label, '') || COALESCE(remixer, '') != ''")}
 
 
 def set_cover_hashes(conn: sqlite3.Connection, hashes: dict[str, str]) -> int:
@@ -1314,7 +1351,7 @@ _PATH_TABLES = ("files", "ignored", "corrected", "waveform",
                 "rekordbox_replace_pending", "music_added", "cover_cache", "playlist_items", "dup_dismissed", "ignored_issues", "genremood", "user_tags", "mood_edit",
                 "phrases", "dj_track", "waveform_color", "grid_tempo", "rb_snapshot", "autocue_log", "autocue_proposal",
                 "playlist_link_items", "vocals", "mytag_base", "comment_entry", "mik_energy",
-                "track_rating", "rating_base", "rb_plays")
+                "track_rating", "rating_base", "rb_plays", "track_source")
 
 
 def move_path(conn: sqlite3.Connection, old_path: str, new_path: str) -> bool:
@@ -1848,6 +1885,50 @@ def set_rating_base(conn: sqlite3.Connection, items: dict[str, int]) -> None:
     _set_stars(conn, "rating_base", items)
 
 
+def sources_map(conn: sqlite3.Connection) -> dict[str, str]:
+    """Pfad -> Herkunft (Tabelle track_source)."""
+    return {r["path"]: r["source"] for r in conn.execute("SELECT path, source FROM track_source")}
+
+
+def set_sources(conn: sqlite3.Connection, items: dict[str, str]) -> None:
+    """{pfad: Herkunft} setzen, "" loescht den Eintrag. Mit commit."""
+    now = time.time()
+    conn.executemany("DELETE FROM track_source WHERE path = ?", [(p,) for p, v in items.items() if not v])
+    conn.executemany("INSERT OR REPLACE INTO track_source (path, source, ts) VALUES (?, ?, ?)",
+                     [(p, v, now) for p, v in items.items() if v])
+    conn.commit()
+
+
+def _add_origins(conn: sqlite3.Connection, items: dict[str, str]) -> int:
+    """{pfad: Herkunft} ergaenzen, vorhandene Angaben bleiben. Ohne commit, Zahl der neuen."""
+    now = time.time()
+    return sum(conn.execute("INSERT OR IGNORE INTO track_source (path, source, ts) VALUES (?, ?, ?)",
+                            (p, o, now)).rowcount for p, o in items.items() if o)
+
+
+def origins_read(conn: sqlite3.Connection) -> bool:
+    """Ob das einmalige Nachlesen der Herkunft schon lief (jobs.backfill_origins())."""
+    return conn.execute("SELECT 1 FROM app_info WHERE key = 'origin_pending'").fetchone() is not None
+
+
+def origins_to_read(conn: sqlite3.Connection) -> list[str]:
+    """Dateien, deren Herkunft noch aus den Tags zu lesen ist: beim ersten Mal alle ohne
+    Angabe, danach nur, was damals nicht lesbar war (app_info 'origin_pending')."""
+    row = conn.execute("SELECT value FROM app_info WHERE key = 'origin_pending'").fetchone()
+    open_paths = {r["path"] for r in conn.execute(
+        "SELECT path FROM files WHERE path NOT IN (SELECT path FROM track_source)")}
+    return sorted(open_paths if row is None else open_paths & set(json.loads(row["value"])))
+
+
+def fill_origins(conn: sqlite3.Connection, values: dict[str, str | None]) -> int:
+    """Gelesene Herkunft nachtragen, None = nicht lesbar, bleibt offen. Mit commit."""
+    added = _add_origins(conn, {p: o for p, o in values.items() if o})
+    conn.execute("INSERT OR REPLACE INTO app_info (key, value) VALUES ('origin_pending', ?)",
+                 (json.dumps([p for p, o in values.items() if o is None], ensure_ascii=False),))
+    conn.commit()
+    return added
+
+
 def rb_plays_map(conn: sqlite3.Connection) -> dict[str, list]:
     """Pfad -> [Plays in Rekordbox, zuletzt gespielt (Unix-Zeit, 0 = unbekannt)]."""
     return {r["path"]: [r["plays"], r["last"] or 0]
@@ -1869,10 +1950,11 @@ def replace_rb_plays(conn: sqlite3.Connection, plays: dict[str, tuple], stamp: s
     conn.commit()
 
 
-def play_counts(conn: sqlite3.Connection) -> dict[str, int]:
-    """Pfad -> Wiedergaben in TrackTabs Player (ab 30 Sekunden, siehe /api/play)."""
-    return {r["path"]: r["n"] for r in conn.execute(
-        "SELECT path, COUNT(*) AS n FROM events WHERE kind = 'play' AND path IS NOT NULL GROUP BY path")}
+def play_counts(conn: sqlite3.Connection) -> dict[str, list]:
+    """Pfad -> [Wiedergaben in TrackTabs Player (ab 30 Sekunden, siehe /api/play),
+    zuletzt (Unix-Zeit)], aufgebaut wie rb_plays_map()."""
+    return {r["path"]: [r["n"], r["last"] or 0] for r in conn.execute(
+        "SELECT path, COUNT(*) AS n, MAX(ts) AS last FROM events WHERE kind = 'play' AND path IS NOT NULL GROUP BY path")}
 
 
 def user_tags_of(conn: sqlite3.Connection, path: str) -> list[str]:
@@ -3252,9 +3334,30 @@ def is_music_added(conn: sqlite3.Connection, path: str) -> bool:
                         (path,)).fetchone() is not None
 
 
-def music_added_map(conn: sqlite3.Connection) -> dict[str, float]:
-    return {r["path"]: r["added_ts"] for r in conn.execute(
-        "SELECT path, added_ts FROM music_added")}
+class MusicAdded(dict):
+    """{Pfad: Hinzugefuegt laut Music.app}. own = {Pfad: von TrackTab aufgenommen}
+    (events, 'track_added') als Rueckfall fuer Tracks, die nicht in Music.app stehen
+    (FLAC, ohne Music.app). Getrennt, weil 'path in ...' ueberall "steht in Music.app"
+    bedeutet."""
+    own: dict[str, float] = {}
+
+
+def music_added_map(conn: sqlite3.Connection) -> MusicAdded:
+    out = MusicAdded({r["path"]: r["added_ts"] for r in conn.execute(
+        "SELECT path, added_ts FROM music_added")})
+    out.own = {r["path"]: r["ts"] for r in conn.execute(
+        "SELECT path, MAX(ts) AS ts FROM events WHERE kind = 'track_added' "
+        "AND path IS NOT NULL GROUP BY path")}
+    return out
+
+
+def existing_with_audio(conn: sqlite3.Connection, audio_hash: str) -> str:
+    """Vorhandene Bibliotheksdatei mit demselben Ton, sonst ""."""
+    if not audio_hash:
+        return ""
+    return next((r["path"] for r in conn.execute(
+        "SELECT path FROM files WHERE audio_hash = ? ORDER BY path", (audio_hash,))
+        if os.path.isfile(r["path"])), "")
 
 
 def sync_music_added(conn: sqlite3.Connection, dates: dict[str, float]) -> int:

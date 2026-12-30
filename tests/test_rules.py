@@ -1,4 +1,5 @@
 """Reine Regeln: Playlist-Abgleich, Einordnung, Dateinamen, Backup-Auswahl."""
+import re
 import shutil
 import unittest
 from pathlib import Path
@@ -277,6 +278,35 @@ class AutoDropSwitches(unittest.TestCase):
         cfg = settings.reset("bpmkey_key")
         self.assertEqual((cfg["bpm_auto_drops"], cfg["key_auto_drops"]), (False, True))
         self.assertNotIn("bpmkey_auto_drops", settings._read_local())
+
+
+class DefaultColumns(unittest.TestCase):
+    """Vorgabe der Spalten: Cover, Interpret und Titel vor den Messwerten."""
+    def visible(self, ident):
+        view = settings._default_fixed_view(ident)
+        return [k for k in view["order"] if k not in view["hidden"]]
+
+    def test_title_comes_before_measurements(self):
+        self.assertEqual(self.visible(settings.STD_EDIT_VIEW)[:6], ["v", "po", "cv", "a", "t", "co"])
+        self.assertEqual(self.visible(settings.STD_PLAYER_VIEW)[:5], ["v", "po", "cv", "ta", "co"])
+        for ident in (settings.STD_EDIT_VIEW, settings.STD_PLAYER_VIEW):
+            self.assertEqual(sorted(settings._default_fixed_view(ident)["order"]), sorted(settings._ALL_COLUMNS))
+
+    def test_client_uses_the_same_order(self):
+        text = (config.bundle_dir() / "app" / "webui" / "app.js").read_text(encoding="utf-8")
+        lead = ", ".join(f'"{k}"' for k in settings._LEAD_COLUMNS)
+        self.assertIn(f"const LEAD_COLUMNS = [{lead}];", text)
+
+    def test_same_columns_as_the_client(self):
+        text = (config.bundle_dir() / "app" / "webui" / "app.js").read_text(encoding="utf-8")
+        block = text.split("const OPTIONAL_COLUMNS = [", 1)[1].split("\n];", 1)[0]
+        self.assertEqual(re.findall(r'\{key: "(\w+)"', block), settings._ALL_COLUMNS)
+        for ident in (settings.STD_EDIT_VIEW, settings.STD_PLAYER_VIEW, settings.STD_DROP_VIEW):
+            self.assertNotIn("pu", self.visible(ident))
+
+    def test_saved_views_stay(self):
+        saved = {"id": settings.STD_EDIT_VIEW, "order": ["co", "v", "t"], "hidden": [], "widths": {}}
+        self.assertEqual(settings._with_fixed_views([saved])[0]["order"], ["co", "v", "t"])
 
 
 class SettingGroups(unittest.TestCase):

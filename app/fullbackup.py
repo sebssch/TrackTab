@@ -5,10 +5,12 @@ einen anderen Mac (Einlesen: migrate.py).
 
     <Sicherungsordner>/TrackTab-Backup/<Name des Macs>/
       2026-12-26-1130/   TrackTab.zip  Rekordbox.zip  manifest.json
-      Musik/             Kopie der Musikordner, eine fuer alle Staende
-      Musik-Archiv/      ersetzte und geloeschte Dateien, 30 Tage
-      musik.json         welcher Musikordner in welchem Unterordner liegt
+      Files/             Kopie der Musikordner, eine fuer alle Staende
+      Files-Archive/     in der Bibliothek geloeschte Dateien, 30 Tage
+      music.json         welcher Musikordner in welchem Unterordner liegt
+      copied.json        Groesse und Zeit der Quelle je kopierter Datei (_Ledger)
       mac.json           Kennung des Macs, dem dieser Ordner gehoert
+      README.txt         erklaert diesen Aufbau
 
 Kommt zu den lokalen Sicherungen (backup.py, backup/rekordbox/) dazu und ruehrt
 sie nicht an.
@@ -17,7 +19,7 @@ Regelmaessige Backups laufen nach Plaenen (fullbackup_plans: Ordner, Umfang, Rhy
 Anzahl), jeder mit eigenem Ordner und eigenem Merkzettel. for_plan() legt die Werte eines
 Plans als fullbackup_folder, fullbackup_keep usw. in cfg ab; alles ab run() kennt nur
 diesen einen Plan. Ein einmaliges Backup (run_once()) entsteht immer neu in einem
-eigenen Ordner "TrackTab-Backup einmalig <Zeit>" und beruehrt keinen Plan.
+eigenen Ordner "TrackTab-Backup one-time <Zeit>" und beruehrt keinen Plan.
 
 Regeln:
   - Ein Stand entsteht unter vorlaeufigem Namen, wird zurueckgelesen und erst dann
@@ -26,8 +28,9 @@ Regeln:
   - Immer nur ein Lauf, auch ueber Prozesse hinweg (App und Terminal, _run_lock()).
   - Der Sicherungsordner selbst wird nie angelegt: fehlt die Platte, entstuende
     sonst ein Ordner unter /Volumes auf der internen (target_status()).
-  - Musikdateien werden nur gelesen. In der Kopie wird nichts ueberschrieben oder
-    geloescht, sondern ins Archiv verschoben (_sync_music()).
+  - Musikdateien werden nur gelesen. In die Kopie kommt nur Neues, Geaendertes wird
+    ueberschrieben, sobald die neue Fassung fertig daneben liegt; Geloeschtes geht ins
+    Archiv (_sync_music()).
   - Fehlen in der Quelle auf einmal viele Dateien, stoppt die Musiksicherung und
     fragt nach, statt die Kopie leer zu raeumen (db.mass_loss()).
 """
@@ -65,20 +68,25 @@ from . import media
 from . import rblibrary
 from . import rekordbox
 
-FORMAT = 1
+FORMAT = 2                             # 2 = englische Namen; TrackTab 2.6.0 faende die Musik darin nicht
 ROOT_NAME = "TrackTab-Backup"
-MUSIC_DIR = "Musik"
-ARCHIVE_DIR = "Musik-Archiv"
+MUSIC_DIR = "Files"
+ARCHIVE_DIR = "Files-Archive"
 EXTRA_DIR = "_Rekordbox"               # Rekordbox-Tracks ausserhalb der Musikordner
 MANIFEST = "manifest.json"
-MUSIC_INDEX = "musik.json"
+MUSIC_INDEX = "music.json"
+LEDGER = "copied.json"
+README = "README.txt"
+# Namen bis 2.6.0: gelesen werden sie weiter, das naechste Backup mit Musik benennt sie um.
+_OLD_NAMES = {MUSIC_DIR: "Musik", ARCHIVE_DIR: "Musik-Archiv", MUSIC_INDEX: "musik.json"}
 OWNER = "mac.json"                     # welchem Mac der Ordner gehoert
 TRACKTAB_ZIP = "TrackTab.zip"
 REKORDBOX_ZIP = "Rekordbox.zip"
 
-ONCE_NAME = "TrackTab-Backup einmalig"
-_UNFINISHED = " (unfertig)"
-_INCOMPLETE = " (unvollständig)"
+ONCE_NAME = "TrackTab-Backup one-time"
+_UNFINISHED = " (unfinished)"
+_INCOMPLETE = " (incomplete)"
+_OLD_UNFINISHED = "TrackTab-Backup einmalig * (unfertig)"
 # weekday: 0 = Montag, -1 = egal; time: "HH:MM" = fruehestens ab dann, "" = egal.
 PLAN_DEFAULTS = {"name": "", "folder": "", "interval": "weekly", "weekday": -1, "time": "", "keep": 3,
                  "rekordbox": True, "music": False, "training": False}
@@ -86,8 +94,10 @@ _PARTS = ("rekordbox", "music", "training")
 ARCHIVE_DAYS = 30
 
 _SET_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{4}(-\d+)?$")
-_TMP_PREFIX = ".unfertig-"
-_PART_SUFFIX = ".tracktab-teil"
+_TMP_PREFIX = ".unfinished-"
+_PART_SUFFIX = ".tracktab-part"
+_PART_SUFFIXES = (_PART_SUFFIX, ".tracktab-teil")       # das zweite bis 2.6.0
+_HISTORY_MAX = 30                      # so viele Laeufe je Plan bleiben im Verlauf
 _SKIP_NAMES = {".DS_Store", ".localized", ".Spotlight-V100", ".Trashes", ".fseventsd"}
 _RESERVE = 500 * 1024 * 1024           # so viel bleibt auf dem Ziel immer frei
 _FAT_LIMIT = 4 * 1024 ** 3 - 1
@@ -458,7 +468,7 @@ def machine_dir(cfg: dict, create: bool = False) -> Path:
     if own and root.is_dir():
         unreadable = None
         for folder in sorted(root.iterdir()):
-            if not folder.is_dir():
+            if folder.is_symlink() or not folder.is_dir():
                 continue
             try:
                 if _read_owner(folder) == own:
@@ -718,15 +728,34 @@ def _rekordbox_zip(work: Path, tick, cancelled) -> tuple[dict, dict]:
 
 def inner_name(name) -> bool:
     """Ist das ein Unterordner, der nicht aus seinem Ordner herausfuehrt? Die Namen in
-    musik.json und manifest.json sind nur Text von der Sicherungsplatte."""
+    music.json und manifest.json sind nur Text von der Sicherungsplatte."""
     return isinstance(name, str) and "\0" not in name and \
         all(part not in ("", ".", "..") for part in name.split("/"))
 
 
+def _present(machine: Path, name: str) -> Path:
+    """machine/name, bei einem Backup bis 2.6.0 unter dem alten Namen."""
+    old = machine / _OLD_NAMES[name]
+    return old if not (machine / name).exists() and old.exists() else machine / name
+
+
+def music_dir(machine: Path) -> Path:
+    """Ordner mit der Musikkopie, auch in einem Backup bis 2.6.0."""
+    return _present(machine, MUSIC_DIR)
+
+
+def _adopt_names(machine: Path) -> None:
+    """Backup bis 2.6.0 auf die heutigen Namen umbenennen, statt alles neu zu kopieren.
+    Gibt es beide, bleibt das Alte liegen."""
+    for new, old in _OLD_NAMES.items():
+        if os.path.lexists(machine / old) and not os.path.lexists(machine / new):
+            os.replace(machine / old, machine / new)
+
+
 def load_music_index(machine: Path) -> dict:
-    """musik.json; Unterordner, die aus der Musikkopie herauszeigen, fallen weg."""
+    """music.json; Unterordner, die aus der Musikkopie herauszeigen, fallen weg."""
     try:
-        data = json.loads((machine / MUSIC_INDEX).read_text("utf-8"))
+        data = json.loads(_present(machine, MUSIC_INDEX).read_text("utf-8"))
         if not isinstance(data, dict):
             return {}
         if "roots" in data:
@@ -751,7 +780,7 @@ def _music_dirs(roots: list[str], known: dict[str, str]) -> dict[str, str]:
     for root in roots:
         if root in out or root in covered:
             continue
-        name = base = os.path.basename(root) or "Musik"
+        name = base = os.path.basename(root) or "Music"
         n = 1
         while name.casefold() in taken:
             n += 1
@@ -763,7 +792,7 @@ def _music_dirs(roots: list[str], known: dict[str, str]) -> dict[str, str]:
     return out
 
 
-def _move_copies(machine: Path, index: dict, dirs: dict[str, str]) -> dict:
+def _move_copies(machine: Path, index: dict, dirs: dict[str, str], ledger: _Ledger) -> dict:
     """Kommt ein uebergeordneter Musikordner dazu, liegt die Kopie des inneren an anderer
     Stelle ("Techno" -> "Music/Techno"). Die vorhandene dorthin umbenennen, statt alles neu
     zu kopieren und die alte liegen zu lassen. Liefert den Index mit den neuen Orten."""
@@ -780,6 +809,7 @@ def _move_copies(machine: Path, index: dict, dirs: dict[str, str]) -> dict:
                 continue
             (target / new).parent.mkdir(parents=True, exist_ok=True)
             os.replace(target / old, target / new)
+            ledger.move(old, new)
         known[root] = new
     if known == (index.get("roots") or {}):
         return index
@@ -815,7 +845,7 @@ def _listing(base: Path, copy: bool = False,
     out: dict[str, tuple[Path, int, float, Path]] = {}
     twins = []
     for path in _walk(base, errors):
-        if copy and path.name.endswith(_PART_SUFFIX):
+        if copy and path.name.endswith(_PART_SUFFIXES):
             path.unlink(missing_ok=True)
             continue
         try:
@@ -838,12 +868,111 @@ def _listing(base: Path, copy: bool = False,
     return out
 
 
-def _unchanged(src: tuple, dst: tuple | None) -> bool:
+def _same_time(a: float, b: float) -> bool:
     # exFAT und FAT runden die Zeit auf 2 s; volle Stunden Abstand macht FAT bei Sommerzeit.
+    gap = abs(a - b)
+    return gap <= 2.0 or abs(gap - 3600) <= 2.0
+
+
+def _unchanged(src: tuple, dst: tuple | None, noted: tuple | None = None) -> bool:
+    """Liegt diese Datei schon so im Backup? noted = (Groesse, mtime) der Quelle beim letzten
+    Kopieren. Die Zeit der Kopie allein reicht nicht: manche Netzlaufwerke behalten sie nicht,
+    dann galt jede Datei als geaendert und die ganze Musik wurde neu kopiert."""
     if dst is None or src[1] != dst[1]:
         return False
-    gap = abs(src[2] - dst[2])
-    return gap <= 2.0 or abs(gap - 3600) <= 2.0
+    if noted:                                           # genau, ohne die 2 s Spielraum; im Zweifel entscheidet der Inhalt
+        gap = abs(src[2] - noted[1])
+        return noted[0] == src[1] and (gap < 0.001 or abs(gap - 3600) < 0.001)
+    return _same_time(src[2], dst[2])
+
+
+class _Ledger:
+    """copied.json: Groesse und mtime der Quelle je Datei in der Musikkopie. Eingetragen wird
+    nur, was sicher dort liegt; fehlt ein Eintrag, entscheidet der Inhalt (_same_content())."""
+    EVERY_S = 60.0
+
+    def __init__(self, machine: Path) -> None:
+        self.path, self.saved, self.dirty = machine / LEDGER, time.monotonic(), False
+        self.files: dict[str, tuple[int, float]] = {}
+        try:
+            data = json.loads(self.path.read_text("utf-8"))
+            self.files = {str(k): (int(v[0]), float(v[1])) for k, v in data["files"].items()}
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+            errlog.quiet("fullbackup.ledger", exc)
+
+    def note(self, key: str, size: int, mtime: float) -> None:
+        if self.files.get(key) != (size, mtime):
+            self.files[key], self.dirty = (size, mtime), True
+
+    def drop(self, key: str) -> None:
+        if self.files.pop(key, None) is not None:
+            self.dirty = True
+
+    def move(self, old: str, new: str) -> None:
+        a, b = (db_mod.path_norm_key(n) + "/" for n in (old, new))
+        self.files = {b + k[len(a):] if k.startswith(a) else k: v for k, v in self.files.items()}
+        self.dirty = True
+
+    def save(self, force: bool = False) -> None:
+        """Hoechstens einmal je Minute: nach einem Absturz muss bekannt sein, was schon da ist."""
+        if not self.dirty or (not force and time.monotonic() - self.saved < self.EVERY_S):
+            return
+        cfgmod.flush_volume(self.path.parent)           # erst die Kopien sicher, dann der Vermerk
+        cfgmod.atomic_write_text(self.path, json.dumps({"format": FORMAT, "files": self.files}, ensure_ascii=False))
+        self.saved, self.dirty = time.monotonic(), False
+
+
+class _Proof:
+    """Kopien ohne Vermerk (Backup bis 2.6.0): Wurde die Quelle seit dem Beginn des letzten
+    vollstaendigen Backups nicht angefasst, ist die gleich grosse Kopie aktuell. Dafuer zaehlt
+    ctime: anders als mtime setzt sie kein Programm zurueck. FAT und exFAT fuehren sie nicht,
+    dort entscheidet der Inhalt."""
+
+    def __init__(self, machine: Path) -> None:
+        self.since: dict[str, float] = {}
+        self.reliable: dict[int, bool] = {}
+        for item in list_sets(machine):                 # juengster zuerst
+            music = item["parts"].get("music") or {}
+            if item["complete"] and music.get("ok"):
+                for name in music.get("dirs") or {}:
+                    self.since.setdefault(name, float(item["created"] or 0))
+
+    def holds(self, name: str, path: Path) -> bool:
+        since = self.since.get(name)
+        if not since:
+            return False
+        try:
+            st = path.stat()
+        except OSError:
+            return False
+        if max(st.st_ctime, st.st_mtime) >= since:
+            return False
+        if st.st_dev not in self.reliable:
+            self.reliable[st.st_dev] = volume_info(str(path))["fs"] in ("apfs", "hfs")
+        return self.reliable[st.st_dev]
+
+
+def _same_content(src: Path, dst: Path, cancelled) -> tuple[int, float] | None:
+    """(Groesse, mtime) der Quelle, wenn die Kopie denselben Inhalt hat, sonst None."""
+    try:
+        before = src.stat()
+        with open(src, "rb") as a, open(dst, "rb") as b:
+            _uncached(b)
+            while True:
+                if cancelled():
+                    raise Cancelled
+                one, two = a.read(_CHUNK), b.read(_CHUNK)
+                if one != two:
+                    return None
+                if not one:
+                    break
+        after = src.stat()
+    except OSError:
+        return None                                     # das Kopieren meldet den Grund
+    same = (before.st_size, before.st_mtime) == (after.st_size, after.st_mtime)
+    return (after.st_size, after.st_mtime) if same else None
 
 
 def _to_archive(machine: Path, path: Path) -> None:
@@ -857,12 +986,14 @@ def _to_archive(machine: Path, path: Path) -> None:
     os.replace(path, goal)
 
 
-def _copy(src: Path, dst: Path, make_room=None) -> None:
-    """Kopie unter vorlaeufigem Namen, Groesse geprueft, dann an ihren Platz.
-    make_room() raeumt den bisherigen Stand weg, erst wenn die neue Kopie fertig ist."""
+def _copy(src: Path, dst: Path) -> tuple[int, float]:
+    """Kopie unter vorlaeufigem Namen, Groesse geprueft, dann an ihren Platz. Eine aeltere
+    Fassung wird in einem Schritt ersetzt, bis dahin bleibt sie heil.
+    Liefert (Groesse, mtime) der Quelle, wie sie kopiert wurde."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     # Fester kurzer Name: der eigene samt Endung kann die 255 Bytes je Name ueberschreiten.
     tmp = dst.with_name(f".{hashlib.sha1(dst.name.encode('utf-8', 'surrogateescape')).hexdigest()[:20]}{_PART_SUFFIX}")
+    tmp.unlink(missing_ok=True)                          # auch ein Verweis: copyfile() schriebe in sein Ziel
     try:
         for _attempt in range(3):
             before = src.stat()
@@ -875,9 +1006,8 @@ def _copy(src: Path, dst: Path, make_room=None) -> None:
         else:
             raise OSError(errno.EAGAIN, "Datei ändert sich laufend", str(src))
         os.utime(tmp, (after.st_atime, after.st_mtime))
-        if make_room:
-            make_room()
         os.replace(tmp, dst)
+        return after.st_size, after.st_mtime
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -892,10 +1022,28 @@ def _target_alive(folder: Path) -> bool:
         return False
 
 
+def _room_needed(todo: list[tuple]) -> int:
+    """Platz fuer die offenen Dateien: neue ganz, vorhandene nur mit ihrem Zuwachs (viele
+    werden nur verglichen), dazu die groesste Zwischendatei beim Ersetzen."""
+    room = largest = 0
+    for _src, _dst, size, old, _key in todo:
+        if old is None:
+            room += size
+            continue
+        largest = max(largest, size)
+        try:
+            room += max(0, size - old.stat().st_size)
+        except OSError:
+            room += size
+    return room + largest
+
+
 def _sync_music(cfg: dict, machine: Path, lib: dict | None, fs: str, progress, cancelled,
                 allow_missing: bool) -> dict:
-    """Musikordner nach Musik/ spiegeln: nur Neues und Geaendertes kopieren."""
+    """Musikordner nach Files/ spiegeln: nur Neues und Geaendertes kopieren."""
     roots = library_roots(cfg)
+    _adopt_names(machine)
+    ledger, proof = _Ledger(machine), _Proof(machine)
     index = load_music_index(machine)
     dirs = _music_dirs(roots, index.get("roots") or {})
     covered = covered_roots(roots)
@@ -907,17 +1055,30 @@ def _sync_music(cfg: dict, machine: Path, lib: dict | None, fs: str, progress, c
         raise BackupError("source_missing", f"Musikordner nicht erreichbar: {', '.join(dead)}",
                           folders=dead)
     _require_inside(cfg, machine, {*(index.get("roots") or {}).values(), *dirs.values(), EXTRA_DIR})
-    index = _move_copies(machine, index, dirs)
-    todo: list[tuple[Path, Path, int, Path | None]] = []
-    gone: list[Path] = []
+    index = _move_copies(machine, index, dirs, ledger)
+    todo: list[tuple[Path, Path, int, Path | None, str]] = []
+    gone: list[tuple[Path, str]] = []
     # dirs: {Unterordner: [Dateien, Bytes]}, damit verify() nur zaehlt, was zu diesem Stand gehoert.
-    stats = {"files": 0, "bytes": 0, "copied": 0, "archived": 0, "failed": [], "dirs": {}}
+    stats = {"files": 0, "bytes": 0, "copied": 0, "replaced": 0, "kept": 0, "archived": 0, "failed": [], "dirs": {}}
 
     def plan(source: dict, name: str, unread: set[str]) -> None:
         """unread: Schluessel von Dateien und Ordnern, die da sind oder sein koennten, sich
         aber nicht lesen lassen. Ihre Kopien bleiben liegen."""
         base = target / name
-        there = _listing(base, copy=True) if base.is_dir() else {}
+        there: dict = {}
+        broken: list[OSError] = []
+        fresh = False                                   # noch gar keine Kopie: nichts nachzusehen
+        try:
+            os.stat(base)                               # nicht is_dir(): das hiesse bei einem Lesefehler "leer"
+            there = _listing(base, copy=True, errors=broken)
+        except FileNotFoundError:
+            fresh = True
+        if broken:
+            # Was sich nicht auflisten laesst, gaelte sonst als neu und wuerde alles noch einmal kopiert.
+            where = str(broken[0].filename or base)
+            raise BackupError("copy_unreadable", f"Die vorhandene Musikkopie lässt sich nicht lesen: {where}",
+                              folder=where)
+        mark = db_mod.path_norm_key(name) + "/"
         lost = [there[k][0] for k in there if k not in source and
                 not any(u in ("", k) or k.startswith(u + "/") for u in unread)]
         # Auch was nur liegen bleibt (Platte nicht da), gehoert zu diesem Stand.
@@ -928,16 +1089,39 @@ def _sync_music(cfg: dict, machine: Path, lib: dict | None, fs: str, progress, c
         if db_mod.mass_loss(len(lost), len(there)) and not allow_missing:
             raise BackupError("mass_missing", f"In der Quelle fehlen {len(lost)} von {len(there)} "
                               "Dateien, die im Backup liegen.", missing=len(lost), total=len(there))
-        gone.extend(lost)
+        gone.extend((path, mark + db_mod.path_norm_key(path.relative_to(base).as_posix())) for path in lost)
         for key, src in source.items():
             if cancelled():
                 raise Cancelled
             stats["files"] += 1
             stats["bytes"] += src[1]
             dst = there.get(key)
-            if not _unchanged(src, dst):
-                goal = dst[0] if dst else base / src[3]
-                todo.append((src[0], goal, src[1], dst[0] if dst else None))
+            noted = ledger.files.get(mark + key)
+            if _unchanged(src, dst, noted) or (dst and not noted and src[1] == dst[1] and proof.holds(name, src[0])):
+                ledger.note(mark + key, src[1], src[2])
+                stats["kept"] += 1
+                continue
+            goal = dst[0] if dst else base / src[3]
+            if dst is None and not fresh:
+                # Nachsehen statt der Liste zu glauben: ein Netzlaufwerk kann sie gekuerzt liefern,
+                # ohne einen Fehler zu melden, und alles darin gaelte als neu.
+                try:
+                    st = os.stat(goal)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    # Nur dieser Name geht nicht (zu lang fuers Ziel, Datei statt Ordner): melden, weiter.
+                    if not _target_alive(machine):
+                        raise
+                    stats["failed"].append({"path": str(src[0]), "error": str(exc)})
+                    continue
+                else:
+                    dst = (goal, st.st_size, st.st_mtime, src[3])
+                    if _unchanged(src, dst, noted) or (not noted and src[1] == dst[1] and proof.holds(name, src[0])):
+                        ledger.note(mark + key, src[1], src[2])
+                        stats["kept"] += 1
+                        continue
+            todo.append((src[0], goal, src[1], goal if dst else None, mark + key))
 
     for root in roots:
         if root in covered:
@@ -956,6 +1140,11 @@ def _sync_music(cfg: dict, machine: Path, lib: dict | None, fs: str, progress, c
             path = track["path"]
             if path.startswith("/") and not any(_inside_fast(path, r) for r in roots):
                 rel = path.lstrip("/")
+                if not inner_name(rel):                 # ".." im Pfad fuehrte aus der Kopie hinaus
+                    path = os.path.normpath(path)
+                    rel = path.lstrip("/")
+                    if not inner_name(rel) or any(_inside_fast(path, r) for r in roots):
+                        continue
                 try:
                     st = os.stat(path)
                 except OSError as exc:
@@ -975,12 +1164,13 @@ def _sync_music(cfg: dict, machine: Path, lib: dict | None, fs: str, progress, c
         if extra:
             plan(extra, EXTRA_DIR, unread)
 
-    need = sum(size for _s, _d, size, _o in todo)
+    need = sum(size for _s, _d, size, _o, _k in todo)   # fuer den Fortschritt
+    room = _room_needed(todo) + _RESERVE
     free = shutil.disk_usage(machine).free
-    if need + _RESERVE > free:
+    if room > free:
         raise BackupError("space", "Auf dem Ziel ist zu wenig Platz für die Musik.",
-                          need=need + _RESERVE, free=free)
-    too_big = [str(s) for s, _d, size, _o in todo if fs == "msdos" and size > _FAT_LIMIT]
+                          need=room, free=free)
+    too_big = [str(s) for s, _d, size, _o, _k in todo if fs == "msdos" and size > _FAT_LIMIT]
     if too_big:
         raise BackupError("fat_limit", "Das Laufwerk (FAT32) fasst höchstens 4 GB je Datei.",
                           files=too_big[:20])
@@ -989,27 +1179,48 @@ def _sync_music(cfg: dict, machine: Path, lib: dict | None, fs: str, progress, c
     cfgmod.atomic_write_text(machine / MUSIC_INDEX, json.dumps(
         {**index, "format": FORMAT, "roots": {**(index.get("roots") or {}), **dirs}},
         ensure_ascii=False, indent=1))
+    # Ein Verweis tiefer in der Kopie fuehrte das Schreiben aus dem Backup hinaus.
+    for folder in {dst.parent for _s, dst, _z, _o, _k in todo}:
+        if not _inside(str(folder), str(target)):
+            raise BackupError("outside", f"„{folder}“ verweist auf einen Ordner außerhalb des Backups. "
+                              "Bitte den Verweis entfernen.", folder=str(folder))
     done = 0
-    progress("music", 0, need, (0, len(todo)))
-    for n, (src, dst, size, old) in enumerate(todo, 1):
-        if cancelled():
-            raise Cancelled
+    progress("music", 0, need, (0, len(todo), stats["kept"]))
+    try:
+        for n, (src, dst, size, old, key) in enumerate(todo, 1):
+            if cancelled():
+                raise Cancelled
+            try:
+                same = _same_content(src, old, cancelled) if old is not None and old.stat().st_size == size else None
+                if same:                                # nur die Zeit ist anders: nichts kopieren
+                    ledger.note(key, *same)
+                    stats["kept"] += 1
+                else:
+                    ledger.note(key, *_copy(src, dst))
+                    stats["copied"] += 1
+                    stats["replaced"] += old is not None
+            except OSError as exc:
+                # Ziel weg oder voll: abbrechen. Eine einzelne unlesbare Datei: melden, weiter.
+                if exc.errno in (errno.ENOSPC, errno.EROFS) or not _target_alive(machine):
+                    raise
+                stats["failed"].append({"path": str(src), "error": str(exc)})
+            ledger.save()
+            done += size
+            progress("music", done, need, (n, len(todo), stats["kept"]))
+        for path, key in gone:
+            if cancelled():
+                raise Cancelled
+            _to_archive(machine, path)
+            ledger.drop(key)
+            stats["archived"] += 1
+        ledger.save(force=True)
+    except BaseException:
+        # Abgebrochen: festhalten, was schon kopiert ist. Der eigentliche Grund geht vor.
         try:
-            _copy(src, dst, (lambda old=old: _to_archive(machine, old)) if old is not None else None)
-            stats["copied"] += 1
-            stats["archived"] += old is not None
+            ledger.save(force=True)
         except OSError as exc:
-            # Ziel weg oder voll: abbrechen. Eine einzelne unlesbare Datei: melden, weiter.
-            if exc.errno in (errno.ENOSPC, errno.EROFS) or not _target_alive(machine):
-                raise
-            stats["failed"].append({"path": str(src), "error": str(exc)})
-        done += size
-        progress("music", done, need, (n, len(todo)))
-    for path in gone:
-        if cancelled():
-            raise Cancelled
-        _to_archive(machine, path)
-        stats["archived"] += 1
+            errlog.quiet("fullbackup.ledger", exc)
+        raise
     _drop_empty(target)
     cfgmod.flush_volume(machine)                        # erst sicher, dann Altes loeschen
     _prune_archive(machine)
@@ -1041,13 +1252,46 @@ def _prune_archive(machine: Path) -> None:
 
 # ── Staende ───────────────────────────────────────────────────────────────
 
+_MANIFEST_MAX = 16 << 20
+
+
+def _clean_manifest(data) -> dict | None:
+    """Angaben in der erwarteten Art. Das Manifest ist nur Text von der Backup-Platte: ein
+    beschaedigtes darf weder die Liste der Backups noch das naechste Backup aufhalten."""
+    if not isinstance(data, dict) or not data.get("format"):
+        return None
+
+    def number(value) -> float:
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 1e11
+        return value if ok else 0                       # auch NaN und Infinity
+
+    def table(value) -> dict:
+        return value if isinstance(value, dict) else {}
+
+    parts = {}
+    for name, part in table(data.get("parts")).items():
+        if isinstance(part, dict):
+            dirs = {k: v for k, v in table(part.get("dirs")).items()
+                    if isinstance(v, list) and len(v) == 2 and all(isinstance(n, int) for n in v)}
+            parts[name] = {**part, **({"dirs": dirs} if "dirs" in part else {})}
+    library = data.get("library")
+    return {**data, "format": int(number(data["format"])) or FORMAT + 1, "created": number(data.get("created")),
+            "parts": parts, "home": data["home"] if isinstance(data.get("home"), str) else "",
+            "versions": {k: str(v or "") for k, v in table(data.get("versions")).items()},
+            "library": [e for e in library if isinstance(e, dict) and isinstance(e.get("path"), str)]
+            if isinstance(library, list) else []}
+
+
 def read_manifest(folder: Path) -> dict | None:
+    path = folder / MANIFEST
     try:
-        data = json.loads((folder / MANIFEST).read_text("utf-8"))
-        return data if isinstance(data, dict) and data.get("format") else None
+        st = path.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _MANIFEST_MAX:
+            raise ValueError(f"{path} ist keine gültige Beschreibung")
+        return _clean_manifest(json.loads(path.read_text("utf-8")))
     except (FileNotFoundError, NotADirectoryError):
         return None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         errlog.quiet("fullbackup.read_manifest", exc)
         return None
 
@@ -1077,15 +1321,16 @@ def _last_complete(machine: Path) -> dict:
     return {"last_ok": item["created"] if item else None, "last_name": item["name"] if item else None}
 
 
-def _prune_sets(machine: Path, keep: int) -> list[str]:
-    """Behaelt die juengsten 'keep' vollstaendigen Staende. Unvollstaendige, die juenger
+def _prune_sets(machine: Path, keep: int, protect: str = "") -> list[str]:
+    """Behaelt die juengsten 'keep' vollstaendigen Staende. protect = Name des eben
+    geschriebenen: bei falsch gestellter Uhr gilt er sonst als der aelteste. Unvollstaendige, die juenger
     sind als der letzte vollstaendige, bleiben ebenfalls bis 'keep'; darueber hinaus nur,
     solange ein Teil von ihnen in keinem neueren Stand steckt. Geloescht werden nur die
     eigenen drei Dateien; liegt sonst etwas im Ordner, bleibt er stehen."""
     keep = max(1, keep)
     sets = list_sets(machine)
     complete = [s for s in sets if s["complete"]]
-    stay = {s["name"] for s in complete[:keep]}
+    stay = {protect, *(s["name"] for s in complete[:keep])}
     newer: set[str] = set()                             # Teile, die ein neuerer Stand hat
     partial = 0
     for item in sets:
@@ -1126,7 +1371,7 @@ def delete_set(cfg: dict, name: str) -> None:
         machine = machine_dir(cfg)
         item = next((s for s in list_sets(machine) if s["name"] == name), None)
         if item is None:
-            raise BackupError("no_backup", "Diesen Stand gibt es nicht mehr.")
+            raise BackupError("no_set", "Diesen Stand gibt es nicht mehr.")
         _remove_set(Path(item["path"]))
         state = load_state(cfg)
         values: dict = {}
@@ -1142,8 +1387,39 @@ def delete_set(cfg: dict, name: str) -> None:
 
 def _drop_leftovers(machine: Path) -> None:
     """Halbfertiges aus einem abgebrochenen Lauf."""
-    for path in machine.glob(f"{_TMP_PREFIX}*"):
-        shutil.rmtree(path, ignore_errors=True)
+    for prefix in (_TMP_PREFIX, ".unfertig-"):           # das zweite bis 2.6.0
+        for path in machine.glob(f"{prefix}*"):
+            shutil.rmtree(path, ignore_errors=True)
+
+
+_README = """TrackTab backup / TrackTab-Backup
+
+2026-12-31-1900/   One folder per backup: TrackTab.zip, Rekordbox.zip, manifest.json
+                   Ein Ordner je Backup
+Files/             Your audio files, stored once and shared by all backups.
+                   Copied from your music folders (TrackTab, Music.app, Rekordbox).
+                   Deine Musikdateien, nur einmal abgelegt und von allen Backups genutzt.
+                   Kopiert aus deinen Musikordnern (TrackTab, Music.app, Rekordbox).
+Files/_Rekordbox/  Only tracks in Rekordbox that are outside your music folders
+                   Nur Tracks aus Rekordbox, die außerhalb deiner Musikordner liegen
+Files-Archive/     Files deleted from your library, kept for 30 days
+                   In der Bibliothek gelöschte Dateien, 30 Tage lang
+music.json         Which music folder is stored where / Welcher Musikordner wo liegt
+copied.json        What has already been copied / Was schon kopiert ist
+mac.json           The Mac this folder belongs to / Zu welchem Mac der Ordner gehört
+
+Please do not rename or delete anything here by hand.
+Bitte hier nichts von Hand umbenennen oder löschen.
+"""
+
+
+def _write_readme(machine: Path) -> None:
+    path = machine / README
+    try:
+        if not path.is_file() or path.read_text("utf-8") != _README:
+            cfgmod.atomic_write_text(path, _README)
+    except (OSError, ValueError) as exc:                 # nur eine Erklaerung, kein Grund zum Abbruch
+        errlog.quiet("fullbackup.readme", exc)
 
 
 def options(cfg: dict, given: dict | None = None) -> dict:
@@ -1200,11 +1476,72 @@ def run(cfg: dict, opts: dict, progress=None, cancelled=None) -> dict:
     """_run() unter der Sperre _run_lock(). "running" im Merkzettel ueberlebt einen Absturz,
     daran erkennt der naechste Start den abgerissenen Lauf (note_interrupted())."""
     with _run_lock(cfg):
-        update_state(cfg, running=time.time())
+        entry = {"ts": time.time(), "result": "failed"}
+        update_state(cfg, running=entry["ts"])
         try:
-            return _run(cfg, opts, progress, cancelled)
+            manifest = _run(cfg, opts, progress, cancelled)
+            entry.update(_outcome(manifest))
+            return manifest
+        except (Cancelled, KeyboardInterrupt):
+            entry["result"] = "cancelled"
+            raise
+        except BackupError as exc:
+            entry.update(code=exc.code, message=str(exc), info=exc.info)
+            raise
+        except Exception as exc:                         # noqa: BLE001
+            entry["message"] = str(exc) or type(exc).__name__
+            raise
         finally:
-            update_state(cfg, running=None)
+            entry["secs"] = round(time.time() - entry["ts"])
+            update_state(cfg, running=None, history=_with_entry(cfg, entry))
+
+
+def _outcome(manifest: dict) -> dict:
+    """Eintrag im Verlauf zu einem Lauf, der einen Stand hinterlassen hat."""
+    parts = manifest["parts"]
+    out = {"name": manifest["name"], "result": "complete"}
+    music = parts.get("music") or {}
+    if "copied" in music:
+        out.update(copied=music["copied"], kept=music["kept"])
+    bad = next((p for p in parts.values() if not p.get("ok")), None)
+    if bad:
+        out.update(result="cancelled" if bad.get("code") == "cancelled" else "partial",
+                   code=bad.get("code") or "", message=bad.get("error") or "", info=bad.get("info") or {})
+    return out
+
+
+def _with_entry(cfg: dict, entry: dict) -> list[dict]:
+    """Verlauf des Plans samt neuem Eintrag, juengster zuerst. Scheitert der stuendliche
+    Versuch immer am selben Grund, bleibt es bei einem Eintrag (times)."""
+    old = [e for e in load_state(cfg).get("history") or [] if isinstance(e, dict)]
+    if entry["result"] == "failed" and old and (old[0].get("result"), old[0].get("code"), old[0].get("message")) \
+            == ("failed", entry.get("code"), entry.get("message")):
+        entry = {**entry, "times": int(old[0].get("times") or 1) + 1}
+        old = old[1:]
+    return [entry, *old][:_HISTORY_MAX]
+
+
+def acknowledge(cfg: dict) -> None:
+    """Der Nutzer hat den letzten Fehler des Plans mit OK bestaetigt. Im Verlauf bleibt er."""
+    with _STATE_LOCK:
+        error = load_state(cfg).get("last_error")
+        if error:
+            update_state(cfg, last_error={**error, "seen": True})
+
+
+# Sammelkennungen: hier sagt erst der Text, ob es dasselbe Problem ist.
+_VAGUE_CODES = {"failed", "partial", "music", "files", "", None}
+
+
+def _acknowledged(old: dict | None, new: dict) -> bool:
+    """Hat der Nutzer genau dieses Problem schon mit OK bestaetigt? Zahlen im Text (freier
+    Platz, fehlende Dateien) aendern sich bei jedem Versuch und zaehlen nicht."""
+    if not old or not old.get("seen"):
+        return False
+    codes = new.get("codes") or [new.get("code")]
+    if codes != (old.get("codes") or [old.get("code")]):
+        return False
+    return not _VAGUE_CODES.intersection(codes) or old.get("message") == new.get("message")
 
 
 def note_interrupted(cfg: dict) -> None:
@@ -1218,7 +1555,7 @@ def note_interrupted(cfg: dict) -> None:
             continue
         try:
             with _run_lock(own):
-                update_state(own, running=None, last_error={
+                update_state(own, running=None, history=_with_entry(own, {"ts": since, "result": "interrupted"}), last_error={
                     "code": "interrupted", "message": "Das Backup wurde unterbrochen.", "info": {}, "ts": since})
         except BackupError:                              # laeuft gerade im Terminal
             return
@@ -1227,17 +1564,18 @@ def note_interrupted(cfg: dict) -> None:
 def run_once(cfg: dict, folder: str, opts: dict, progress=None, cancelled=None) -> dict:
     """Einmaliges Backup: immer ein ganz neuer Ordner, auch neben den Staenden eines Plans.
     Aendert keinen Merkzettel und raeumt nichts auf ausser dem eigenen Rest eines
-    abgerissenen Laufs. Solange es laeuft, heisst der Ordner "... (unfertig)"; bricht es
-    ab, verschwindet er, fehlt nur ein Teil, bleibt er als "... (unvollständig)"."""
+    abgerissenen Laufs. Solange es laeuft, heisst der Ordner "... (unfinished)"; bricht es
+    ab, verschwindet er, fehlt nur ein Teil, bleibt er als "... (incomplete)"."""
     progress = progress or (lambda *a: None)
     cancelled = cancelled or (lambda: False)
     with _run_lock(cfg):
         cfg = _for_once(cfg, folder)
         base = _require_target(cfg)
         own = _machine_id(cfg)
-        for rest in base.glob(f"{ONCE_NAME} *{_UNFINISHED}"):
-            if owner_of(rest) == own:
-                shutil.rmtree(rest, ignore_errors=True)
+        for pattern in (f"{ONCE_NAME} *{_UNFINISHED}", _OLD_UNFINISHED):
+            for rest in base.glob(pattern):
+                if owner_of(rest) == own:
+                    shutil.rmtree(rest, ignore_errors=True)
         if opts["music"]:
             # Vorher pruefen: hier gibt es keine fruehere Kopie, alles muss Platz haben.
             progress("music_list", 0, 0)
@@ -1280,6 +1618,7 @@ def _run(cfg: dict, opts: dict, progress=None, cancelled=None, once: Path | None
     fs = _cached_volume(folder)["fs"]
     machine = once or machine_dir(cfg, create=True)
     _drop_leftovers(machine)
+    _write_readme(machine)
 
     stamp = base = time.strftime("%Y-%m-%d-%H%M")
     n = 1
@@ -1400,7 +1739,7 @@ def _run(cfg: dict, opts: dict, progress=None, cancelled=None, once: Path | None
         update_state(cfg, last_ok=time.time(), last_name=manifest["name"], last_error=None, retry_at=0,
                      last_secs=round(time.monotonic() - started))
     if machine.is_dir():
-        _prune_sets(machine, int(cfg.get("fullbackup_keep") or 3))
+        _prune_sets(machine, int(cfg.get("fullbackup_keep") or 3), manifest["name"])
     return manifest
 
 
@@ -1427,7 +1766,7 @@ def verify(folder: Path, progress=None, cancelled=None) -> dict:
         progress("verify", 0, 0)
         path = folder / (TRACKTAB_ZIP if part == "tracktab" else REKORDBOX_ZIP)
         try:
-            if _digest(path, cancelled) != info["sha256"]:
+            if _digest(path, cancelled) != info.get("sha256"):
                 problems.append({"part": part, "error": "Prüfsumme stimmt nicht"})
             else:
                 _check_zip(path, cancelled)
@@ -1449,8 +1788,8 @@ def verify(folder: Path, progress=None, cancelled=None) -> dict:
                 continue
             # Nur die Ordner dieses Stands: in der Kopie koennen aeltere danebenliegen.
             count = size = 0
-            for path in _walk(folder.parent / MUSIC_DIR / name):
-                if path.name.endswith(_PART_SUFFIX):
+            for path in _walk(music_dir(folder.parent) / name):
+                if path.name.endswith(_PART_SUFFIXES):
                     continue
                 if cancelled():
                     raise Cancelled
@@ -1536,8 +1875,15 @@ def _next(cfg: dict, since: float | None, interval: str = "") -> float | None:
 
 def _due_at(cfg: dict, state: dict) -> float | None:
     """Wie next_due(), dazu Verschobenes, Uebersprungenes und die Pause nach einem Fehler."""
-    due = _next(cfg, state.get("last_ok"))
-    return None if due is None else max(due, float(state.get("retry_at") or 0))
+    last, later, now = state.get("last_ok"), float(state.get("retry_at") or 0), time.time()
+    # Zeiten aus der Zukunft stammen von einer falsch gestellten Uhr. Ohne das hier kaeme
+    # bis dahin kein Backup mehr.
+    if last and last > now + 3600:
+        last = None
+    if later > now + 32 * 86400:                        # laenger als ein Monat wird nie verschoben
+        later = 0.0
+    due = _next(cfg, last)
+    return None if due is None else max(due, later)
 
 
 class _Pace:
@@ -1586,9 +1932,11 @@ class Job:
             if state["running"] and pace and pace.phase == state["phase"] else None
         return state
 
-    def start(self, kind: str, fn, cfg: dict, scheduled: bool = False, name: str = "") -> bool:
+    def start(self, kind: str, fn, cfg: dict, scheduled: bool = False, name: str = "",
+              by_user: bool = False) -> bool:
         """fn(progress, cancelled) im Hintergrund ausfuehren. False, wenn schon etwas laeuft.
-        name = Stand, um den es geht (Pruefen, Vergleichen), cfg = der Plan dazu."""
+        name = Stand, um den es geht (Pruefen, Vergleichen), cfg = der Plan dazu.
+        by_user = geplanter Lauf, den der Nutzer in der Nachfrage selbst gestartet hat."""
         with self._lock:
             if self.is_running():
                 return False
@@ -1596,7 +1944,8 @@ class Job:
             self._quitting = False
             self._pace = None
             self.state = {"running": True, "kind": kind, "phase": "", "done": 0, "total": 0, "files": None,
-                          "result": None, "error": None, "scheduled": scheduled, "set": name,
+                          "result": None, "error": None, "scheduled": scheduled, "by_user": by_user, "set": name,
+                          "noted": None,             # last_error gesetzt: "new" | "known" (schon bestaetigt)
                           "plan": _plan_key(cfg),
                           "seq": self.state["seq"] + 1}
             self._thread = threading.Thread(target=self._run, args=(kind, fn, cfg),
@@ -1660,7 +2009,16 @@ class Job:
                      "info": part.get("info") or {}, "name": manifest["name"]}
         # Ein Teil-Backup liegt schon als Stand da: stuendlich wiederholt, liefe die Platte voll.
         retry = _next(cfg, now, "daily") if manifest else now + _RETRY_S
-        update_state(cfg, last_error={**error, "ts": now}, retry_at=retry)
+        error = {**error, "codes": codes, "ts": now}
+        with _STATE_LOCK:
+            # Der Zeitplan versucht es stuendlich wieder: Bestaetigtes meldet sich nicht
+            # noch einmal. Wer selbst startet, will das Ergebnis immer sehen.
+            alone = self.state["scheduled"] and not self.state["by_user"]
+            known = bool(alone) and _acknowledged(load_state(cfg).get("last_error"), error)
+            if known:
+                error["seen"] = True
+            update_state(cfg, last_error=error, retry_at=retry)
+        self.state["noted"] = "known" if known else "new"
 
     def cancel(self) -> None:
         self._cancel.set()
@@ -1706,11 +2064,12 @@ def quit_blocker() -> dict | None:
     return {"kind": kind, "cancellable": True, "run": JOB.state["seq"]} if kind else None
 
 
-def start_backup(cfg: dict, given: dict | None = None, scheduled: bool = False) -> bool:
+def start_backup(cfg: dict, given: dict | None = None, scheduled: bool = False,
+                 by_user: bool = False) -> bool:
     """Backup des Plans in cfg (for_plan())."""
     opts = options(cfg, given)
     return JOB.start("backup", lambda progress, cancelled: run(cfg, opts, progress, cancelled),
-                     cfg, scheduled)
+                     cfg, scheduled, by_user=by_user)
 
 
 def start_once(cfg: dict, folder: str, given: dict) -> bool:
@@ -1756,7 +2115,7 @@ def plan_status(cfg: dict) -> dict:
             target = {**target, "state": exc.code, "folder": exc.info.get("folder") or target["folder"]}
     return {"target": target, "next_due": due, "last_secs": state.get("last_secs"),
             "due": due is not None and due <= time.time(), "last_ok": state.get("last_ok"),
-            "last_error": state.get("last_error"), "sets": sets}
+            "last_error": state.get("last_error"), "history": state.get("history") or [], "sets": sets}
 
 
 class Scheduler:

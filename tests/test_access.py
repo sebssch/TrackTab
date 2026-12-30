@@ -2,6 +2,7 @@
 import http.client
 import json
 import os
+import socket
 import stat
 import subprocess
 import sys
@@ -64,11 +65,52 @@ class Access(unittest.TestCase):
                                  capture_output=True, text=True, timeout=30)
         self.assertEqual(res.stdout.strip(), "None", res.stderr)
 
-    def test_older_version_counts_as_own(self):
-        answer = mock.MagicMock()
-        answer.__enter__.return_value.read.return_value = b'{"ok": true, "version": "2.0"}'
-        with mock.patch.object(desktop.urllib.request, "urlopen", return_value=answer):
-            self.assertEqual(desktop._existing_instance(self.port), self.port)
+    def test_instance_without_proof_gets_no_key(self):
+        # Fassung bis 2.6.0 oder ein fremdes Programm, das das Kennzeichen abgeschrieben hat.
+        for extra in ({}, {"instance": access.instance_id()}, {"instance": access.instance_id(), "proof": "x"}):
+            answer = mock.MagicMock()
+            answer.__enter__.return_value.read.return_value = json.dumps({"ok": True, **extra}).encode()
+            with self.subTest(extra), mock.patch.object(desktop.urllib.request, "urlopen", return_value=answer), \
+                    mock.patch.object(desktop, "dialog") as dialog, mock.patch.object(access, "with_key") as key:
+                with self.assertRaises(desktop.OutdatedInstance):
+                    desktop._existing_instance(self.port)
+                self.assertEqual(desktop.main(), 1)
+                self.assertEqual((dialog.call_count, key.call_count), (1, 0))
+
+    def test_proof_is_bound_to_port_and_nonce(self):
+        nonce = "a" * 32
+        got = json.loads(self.call(f"/api/ping?n={nonce}")[2])["proof"]
+        self.assertEqual(got, access.ping_proof(nonce, self.port))
+        self.assertNotIn(got, (access.ping_proof(nonce, self.port + 1), access.ping_proof("b" * 32, self.port)))
+        self.assertEqual([access.ping_proof(n, 1) for n in ("", "a", "k" * 32, "A" * 32)], [""] * 4)
+
+    def raw(self, data):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+            sock.sendall(data)
+            sock.shutdown(socket.SHUT_WR)
+            out = b""
+            while block := sock.recv(65536):
+                out += block
+        return out
+
+    def test_body_is_never_read_as_next_request(self):
+        inner = (f"GET /api/ping HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n\r\n").encode()
+        head = f"Host: 127.0.0.1:{self.port}\r\n"
+        for name, start in (("ungelesener Koerper", f"GET /manifest.json HTTP/1.1\r\n{head}Content-Length: {len(inner)}\r\n\r\n"),
+                            ("chunked", f"GET /manifest.json HTTP/1.1\r\n{head}Transfer-Encoding: chunked\r\n\r\n"),
+                            ("doppelt", f"GET /manifest.json HTTP/1.1\r\n{head}Content-Length: 0\r\nContent-Length: 9\r\n\r\n"),
+                            ("krumm", f"GET /manifest.json HTTP/1.1\r\n{head}Content-Length: +{len(inner)}\r\n\r\n")):
+            with self.subTest(name):
+                self.assertEqual(self.raw(start.encode() + inner).count(b"HTTP/1.1 "), 1)
+        # Eine echte zweite Anfrage auf derselben Verbindung geht weiter.
+        self.assertEqual(self.raw(f"GET /manifest.json HTTP/1.1\r\n{head}Content-Length: 3\r\n\r\nabc".encode()
+                                  + inner).count(b"HTTP/1.1 200"), 2)
+
+    def test_zip_form_is_possible(self):
+        head = self.call("/api/ping")[1]
+        self.assertIn("form-action 'self'", head["Content-Security-Policy"])
+        self.assertEqual(head["Referrer-Policy"], "same-origin")
+        self.assertEqual(self.call("/api/trash", "POST", self.cookie(), {}, origin="null")[0], 403)
 
     def test_locked_without_cookie(self):
         code, _, body = self.call("/tracktab.html")

@@ -19,6 +19,8 @@ import io
 import threading
 from collections import OrderedDict
 
+from . import tags as tags_mod
+
 # Erlaubte Kantenlaengen; eine Anfrage wird auf die naechstgroessere
 # gerundet, damit der Zwischenspeicher nicht je Pixelwert eine Fassung haelt.
 SIZES = (96, 160, 320, 640)
@@ -46,7 +48,7 @@ def make(data: bytes, size: int) -> bytes | None:
     Original schon klein genug, ebenfalls None -- neu kodieren braechte nichts."""
     try:
         from PIL import Image
-        im = Image.open(io.BytesIO(data))
+        im = tags_mod.open_image(data)
         if max(im.size) <= size:
             return None
         im.draft("RGB", (size, size))        # JPEG: verkleinert schon beim Dekodieren

@@ -12,10 +12,12 @@ import json
 import os
 import threading
 import time
+import unicodedata
 from concurrent.futures import (FIRST_COMPLETED, ProcessPoolExecutor,
                                 ThreadPoolExecutor, as_completed, wait)
 from concurrent.futures.process import BrokenProcessPool
 
+from . import audit_log
 from . import config as cfgmod
 from . import db as db_mod
 from . import errlog
@@ -296,6 +298,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
             _backfill_cover_hashes(conn, result)
             _backfill_compilations(conn)
             backfill_labels(conn)
+            backfill_origins(conn)
             _recheck_tag_issues(conn, cfg, result, enabled=recheck_tag_issues)
             _analyse_genremood(conn, cfg, result, genremood, report, cancelled, force,
                                on_tags_written, parts=genremood_parts)
@@ -304,6 +307,20 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
         batch: list[dict] = []
         done = 0
         replaced = 0
+        own: set[str] | None = None
+
+        def store() -> int:
+            # Von TrackTab neu kodierte Dateien tragen den Kaufvermerk des Originals noch
+            # im Kommentar (neue Datenbank, bekannte Dateien): keine Herkunft.
+            nonlocal own
+            hits = [r for r in batch if r.get("file_origin")]
+            if hits and own is None:
+                own = audit_log.reencoded_paths(cfg, audit_log.NOT_ORIGINAL)
+            for r in hits:
+                if unicodedata.normalize("NFC", r["path"]) in own:
+                    r["file_origin"] = ""
+            return len(db_mod.save(conn, batch, drop_replaced=True))
+
         # Bewusst as_completed statt map: der Fortschritt soll mit jedem
         # fertigen Track weiterzaehlen und nicht blockweise springen, und ein
         # Abbruch soll sofort greifen statt erst am Ende eines Blocks.
@@ -333,7 +350,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
                 result["reused"] += bool(batch[-1].get("reused"))
                 done += 1
                 if len(batch) >= _BATCH:
-                    replaced += len(db_mod.save(conn, batch, drop_replaced=True))
+                    replaced += store()
                     batch = []
                 report(done, total, "analysieren")
                 if cancelled():
@@ -343,7 +360,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
                 for future in futures:
                     future.cancel()
                 pool.shutdown(wait=False, cancel_futures=True)
-        replaced += len(db_mod.save(conn, batch, drop_replaced=True))
+        replaced += store()
         result["done"] = done
         # Dateien, unter deren Pfad jetzt eine andere Aufnahme liegt: ihre
         # Messungen sind verworfen (db.drop_replaced_measurements()).
@@ -365,6 +382,7 @@ def run_scan(cfg: dict, paths: list[str] | None = None, force: bool = False,
         _backfill_cover_hashes(conn, result)
         _backfill_compilations(conn)
         backfill_labels(conn)
+        backfill_origins(conn)
         _recheck_tag_issues(conn, cfg, result, enabled=recheck_tag_issues)
         if not result["cancelled"]:
             _analyse_genremood(conn, cfg, result, genremood, report, cancelled, force,
@@ -482,6 +500,32 @@ def backfill_labels(conn) -> int:
         return 0
 
 
+def backfill_origins(conn) -> int:
+    """Herkunft (tags.read_origin()) einmalig fuer Dateien nachtragen, die vor diesem Feature
+    gescannt wurden -- reiner Tag-Read, vorhandene Angaben bleiben. Von TrackTab neu
+    kodierte Dateien tragen ihre Kaufdaten aus aelteren Versionen noch, sind aber kein
+    Original mehr und bleiben leer. Aufrufer wie bei backfill_labels(). Liefert die
+    Zahl der neuen Eintraege."""
+    try:
+        paths = db_mod.origins_to_read(conn)
+        first = not db_mod.origins_read(conn)
+        values = {p: tags_mod.read_origin(p) for p in paths}
+        if first or any(values.values()):
+            changed = audit_log.reencoded_paths()
+            own = audit_log.reencoded_paths(actions=audit_log.NOT_ORIGINAL)
+
+            def original(path: str) -> bool:
+                return unicodedata.normalize("NFC", path) not in changed
+            values = {p: "" if o and unicodedata.normalize("NFC", p) in own else o
+                      for p, o in values.items()}
+            if first:                   # auch Angaben von Hand gelten nur fuers Original
+                db_mod.set_sources(conn, {p: "" for p in db_mod.sources_map(conn) if not original(p)})
+        return db_mod.fill_origins(conn, values)
+    except Exception as exc:                                      # noqa: BLE001
+        errlog.quiet("jobs.backfill_origins", exc)
+        return 0
+
+
 def _fill_covers(conn, cfg: dict, result: dict, force: bool = False,
                  only: list[str] | None = None) -> None:
     """Cover aus Music.app nachtragen -- fuer JEDE bekannte Datei ohne Cover
@@ -583,7 +627,7 @@ def _genremood_plan(conn, cfg: dict, force: bool = False,
     every = {"bpm": False, "key": False}
     if bk_ok:
         for field, flag in (("bpmkey_write_bpm", "bpm"), ("bpmkey_write_key", "key")):
-            mode = bpmkey._mode(cfg.get(field, "yes"))
+            mode = bpmkey._mode(cfg.get(field, "if_empty"))
             if not cfg.get("measure_" + flag, True):
                 mode = "no"
             if mode == "no":
@@ -849,7 +893,7 @@ def analysis_parts(cfg: dict) -> dict[str, bool]:
     nicht beide bpmkey_write_* auf "no"). Der Dialog zeigt nur diese."""
     from . import bpmkey, genremood
     bk = bpmkey.available() and any(
-        cfg.get("measure_" + f, True) and bpmkey._mode(cfg.get("bpmkey_write_" + f, "yes")) != "no"
+        cfg.get("measure_" + f, True) and bpmkey._mode(cfg.get("bpmkey_write_" + f, "if_empty")) != "no"
         for f in ("bpm", "key"))
     gm = genremood.available() and bool(
         cfg.get("measure_genre", True) or cfg.get("measure_mood", True))

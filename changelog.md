@@ -13,6 +13,7 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Before a backup that is due starts, TrackTab asks: back up now, postpone it by one or three hours or until tomorrow, or skip it this time. Without an answer it starts on its own after 5 minutes.
 - While copying music, the backup shows the number of files and the estimated time left, and before that how long the last backup took. If a backup was interrupted by a crash, TrackTab tells you at the next start and copies only what is still missing.
 - A running backup is now also shown under the title when the settings are closed, with progress and time left. Click it to go to where you can cancel it.
+- Full backup: each plan has a history of the last 30 runs: complete, incomplete, cancelled, failed or interrupted, with the number of copied and unchanged files. The result of a run stays until you confirm it with OK.
 - Moving to a new Mac: “Read backup / move …” restores TrackTab from a backup, even with a different user account or music folder. TrackTab looks for the file of every track, even if it was renamed or moved, and you decide the uncertain cases. Nothing changes until you apply it. Afterwards the file paths in Rekordbox can be corrected. Tested with Rekordbox 7.3.0.
 - Backups now contain the TrackTab version. If one comes from a newer version, TrackTab refuses to read or restore it instead of losing data. If the installed Rekordbox is older than the one in the backup, you are told as soon as you choose the backup.
 - “Compare with Rekordbox” shows what has changed in Rekordbox since a backup: tracks, playlists, cues, beat grids and My Tags.
@@ -21,7 +22,8 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Rekordbox: smart playlists can now be created in TrackTab and their rules edited, even while Rekordbox is open (the change is then queued). The dialog shows all rules; those Rekordbox does not know are locked.
 - Label and remixer: both fields can be edited in the metadata dialog, also for several tracks, are stored in the file and go to Rekordbox as well. The online search delivers the label if Deezer knows it. TrackTab re-reads existing files once after the update.
 - Rating: 0 to 5 stars in the metadata dialog, in the list and in the player bar, stored only in TrackTab. The sync with Rekordbox works in both directions; if both sides have changed, TrackTab asks (“Review ratings” in the Rekordbox menu).
-- Plays: the counters from Rekordbox and TrackTab are shown separately, plus “Last played” from the history in Rekordbox.
+- Origin: new text field at the bottom of the metadata dialog for where a track comes from, e.g. Beatport or iTunes, also for several tracks at once. TrackTab recognises files from the iTunes Store by itself, no matter which Apple account bought them. For Beatport, Beatsource, Volumo and Amazon it reads the purchase note in the comment. If Mixed In Key, for example, has already overwritten it, invisible details that the shop also writes into the file help. In the single checks the origin is shown in the metadata dialog right after opening, before rules or other programs change anything, and moves to the library when you add the track. Existing tracks are filled in once after the update. After “Correct bitrate” or “Convert format” the field is empty, because the file is no longer an original. While typing, it suggests the shops already used in the library. Also available as a column, in the search (`/Origin Beatport`), in the advanced search and in smart playlists. The “Library” tab of the statistics shows how many tracks come from which shop; without an entry they count as “Unknown origin”. Stored only in TrackTab, never in the file.
+- Plays: the counters from Rekordbox and TrackTab are kept separate, in the metadata dialog in two boxes with “Last played” for each side. As a column, in the search and in smart playlists, “Last played” means the history in Rekordbox.
 - Search and smart playlists know label, remixer, rating, plays and “Last played”. In views you have already saved, the new columns are hidden at first.
 - Playlist generator: under “Target time (min)” you enter how long the set should last. Fill and Reroll then determine the number of slots themselves, with around 10% more playing time to choose from.
 - Playlist generator: new key level “Harmonic Mixing (with jumps)”. The safe matches are joined by occasional jumps (Energy Boost +2, Dramatic change −5, rarely Surprise −3), mainly when the energy curve rises. A note in the slot list marks them.
@@ -30,14 +32,22 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Existing full backups can be deleted individually in the settings.
 - While a backup or a restore is running, TrackTab cannot be quit until it has finished or you cancel it.
 - Converter: WAV, FLAC and ALAC as new target formats, lossless and only from lossless files. Under Settings → Files and comment → “Convert format” you choose which formats the dialog offers (ALAC is off at first). FLAC is not added to the Music library because Music.app does not support it.
+- Adding new music now also works without Music.app and with FLAC: “Add to library” in the single checks (previously “Import into Music library”) copies the files into the new “TrackTab” folder inside your library folder. If Music.app is selected, it takes over and sorts the formats it supports. FLAC stays in the folder and is available in TrackTab and Rekordbox. Anything already in the library is not added again.
 - Replace rules: new option “Whole additions only”. It removes brackets only if they consist entirely of search terms.
 - Replace rules can have a title. It is shown in the rule list, under Issues and in the dialog; without a title you see the search terms as before. The included rules can be renamed too.
 - Terminal: `backup full [--plan NAME] [--music]` creates a full backup, `backup check <folder>` verifies one.
 - Issues: TrackTab compares the BPM field and the tempo in the comment with the beat grid. If one of the three differs, Quick Fix corrects it. If only the beat grid differs, you can check the tracks one by one in a preview.
-- Comment field by pattern: under Settings → Files and comment you define what TrackTab writes to the comment, e.g. `{key} - {bpm} - {energy} - {comment}`. Missing values are added as soon as they are known, and your own text stays. TrackTab leaves markers such as `---MIXTAPE` alone. Under “Issues” you complete the whole library with a preview and exclude single tracks.
+- Comment field by pattern: under Settings → Files and comment you define what TrackTab writes to the comment, e.g. `{key} - {bpm} - {energy} - {comment}`. Missing values are added as soon as they are known, and your own text stays. TrackTab leaves markers such as `---MIXTAPE` alone. Under “Issues” you complete the whole library with a preview and exclude single tracks. In the metadata dialog the new comment appears as a suggestion below the field.
 
 ### Changed
+- Installation from source: every Python package is compared with a recorded checksum. If a file differs, the setup stops instead of loading unchecked versions.
+- BPM and key: the default is now “Yes, only if empty”. Existing values, for example from Mixed In Key, stay when measuring. This also applies to existing installations in which “Yes” was never changed. If you want to overwrite, set it back to “Yes” under Settings → BPM, key and genre.
+- New installations show cover, artist and title before the measured values in Edit and Player, as does “Reset order” in the column menu. Saved columns stay as they are.
+- Quick start and installation rewritten: first the simple start up to your first playlist, then the measurements.
 - Metadata dialog: the online search expands to the right of the fields instead of below them; in large windows it is open from the start. TrackTab remembers your choice, “Save” always stays below the fields.
+- Metadata dialog: the cover is larger.
+- Online search: the suggestions are wider. A click on the text applies all details, a click on the cover or on “Cover only” below it applies only the image.
+- Smart playlists: comparisons now show their symbol, e.g. “does not equal (≠)” or “less than (<)”. The rule dialog is wider.
 - Tidier settings: field explanations are behind a ? at the name – hovering shows them as a tooltip, a click opens them large in their own window. The same goes for the explanations of “Database backups” and “Change log”. The app pickers (browser, Music.app, Rekordbox etc.) sit to the right of the name. “Detect new files in the folders” is now called “Watch folders automatically” and sits right below the folders.
 - “Skip folders” is a list like the library folders: choose folders (applies to exactly that folder) or add a name (applies to every folder with that name).
 - Rekordbox playlists: changes run in the background, so you can carry on right away. Each one appears in the tree immediately, and the number next to “Rekordbox” shows how many are still open. When you quit, TrackTab asks first as long as it is still writing.
@@ -60,10 +70,24 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - TrackTab needs much less memory and releases it after measuring. Measured: 0.2 instead of 1.5 GB after analysing the phrases of 5 tracks, 0.1 instead of 1.8 GB after expanding 14 long mixes. The results stay the same.
 
 ### Fixed
+- Security: the whole tool was reviewed. Manipulated music files, covers, backups, Auto Cue models and responses from the internet can no longer freeze TrackTab, fill up the memory or smuggle in settings.
+- Titles or artists with a very large number of spaces made the interface hang. Key tags such as “constructor” garbled the table.
+- Rekordbox: if writing fails, TrackTab now also takes back beat grids and cues it had already changed. The backup now includes Rekordbox’s playlist file as well.
+- Moving: if applying a backup is interrupted halfway, TrackTab continues from there next time.
+- Database backups: when cleaning up, TrackTab only deletes its own automatic backups, never other files in the folder. Backups you create by hand are now named `TrackTab-Backup-<time>.db`.
+- If an older version of TrackTab is still running at startup, the app asks you to quit it first instead of opening a second one next to it.
+- “Column view …” in the menu of TrackTab, Music, Rekordbox and the fixed lists such as “All” did not save the selection.
+- Adding new files: playlists and review lists counted the new tracks only after reloading the page.
+- Moving tracks to the trash and removing duplicate entries: Music.app no longer opens a confirmation that used to keep TrackTab waiting. If Music.app does not respond, TrackTab says so in plain words.
+- Metadata dialog with several tracks: the trash button “Clear for all tracks” next to the fields is back.
+- Adding new files: if Music.app refused one file, the whole batch stopped and the others were missing in Music.app. They now arrive, and the message names the reason.
+- Adding new files: if a file was lying loose in Music.app's media folder, Music.app moved it instead of copying it. TrackTab then showed it as missing. It now takes over the new location.
+- FLAC tracks could be mixed up with an MP3 of the same title in Music.app. Linked playlists also offered them for import on every sync. Both are fixed.
 - Metadata dialog: paging on while an online search was running showed the hits of the previous track for the next one.
 - Settings: the hint on key notation showed “undefined” instead of an icon.
 - Multiple selection: the metadata dialog showed the rename button although it only applies to a single track.
 - Comment: for files with several comment fields, TrackTab sometimes read the wrong one and showed e.g. `0` instead of `---MIXTAPE`. TrackTab re-reads affected tracks once after the update. Saving a comment now also keeps the iTunes data for volume and gapless playback.
+- Issues: AIFF and WAV files never showed any, for example web addresses in the comment, double spaces or a missing cover. TrackTab now checks them like all other formats, and Quick Fix repairs them. It re-checks existing tracks once after the update.
 - Rekordbox: the "CUE Analysis Playlist", which Rekordbox keeps for its own use and does not show in its tree, no longer appears among the playlists.
 - Rekordbox: when replacing a file with a different pressing and when merging duplicate entries, cues and beat grid could end up one beat off if the track consists largely of loops. TrackTab now measures the offset across the whole track.
 - Rekordbox: the batch sync now gives the reason when a track could not be read in Rekordbox, instead of only counting it as skipped.
@@ -76,6 +100,8 @@ Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Restoring the database: damaged backups are detected beforehand. If restoring is interrupted, the old state remains in place, and simultaneous changes are no longer lost silently. In the terminal it only works once TrackTab has been quit.
 - Correct bitrate: if the tags of a file could not be read, the new file ended up without tags and cue points. TrackTab now stops and leaves the file unchanged.
 - Converter: here, too, a file with unreadable tags lost its tags, cover and cue points without a message. The conversion now stops with a message and the original stays.
+- Full backup: on drives that do not keep the modification date of files (some network drives), every backup copied all the music again. TrackTab now keeps track itself of what has already been copied, copies only new files and overwrites changed ones. If the existing copy cannot be read, it stops with a message instead of copying everything again.
+- Full backup: folders and files in the backup now have consistent English names (`Files`, `Files-Archive`, `music.json`), and a `README.txt` explains the layout. The next backup with music renames existing backups; nothing is copied again.
 - Full backup: TrackTab deletes older backups only once the new one is safely on the disk. Previously a power failure or unplugging too early could cost you both.
 
 ## [2.5.0] - 2026-12-24

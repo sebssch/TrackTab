@@ -228,6 +228,8 @@ def analyse_file(job: tuple, cache: MeasureCache | None = None) -> dict:
     row.update(tags_mod.read_extra(path))
     # Keine Spalte: db.save() liest es nur fuer neue Pfade ein (import_file_moods()).
     row["file_mood"] = tags_mod.read_mood(path)
+    # Ebenso, nur fuer neue Pfade ohne eigene Angabe.
+    row["file_origin"] = tags_mod.read_origin(path) or ""
     row["tag_issues"] = taganomaly_mod.detect(path, pr.codec_family)
 
     if not pr.ok:

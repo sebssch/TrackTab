@@ -32,6 +32,7 @@ import unicodedata
 from pathlib import Path
 
 from . import config as cfgmod
+from . import safewrite
 
 # Was in einem Muster stehen darf. Die Beschreibungen sind UI-Text (Hilfe im
 # Einstellungs-Dialog), keine Kommentare -- deshalb hier mit Umlauten.
@@ -295,11 +296,15 @@ def rename_file(path: str, cfg: dict, allow_library: bool = False) -> dict:
     diesem Pfad weiterarbeiten (Datenbank, Autorisierung, Oberflaeche) --
     unter dem alten ist die Datei nicht mehr auffindbar.
     """
-    result = plan(path, cfg, allow_library)
-    if result["status"] != "rename":
-        return result
-    try:
-        os.rename(path, result["new_path"])
-    except OSError as exc:
-        raise RenameError(f"Umbenennen fehlgeschlagen: {exc}") from exc
-    return result
+    for attempt in range(5):
+        result = plan(path, cfg, allow_library)
+        if result["status"] != "rename":
+            return result
+        try:
+            safewrite.move_new(path, result["new_path"])
+            return result
+        except FileExistsError as exc:       # inzwischen vergeben: naechster freier Name
+            if attempt == 4:
+                raise RenameError(f"Umbenennen fehlgeschlagen: {exc}") from exc
+        except OSError as exc:
+            raise RenameError(f"Umbenennen fehlgeschlagen: {exc}") from exc

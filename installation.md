@@ -2,7 +2,15 @@
 
 *Deutsche Fassung: [installation.de.md](installation.de.md)*
 
-This guide describes how to set up TrackTab — in three independent variants. You only need one of them; which one suits you depends on whether you want to work with the terminal at all. A general overview of how to use TrackTab after setup is in the [manual](manual.md).
+For most people **section 1** is enough: download the app, drag it into “Applications”, allow it once. Then continue with the [quick start](quickstart.md).
+
+| Variant | Who it is for |
+|---|---|
+| **[1. Ready-made app (.dmg)](#1-installation-via-dmg-file-macos)** | Everyone with an Apple Silicon Mac (M1 or newer) and a current macOS. No terminal needed. |
+| **[2. Your own app build](#2-your-own-app-build-compiling-from-source)** | Advanced users who want to build the app from source themselves. |
+| **[3. Terminal](#3-running--operating-from-the-terminal)** | Advanced users, and also Intel Macs and older macOS versions. |
+
+You only need one of the three variants. How to use TrackTab afterwards is described in the [manual](manual.md).
 
 ---
 
@@ -12,7 +20,7 @@ The easiest variant: a ready-packaged app, no terminal needed. The requirement i
 
 The app runs from the macOS version it was built on; version 2.6.0 needs **macOS 27**. On an older system use section 3.
 
-1. Double-click the `.dmg` file — a window opens automatically with the app and a shortcut “Applications”.
+1. Download the `.dmg` file from the [latest release](https://github.com/sebssch/TrackTab/releases/latest) and double-click it — a window opens automatically with the app and a shortcut “Applications”.
 2. Drag `TrackTab.app` onto the “Applications” shortcut.
 3. Double-click `TrackTab.app` in the Applications folder. At the **first** start macOS reports that it could not verify the app (it is not signed) — click *Done*, not *Move to Trash*.
 4. Open **System Settings → Privacy & Security**, scroll down and choose *Open Anyway* next to the notice about TrackTab, then confirm. This is only needed once. The former way via right-click → *Open* has not worked since macOS 15.
@@ -21,7 +29,9 @@ ffmpeg/ffprobe are already included in this variant — unlike section 2, nothin
 
 The BPM/key analysis is included in the app (libsonare), as is the genre/mood analysis including models (onnxruntime, Essentia models; requires macOS 14), as are the phrase model for beat grid & phrases and Auto Cue training. The stem separation model (Demucs, ~170 MB) is not included for licensing reasons: it is loaded once in the settings under “Stems”; until then the stem functions are hidden.
 
-Your data (database, settings, backups) lives in `~/Library/Application Support/TrackTab/`, not inside the app. What to do after installing is shown in the [quick start](quickstart.md).
+Your data (database, settings, backups) lives in `~/Library/Application Support/TrackTab/`, not inside the app.
+
+**What comes next:** The [quick start](quickstart.md) takes you to your first playlist in a few minutes. You can add measurements and review lists later, at your own pace.
 
 **Updating:** TrackTab reports a new version on GitHub at start-up (can be switched off under Settings → Appearance and search → “Check for updates at startup”). To update, quit TrackTab, open the new `.dmg` and drag `TrackTab.app` into “Applications” as above, replacing the existing app. Your data is kept. macOS may ask for the approval from step 4 again afterwards.
 
@@ -59,7 +69,7 @@ The bundle is not signed. On someone else’s Mac it must be allowed at the firs
 
 For older systems, create a second environment with the Python from python.org, put a static `ffmpeg`/`ffprobe` into `vendor/` and build with `TRACKTAB_VENV=.venv-build ./build_app.sh`. To distribute the app, run `./package_dmg.sh` and `./package_sources.sh` with the same setting, otherwise the source archive does not match the app.
 
-**Fixed package versions:** the build checks whether the environment matches `requirements.lock` and stops otherwise. Check new versions first, then record them with `.venv/bin/python lock_requirements.py`. `fetch_models.sh` checks the analysis models against `model_checksums.txt`.
+**Fixed package versions:** `requirements.lock` lists every version with its checksum, `requirements-build.lock` does the same for the build tools. If a downloaded file differs, the installation stops. The build checks whether the environment matches this state. Check new versions first, then record them with `.venv/bin/python lock_requirements.py`. `fetch_models.sh` checks the analysis models against `model_checksums.txt`.
 
 An own build uses a data folder of its own (`TrackTab-Build` instead of `TrackTab` under `~/Library/Application Support/`) and its own port range — even when started via the shortcut in `/Applications`. It therefore runs independently of and at the same time as a version installed via .dmg (see above), with its own, initially empty library.
 
@@ -93,7 +103,7 @@ After a new version of the source code, simply run `./build_app.sh` again — th
    ./run.command
    ```
 
-   On first start, an isolated Python environment of its own (`.venv`) is created automatically and all required Python packages are installed.
+   On first start, an isolated Python environment of its own (`.venv`) is created automatically and all required Python packages are installed. Every package is compared with a recorded checksum. This works with Python 3.12 to 3.14; for newer versions not all packages exist yet (`brew install python@3.14`). To install without the check on purpose, use `TRACKTAB_UNPINNED=1 ./run.command`.
 3. If `ffmpeg` is missing, `run.command` aborts with a notice. Install it afterwards via Homebrew:
 
    ```bash

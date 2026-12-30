@@ -18,18 +18,18 @@ set -e
 VENV="${TRACKTAB_VENV:-.venv}"
 
 if [ ! -x "$VENV/bin/python" ]; then
-  echo "FEHLER: $VENV fehlt. Erst  python3 -m venv $VENV  und  $VENV/bin/pip install -r requirements.txt -c requirements.lock"
+  echo "FEHLER: $VENV fehlt. Erst  python3 -m venv $VENV  und  $VENV/bin/pip install --require-hashes --only-binary :all: -r requirements.lock"
   exit 1
 fi
 if ! "$VENV/bin/python" -c "import PyInstaller" 2>/dev/null; then
   echo "PyInstaller wird installiert …"
-  "$VENV/bin/pip" install --quiet pyinstaller -c requirements.lock
+  "$VENV/bin/pip" install --quiet --require-hashes --only-binary :all: -r requirements-build.lock
 fi
 # Ein Build enthaelt genau den Stand der Umgebung -- Abweichungen vom
 # festgehaltenen Stand (requirements.lock) sollen nicht unbemerkt mitgehen.
 "$VENV/bin/python" lock_requirements.py --check || {
   echo "FEHLER: Pakete weichen von requirements.lock ab."
-  echo "        Angleichen:  $VENV/bin/pip install -r requirements.txt -c requirements.lock"
+  echo "        Angleichen:  $VENV/bin/pip install --require-hashes --only-binary :all: -r requirements.lock -r requirements-build.lock"
   echo "        Oder den geprüften neuen Stand festhalten:  $VENV/bin/python lock_requirements.py"
   exit 1
 }

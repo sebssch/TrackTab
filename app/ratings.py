@@ -18,6 +18,8 @@ Rekordbox-Sammlung stuende sonst auch in TrackTab alles auf null.
 """
 from __future__ import annotations
 
+import math
+
 from . import db as db_mod, rekordbox
 
 MAX_STARS = 5
@@ -26,6 +28,8 @@ KINDS = ("import", "removed", "conflict")
 
 def stars(value) -> int:
     """0 bis 5, sonst ValueError."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Die Bewertung geht von 0 bis 5 Sternen.")
     if isinstance(value, bool) or int(value) != float(value) or not 0 <= int(value) <= MAX_STARS:
         raise ValueError("Die Bewertung geht von 0 bis 5 Sternen.")
     return int(value)
@@ -203,13 +207,19 @@ def save_plays(cfg: dict, lock) -> None:
             conn.close()
 
 
-def stats(cfg: dict) -> dict:
+def stats(cfg: dict, labels: bool = False) -> dict:
     """Bewertung und Plays aller Tracks fuer die Oberflaeche, nur aus der Datenbank:
     ratings {pfad: Sterne}, rb_plays {pfad: [Anzahl, zuletzt (Unix-Zeit)]},
-    plays {pfad: Anzahl in TrackTab}. Was fehlt, ist 0."""
+    plays {pfad: Anzahl in TrackTab}, plays_last {pfad: zuletzt in TrackTab},
+    sources {pfad: Herkunft}. Was fehlt, ist 0 bzw. leer. Neue Angaben als eigener Schluessel: eine noch nicht neu gebackene Oberflaeche
+    (data/tracktab.html) liest dieselbe Antwort. labels: dazu labels {pfad: [Label, Remixer]}
+    nach dem einmaligen Nachtrag (server._fill_labels()), sonst stehen sie in den Zeilen."""
     conn = db_mod.connect(cfg)
     try:
-        return {"ratings": {p: v for p, v in db_mod.ratings_map(conn).items() if v},
-                "rb_plays": db_mod.rb_plays_map(conn), "plays": db_mod.play_counts(conn)}
+        own = db_mod.play_counts(conn)
+        extra = {"labels": db_mod.labels_map(conn)} if labels else {}
+        return {**extra, "ratings": {p: v for p, v in db_mod.ratings_map(conn).items() if v},
+                "rb_plays": db_mod.rb_plays_map(conn), "plays": {p: n for p, (n, _) in own.items()},
+                "plays_last": {p: last for p, (_, last) in own.items()}, "sources": db_mod.sources_map(conn)}
     finally:
         conn.close()

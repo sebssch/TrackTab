@@ -83,6 +83,7 @@ class BackupApi:
              "/api/fullbackup/start": "_post_fullbackup_start",
              "/api/fullbackup/once": "_post_fullbackup_once",
              "/api/fullbackup/answer": "_post_fullbackup_answer",
+             "/api/fullbackup/seen": "_post_fullbackup_seen",
              "/api/fullbackup/cancel": "_post_fullbackup_cancel",
              "/api/fullbackup/verify": "_post_fullbackup_verify",
              "/api/fullbackup/compare": "_post_fullbackup_compare",
@@ -138,7 +139,7 @@ class BackupApi:
         for item in fb.list_sets(fb.machine_dir(cfg)):
             if item["name"] == name:
                 return Path(item["path"])
-        raise fb.BackupError("no_backup", "Diesen Stand gibt es nicht mehr.")
+        raise fb.BackupError("no_set", "Diesen Stand gibt es nicht mehr.")
 
     def _picked(self) -> str:
         folder = _PICKED.get(str(self._payload.get("folder") or ""))
@@ -249,9 +250,14 @@ class BackupApi:
             self._may_start(cfgmod.load())
             fb._require_target(cfg)
         until = fb.SCHEDULER.answer(cfg, action)
-        if action == "now" and not fb.start_backup(cfg, scheduled=True):
+        if action == "now" and not fb.start_backup(cfg, scheduled=True, by_user=True):
             raise fb.BackupError("busy", "Es läuft schon ein Backup oder eine Prüfung.")
         self._json({"ok": True, "next": until})
+
+    def _post_fullbackup_seen(self) -> None:
+        """OK unter der Meldung zum letzten gescheiterten Lauf."""
+        fb.acknowledge(self._plan())
+        self._json({"ok": True})
 
     def _post_fullbackup_cancel(self) -> None:
         fb.JOB.cancel()
@@ -280,7 +286,8 @@ class BackupApi:
         cfg = self._plan()
         folder = fb._require_target(cfg)
         machine = fb.machine_dir(cfg)
-        subprocess.run(["open", str(machine if machine.is_dir() else folder)], check=False, timeout=10)
+        # -R zeigt den Ordner nur an. Ohne startete ein Ordner "Name.app" als Programm.
+        subprocess.run(["open", "-R", str(machine if machine.is_dir() else folder)], check=False, timeout=10)
         self._json({"ok": True})
 
     def _post_fullbackup_browser(self) -> None:
@@ -288,7 +295,7 @@ class BackupApi:
         items = self._payload.get("items")
         browser = str(self._payload.get("browser") or "")[:64]
         if isinstance(items, dict) and browser:
-            clean = {str(k): v for k, v in items.items() if isinstance(v, str)}
+            clean = migrate.clean_browser(items)
             fb.remember_browser(cfgmod.load(), browser, clean)
         self._json({"ok": True})
 
@@ -309,7 +316,9 @@ class BackupApi:
         out = {"active": True, **{k: data.get(k) for k in
                ("phase", "roots", "parts", "result", "report", "rekordbox", "decided", "safety")},
                "source": info.get("source"), "versions": (info.get("manifest") or {}).get("versions")}
-        if data.get("phase") == "matched":
+        if data.get("phase") == "swapped":       # abgebrochen: derselbe Knopf macht dort weiter
+            out["phase"] = "matched"
+        if out["phase"] == "matched":
             out.update(migrate.details(cfg, shown))
         return out
 

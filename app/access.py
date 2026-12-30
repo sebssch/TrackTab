@@ -25,6 +25,7 @@ import functools
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import subprocess
 import threading
@@ -84,6 +85,14 @@ def instance_id() -> str:
     Benutzerkonten des Mac, dort kann auch das TrackTab eines anderen laufen.
     Der Schluessel laesst sich daraus nicht ablesen."""
     return _sign("instanz")[:16]
+
+
+def ping_proof(nonce: str, port: int) -> str:
+    """Beweis in /api/ping, dass die Gegenseite den Schluessel dieses Datenordners kennt.
+    instance_id() steht offen da und laesst sich abschreiben: ein Programm eines anderen
+    Kontos auf dem Port bekaeme sonst beim zweiten Start die Einmal-Kennung geschickt. Der
+    Port steht mit drin, damit niemand die Frage an den echten Server weiterreicht."""
+    return _sign(f"ping:{nonce}:{port}") if re.fullmatch(r"[0-9a-f]{32}", nonce or "") else ""
 
 
 # ── Einmal-Kennung in der Adresse ─────────────────────────────────────────
@@ -202,7 +211,7 @@ def _ask(number: str, lang: str) -> bool:
               f"with icon caution giving up after {_ASK_TTL_S - 10}\n"
               "return button returned of r\nend run")
     try:
-        res = subprocess.run(["osascript", "-e", script, text.format(number=number), no, yes],
+        res = subprocess.run(["osascript", "-e", script, "--", text.format(number=number), no, yes],
                              capture_output=True, timeout=_ASK_TTL_S)
     except (OSError, subprocess.SubprocessError):
         return False

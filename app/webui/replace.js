@@ -920,7 +920,7 @@ async function runReplaceLibrary(groups) {
 // (taganomaly.plan_safe()) -- dieselbe Rechnung wie beim Schreiben. Die
 // Vorschau ersetzt die fruehere Rueckfrage, geschrieben wird erst mit dem Knopf.
 // opts: library (nur Textfelder: gesammelt ueber runReplaceLibrary() mit Rueckfrage schreiben),
-// total (Zahl aller Treffer, wenn rows nur ein Teil ist), uncheckRow (Zeile -> nicht vorauswaehlen),
+// total (Zahl aller Treffer, wenn rows nur ein Teil ist),
 // codes (Set, nur diese Auffaelligkeiten), unchecked (nichts vorauswaehlen), isDrop, skipped (Zeilen ohne
 // Quick Fix, nur Anzeige), onDone (nach dem Schreiben).
 function openQuickFixPreview(rows, opts = {}) {
@@ -928,7 +928,7 @@ function openQuickFixPreview(rows, opts = {}) {
   RP = {mode: "fix", rows, isDrop: !!opts.isDrop, codes: opts.codes || null, onDone: opts.onDone || null,
         groups: [], unchecked: new Set(), blocked: {}, skippedIgnored: 0, skippedRows: opts.skipped || 0,
         plans: null, fields: [], options: {}, startUnchecked: !!opts.unchecked,
-        library: !!opts.library, total: opts.total || 0, uncheckRow: opts.uncheckRow || null};
+        library: !!opts.library, total: opts.total || 0};
   const token = RP;
   showReplaceDialog();
   Promise.all([fetchWriteBlockers(rows.filter(r => !r.gone).map(r => r.p)), fetchQuickFixPlans(rows, token)])
@@ -996,10 +996,6 @@ function computeQuickFix() {
   if (RP.startUnchecked && RP.plans) {
     for (const g of groups) for (const it of g.items) RP.unchecked.add(it.key);
     RP.startUnchecked = false;
-  }
-  if (RP.uncheckRow && RP.plans) {
-    for (const g of groups) if (RP.uncheckRow(g.row)) for (const it of g.items) RP.unchecked.add(it.key);
-    RP.uncheckRow = null;
   }
   renderReplaceScope();
   renderReplaceList();

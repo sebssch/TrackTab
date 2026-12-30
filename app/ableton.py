@@ -35,6 +35,7 @@ import os
 import re
 import tempfile
 import time
+import zlib
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -209,6 +210,16 @@ def is_ableton(app_path: str | None) -> bool:
     return "ableton" in Path(app_path or "").stem.lower()
 
 
+_TEMPLATE_MAX = 64 << 20              # entpackt; eine echte Vorlage hat wenige MB
+
+
+def _attr(text: str) -> str:
+    """Text fuer ein Attribut in doppelten Anfuehrungszeichen; Steuerzeichen sind in XML
+    nicht erlaubt, Ableton oeffnete die Datei nicht."""
+    return escape(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", text),
+                  {'"': "&quot;", "\n": "&#10;", "\r": "&#13;", "\t": "&#9;"})
+
+
 def _load_template_xml(template_path: str) -> str:
     """Vorlage gzip-entpacken, wirft AbletonTemplateError bei jedem Problem."""
     template = Path(template_path)
@@ -217,8 +228,11 @@ def _load_template_xml(template_path: str) -> str:
             f"Ableton-Vorlage nicht gefunden: {template_path}")
     try:
         with gzip.open(template, "rb") as f:
-            return f.read().decode("utf-8")
-    except OSError as exc:
+            data = f.read(_TEMPLATE_MAX + 1)
+        if len(data) > _TEMPLATE_MAX:
+            raise AbletonTemplateError("Ableton-Vorlage ist zu gross.")
+        return data.decode("utf-8")
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError) as exc:
         raise AbletonTemplateError(
             f"Ableton-Vorlage nicht lesbar (keine gueltige .als-Datei?): {exc}") from exc
 
@@ -286,8 +300,8 @@ def build_project(track_path: str, template_path: str) -> bytes:
 
     clip = _CLIP_TEMPLATE.format(
         beats=beats,
-        name=escape(name),
-        path=escape(abs_path),
+        name=_attr(name),
+        path=_attr(abs_path),
         size=os.path.getsize(track_path),
         mtime=int(os.path.getmtime(track_path)),
         duration_samples=duration_samples,

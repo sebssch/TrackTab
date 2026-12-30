@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import gzip
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -45,6 +46,7 @@ _SUFFIXES = (".db", ".db.zst", ".db.gz")
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 _GZIP_MAGIC = b"\x1f\x8b"
 _COPY_BUF = 1 << 20
+_SPARE_BYTES = 1 << 30                # bleibt beim Entpacken frei
 
 
 def backup_dir(cfg: dict | None = None) -> Path:
@@ -59,6 +61,11 @@ def list_backups(cfg: dict | None = None) -> list[Path]:
     und ungepackte gemischt, die Endung steht hinter dem Zeitstempel)."""
     return sorted(p for p in backup_dir(cfg).glob(f"{_NAME_PREFIX}*")
                   if p.is_file() and p.name.endswith(_SUFFIXES))
+
+
+# Nur, was TrackTab selbst angelegt hat: ein von Hand gespeichertes Backup liegt oft im
+# selben Ordner und hiess bis 2.6.0 in der Vorgabe genauso ("quality-<zeit>.db").
+_AUTO_NAME = re.compile(r"quality-\d{8}-\d{6}(-vor-wiederherstellung)?\.db\.(zst|gz)")
 
 
 # Kennzeichen im Namen der Sicherung vor einer Wiederherstellung: sie ist der
@@ -109,9 +116,14 @@ def _unpack_to(source: Path, dest: Path) -> None:
     else:
         shutil.copyfile(source, dest)
         return
+    room = shutil.disk_usage(dest.parent).free - _SPARE_BYTES
     try:
         with opener() as fin, open(dest, "wb") as fout:
-            shutil.copyfileobj(fin, fout, _COPY_BUF)
+            while block := fin.read(_COPY_BUF):
+                room -= len(block)
+                if room < 0:                      # auch eine praeparierte Datei fuellt die Platte nicht
+                    raise ValueError("zu wenig Platz auf der Festplatte")
+                fout.write(block)
     except Exception as exc:                          # noqa: BLE001
         # Kaputte/abgeschnittene Datei: zstd und gzip/zlib werfen je eigene
         # Fehlerklassen -- fuer den Aufrufer zaehlt nur "kein gueltiges Backup".
@@ -214,7 +226,7 @@ def _to_keep(backups: list[Path], keep: int, keep_days: int,
             key = p.name if _RESTORE_MARK in p.name else p.name[len(prefix):len(prefix) + 11]
             last_of_hour[key] = p
         young = sorted(last_of_hour.values())
-    kept = set(young[-keep:]) if keep > 0 else set()
+    kept = set(young[-max(1, keep):])                    # nie alle, auch bei unsinniger Einstellung
     if keep_days > 0:
         last_of_day: dict[str, Path] = {}
         for p in backups:                       # aufsteigend: der letzte gewinnt
@@ -224,15 +236,16 @@ def _to_keep(backups: list[Path], keep: int, keep_days: int,
     return kept
 
 
-def prune_backups(cfg: dict | None = None) -> int:
+def prune_backups(cfg: dict | None = None, protect: Path | None = None) -> int:
     """Raeumt die automatischen Backups auf: es bleiben die juengsten
     backup_keep und je eines pro Tag fuer backup_keep_days Tage (siehe
-    _to_keep())."""
+    _to_keep()). protect = die eben geschriebene: steht die Uhr falsch, traegt sie einen
+    alten Namen und fiele sonst sofort wieder weg."""
     cfg = cfg or cfgmod.load()
-    backups = list_backups(cfg)
+    backups = [p for p in list_backups(cfg) if _AUTO_NAME.fullmatch(p.name)]
     kept = _to_keep(backups, int(cfg.get("backup_keep", 3)),
                     int(cfg.get("backup_keep_days", 3)), hourly=True)
-    excess = [p for p in backups if p not in kept]
+    excess = [p for p in backups if p not in kept and p != protect]
     for p in excess:
         p.unlink(missing_ok=True)
     return len(excess)
@@ -252,7 +265,7 @@ def maybe_auto_backup(cfg: dict | None = None) -> Path | None:
     if any(p.name[len(_NAME_PREFIX):_DAY_LEN] == today for p in existing):
         return None
     path = create_backup(cfg)
-    prune_backups(cfg)
+    prune_backups(cfg, path)
     return path
 
 
@@ -269,7 +282,7 @@ def backup_on_close(cfg: dict | None = None) -> Path | None:
     if not _db_path(cfg).exists():
         return None   # nichts zu sichern (frische Installation)
     path = create_backup(cfg)
-    prune_backups(cfg)
+    prune_backups(cfg, path)
     return path
 
 
@@ -298,6 +311,10 @@ def _validate(path: Path) -> None:
     try:
         conn = sqlite3.connect(str(path))
         try:
+            conn.execute("PRAGMA trusted_schema = OFF")
+            # TrackTab legt keine an. Ein Trigger liefe bei jedem spaeteren Schreiben mit.
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger', 'view')").fetchone():
+                raise ValueError("Die Datei enthält Trigger oder Sichten, die nicht von TrackTab stammen.")
             damage = [r[0] for r in conn.execute("PRAGMA quick_check")
                       if r[0] != "ok" and not str(r[0]).startswith(_SCHEMA_NOTES)]
             if damage:
@@ -394,7 +411,7 @@ def restore_backup(source: str | Path, cfg: dict | None = None) -> Path | None:
                     # die einzige Moeglichkeit, den alten Stand zu behalten.
                     safety = backup_dir(cfg) / _auto_name(_RESTORE_MARK)
                     _pack(dest, safety)
-                prune_backups(cfg)
+                prune_backups(cfg, safety)
             _swap_in(staged, dest)
     finally:
         for leftover in (staged, staged.with_name(staged.name + "-wal"),
