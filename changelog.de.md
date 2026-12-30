@@ -3,7 +3,7 @@
 Alle nennenswerten Änderungen an TrackTab werden hier festgehalten.
 Format lose angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) (Added/Changed/Fixed).
 
-## [2.6.0] - 2026-12-28
+## [2.6.0] - 2026-12-30
 
 ### Added
 - Einstellungen → Shops: Die Reihenfolge der Such-Icons lässt sich festlegen, durch Ziehen am Griff vor dem Shop.

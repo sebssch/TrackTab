@@ -5,7 +5,7 @@
 All notable changes to TrackTab are recorded here.
 Format loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) (Added/Changed/Fixed).
 
-## [2.6.0] - 2026-12-28
+## [2.6.0] - 2026-12-30
 
 ### Added
 - Settings → Shops: You can set the order of the search icons by dragging the handle in front of a shop.
